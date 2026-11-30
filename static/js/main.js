@@ -20,6 +20,8 @@
     E090: 1,
     E091: 1,
     E092: 1,
+    E094: 1,
+    E097: 1,
   };
 
   const els = {
@@ -157,213 +159,6 @@
   let checklistPfHoldSide = null;
   let checklistViewKey = "";
   let lastChecklistState = null;
-  const CHECKLIST_SIM_SCENES = [
-    {
-      id: "p1",
-      label: "1 · Empleado",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 1,
-        empleado: "",
-        aire_ok: false,
-        eje_ok: false,
-        recorrido_ok: false,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p2",
-      label: "2 · Aire",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 2,
-        empleado: "12345",
-        aire_ok: false,
-        eje_ok: false,
-        recorrido_ok: false,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p3",
-      label: "3 · Holgura",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 3,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: false,
-        recorrido_ok: false,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p4a",
-      label: "4 · Referencia",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 4,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: false,
-        recorrido_ok: false,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p4b",
-      label: "4 · Tras home",
-      mensaje: "Eje en referencia. Haz el recorrido y confirma que regresó.",
-      checklist: {
-        ok: false,
-        paso: 4,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: false,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p4c",
-      label: "4 · Tras recorrido",
-      mensaje: "Recorrido listo. Confirma que el eje regresó.",
-      checklist: {
-        ok: false,
-        paso: 4,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p5a",
-      label: "5 · Preparar",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 5,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: false,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p5b",
-      label: "5 · Tras preparar",
-      mensaje: "Motion y PreAlimentador listos.",
-      checklist: {
-        ok: false,
-        paso: 5,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: true,
-        purga_ok: false,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p5c",
-      label: "5 · Tras purga",
-      mensaje: "Purga de revisión lista.",
-      checklist: {
-        ok: false,
-        paso: 5,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: true,
-        purga_ok: true,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p6a",
-      label: "6 · Cortar",
-      mensaje: "",
-      checklist: {
-        ok: false,
-        paso: 6,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: true,
-        purga_ok: true,
-        piezas_cortadas: false,
-      },
-    },
-    {
-      id: "p6b",
-      label: "6 · Medición",
-      mensaje: "Piezas cortadas. Anota la longitud medida de cada lado.",
-      checklist: {
-        ok: false,
-        paso: 6,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: true,
-        purga_ok: true,
-        piezas_cortadas: true,
-      },
-    },
-    {
-      id: "ok",
-      label: "Completo",
-      mensaje: "Revisión de arranque completa. Ya se puede iniciar.",
-      checklist: {
-        ok: true,
-        paso: 6,
-        empleado: "12345",
-        aire_ok: true,
-        eje_ok: true,
-        recorrido_ok: true,
-        alimentador_ok: true,
-        purga_ok: true,
-        piezas_cortadas: true,
-      },
-    },
-  ];
-  let checklistSim = {
-    active: false,
-    scene: 0,
-    mensaje: "",
-    rutina: "",
-    checklist: null,
-    ciclos_mant_r: 120,
-    ciclos_mant_l: 95,
-    log: [
-      { fecha: "2026-03-20 08:12", empleado: "12345", resultado: "ok" },
-      { fecha: "2026-03-19 14:40", empleado: "67890", resultado: "ok" },
-    ],
-  };
   let mantViewKey = "";
   let mantResetSide = "";
   let empleadoWait = null;
@@ -680,21 +475,60 @@
       const handsWarn = !!state.rutina_manos && !showErrorLine;
       let detail = handsWarn ? "NO INTRODUCIR MANOS" : "";
       if (!detail && state.sin_material) {
-        detail = "Se requiere material en ambos lados";
-      } else if (!detail && state.poco_material) {
-        detail = "Trabajando con poco material";
+        detail = "Sin material";
+      } else if (!detail && state.catchup_side) {
+        detail =
+          state.catchup_notice ||
+          "Reponiendo lado " + String(state.catchup_side).toUpperCase() + " para empatar";
+      } else if (!detail && (state.single_side_active || state.poco_material)) {
+        const side =
+          String(state.single_side_active || "").toUpperCase() === "L"
+            ? "L"
+            : String(state.single_side_active || "").toUpperCase() === "R"
+              ? "R"
+              : "";
+        detail = side
+          ? "Producción con un solo lado · " + side + " activo"
+          : "Trabajando con poco material";
       }
       els.statusBannerDetail.textContent = detail;
       els.statusBannerDetail.classList.toggle(
         "is-warn",
-        handsWarn || !!state.poco_material || !!state.sin_material
+        handsWarn ||
+          !!state.poco_material ||
+          !!state.sin_material ||
+          !!state.single_side_active ||
+          !!state.catchup_side
       );
     }
     const lowMatEl = document.getElementById("statusBannerLowMat");
     if (lowMatEl) {
-      const showLow = !!state.poco_material && !state.sin_material;
+      const catchup = String(state.catchup_side || "").toUpperCase();
+      const side =
+        catchup === "L" || catchup === "R"
+          ? catchup
+          : String(state.single_side_active || "").toUpperCase() === "L"
+            ? "L"
+            : String(state.single_side_active || "").toUpperCase() === "R"
+              ? "R"
+              : "";
+      const showLow =
+        !!side &&
+        !state.sin_material &&
+        (!!state.catchup_side ||
+          !!state.poco_material ||
+          !!state.lote_activo ||
+          !!state.ciclo_en_curso);
       lowMatEl.hidden = !showLow;
-      lowMatEl.textContent = "Trabajando con poco material";
+      if (catchup === "L" || catchup === "R") {
+        lowMatEl.textContent =
+          state.catchup_notice ||
+          "Reponiendo lado " + catchup + " para empatar";
+      } else {
+        lowMatEl.textContent = side
+          ? "Producción con un solo lado · " + side + " activo"
+          : "Trabajando con poco material";
+      }
     }
 
     const pct = Math.min(100, Math.max(0, Number(state.progreso_pct) || 0));
@@ -996,6 +830,14 @@
       return;
     }
     if (btn.hasAttribute("data-plc-op")) {
+      // Holder/encoder: Liberar si están ON (van a OFF); Cerrar si están OFF (van a ON).
+      if (
+        btn.getAttribute("data-plc-name") === "holder_encoder" &&
+        btn.hasAttribute("data-plc-keep-label")
+      ) {
+        btn.textContent = on ? "Liberar" : "Cerrar";
+        return;
+      }
       if (btn.hasAttribute("data-plc-keep-label")) return;
       btn.textContent = on ? "Encendido" : "Apagado";
     }
@@ -1041,9 +883,16 @@
     setPlcPressed(btn, status.holder && status.encoder);
   }
 
-  function setRecoverySensorEl(el, on) {
+  function setRecoverySensorEl(el, on, mode) {
     if (!el) return;
-    el.textContent = on ? "Encendido" : "Apagado";
+    const material = mode === "material";
+    el.textContent = material
+      ? on
+        ? "Con material"
+        : "Sin Material"
+      : on
+        ? "Encendido"
+        : "Apagado";
     el.classList.toggle("is-on", !!on);
     el.classList.toggle("is-off", !on);
   }
@@ -1198,21 +1047,41 @@
     if (!els.recoveryModal || els.recoveryModal.hidden) return;
     recoveryPollBusy = true;
     try {
-      if (String(els.recoveryModal.dataset.sensorMode || "") === "laser") {
+      const mode = String(els.recoveryModal.dataset.sensorMode || "");
+      if (mode === "laser" || mode === "material") {
         const res = await fetch("/api/motion/status");
         const data = await res.json();
         const enc = (data && data.encoder) || {};
         const busy =
           !!els.recoveryModal &&
           els.recoveryModal.dataset.recoveryBusy === "1";
-        const onR = !!(enc.R && enc.R.laser === true);
-        const onL = !!(enc.L && enc.L.laser === true);
-        setRecoverySensorEl(els.recoverySensorR, onR);
-        setRecoverySensorEl(els.recoverySensorL, onL);
+        const onR =
+          mode === "material"
+            ? !!(enc.R && enc.R.material === true)
+            : !!(enc.R && enc.R.laser === true);
+        const onL =
+          mode === "material"
+            ? !!(enc.L && enc.L.material === true)
+            : !!(enc.L && enc.L.laser === true);
+        setRecoverySensorEl(els.recoverySensorR, onR, mode);
+        setRecoverySensorEl(els.recoverySensorL, onL, mode);
         const cont = els.recoveryActions
           ? els.recoveryActions.querySelector('[data-recovery="manguera"]')
           : null;
+        // Solo manguera genérica exige ambos Apagado. Retirar material no bloquea.
         if (cont) cont.disabled = busy || onR || onL;
+        const purgeBtn = els.recoveryActions
+          ? els.recoveryActions.querySelector('[data-recovery="purge_continue"]')
+          : null;
+        if (purgeBtn) {
+          const healthy = String(
+            els.recoveryModal.dataset.healthySide || ""
+          ).toUpperCase();
+          const healthyOn =
+            healthy === "R" ? onR : healthy === "L" ? onL : false;
+          els.recoveryModal.dataset.canPurge = healthyOn ? "1" : "";
+          purgeBtn.disabled = busy || !healthyOn;
+        }
       }
     } catch (e) {
       /* ignore */
@@ -1243,7 +1112,16 @@
   }
 
   function recoverySkipAvailable(step, rutina) {
-    if (step === "piezas" || step === "manguera" || step === "purga_error") return true;
+    if (
+      step === "piezas" ||
+      step === "manguera" ||
+      step === "purga_error" ||
+      step === "retirar" ||
+      step === "continuar" ||
+      step === "inspeccion"
+    ) {
+      return true;
+    }
     // Purga: solo en límites (antes de rutina o ya terminada). No mientras rutina=="purga".
     if (step === "purga" && String(rutina || "") !== "purga") return true;
     return false;
@@ -1269,14 +1147,76 @@
     return group;
   }
 
+  function appendMaterialHelperButtons(helpers, busy) {
+    if (!helpers) return;
+    const feed = recoveryPrimaryButton(
+      "Alimentar",
+      "btn-secondary recovery-helper-btn",
+      "helper_alimentar"
+    );
+    feed.disabled = !!busy;
+    helpers.appendChild(feed);
+    const liberar = document.createElement("button");
+    liberar.type = "button";
+    liberar.className = "btn btn-secondary recovery-helper-btn";
+    liberar.setAttribute("data-recovery", "helper_liberar");
+    liberar.setAttribute("data-plc-op", "valve");
+    liberar.setAttribute("data-plc-name", "holder_encoder");
+    liberar.setAttribute("data-plc-keep-label", "");
+    liberar.setAttribute("aria-pressed", "false");
+    liberar.textContent = "Cerrar";
+    liberar.disabled = !!busy;
+    helpers.appendChild(liberar);
+    const stop = recoveryPrimaryButton(
+      "Detener",
+      "btn-secondary recovery-helper-btn",
+      "helper_detener"
+    );
+    stop.disabled = !!busy;
+    helpers.appendChild(stop);
+    if (lastPlcOutputs && lastPlcOutputs.known) {
+      setPlcPressed(
+        liberar,
+        lastPlcOutputs.holder === true && lastPlcOutputs.encoder === true
+      );
+    }
+  }
+
   function renderRecoveryActions(step, rutina) {
     if (!els.recoveryActions) return;
     els.recoveryActions.innerHTML = "";
     syncRecoverySkipLink(step, rutina);
-    if (step === "error") {
+    const kind =
+      (els.recoveryModal && els.recoveryModal.dataset.recoveryKind) || "";
+    const canPurge =
+      els.recoveryModal && els.recoveryModal.dataset.canPurge === "1";
+    if (step === "error" || step === "liberar") {
+      if (kind === "material") {
+        els.recoveryActions.appendChild(
+          recoveryPrimaryButton("Liberar", "btn-reset", "liberar")
+        );
+        return;
+      }
       els.recoveryActions.appendChild(
         recoveryPrimaryButton("Reset", "btn-reset", "reset")
       );
+      return;
+    }
+    if (step === "inspeccion") {
+      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
+      const required = recoveryActionsGroup("required", "Inspección");
+      required.appendChild(
+        recoveryPrimaryButton("Good", "btn-start", "inspect_good")
+      );
+      required.appendChild(
+        recoveryPrimaryButton("NG", "btn-secondary", "inspect_ng")
+      );
+      els.recoveryActions.appendChild(required);
+      if (kind === "material") {
+        const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
+        appendMaterialHelperButtons(helpers, busy);
+        els.recoveryActions.appendChild(helpers);
+      }
       return;
     }
     if (step === "piezas") {
@@ -1285,6 +1225,56 @@
         recoveryPrimaryButton("Confirmar", "btn-start", "piezas")
       );
       els.recoveryActions.appendChild(required);
+      return;
+    }
+    if (step === "retirar") {
+      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
+      const required = recoveryActionsGroup("required", "Siguiente");
+      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
+      const cont = recoveryPrimaryButton("Confirmar", "btn-start", "retirar");
+      cont.disabled = busy;
+      required.appendChild(cont);
+      if (kind === "material") {
+        appendMaterialHelperButtons(helpers, busy);
+      } else {
+        const safe = recoveryPrimaryButton(
+          busy ? "Zona segura… espera" : "Zona segura",
+          "btn-secondary recovery-helper-btn",
+          "safe_zone"
+        );
+        safe.disabled = busy;
+        helpers.appendChild(safe);
+      }
+      els.recoveryActions.appendChild(required);
+      els.recoveryActions.appendChild(helpers);
+      return;
+    }
+    if (step === "continuar") {
+      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
+      const required = recoveryActionsGroup("required", "Continuar");
+      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
+      const purgeBtn = recoveryPrimaryButton(
+        "Purgar y continuar",
+        "btn-start",
+        "purge_continue"
+      );
+      purgeBtn.disabled = busy || !canPurge;
+      if (!canPurge) {
+        purgeBtn.title = "El lado sano debe detectar material";
+      }
+      required.appendChild(purgeBtn);
+      const homeBtn = recoveryPrimaryButton(
+        "Ir a Home y esperar",
+        "btn-secondary",
+        "go_home"
+      );
+      homeBtn.disabled = busy;
+      required.appendChild(homeBtn);
+      els.recoveryActions.appendChild(required);
+      if (kind === "material") {
+        appendMaterialHelperButtons(helpers, busy);
+        els.recoveryActions.appendChild(helpers);
+      }
       return;
     }
     if (step === "manguera") {
@@ -1429,9 +1419,15 @@
       "|" +
       "e" +
       "|" +
+      String(rec.kind || "") +
+      "|" +
       String(rec.side || "") +
       "|" +
+      String(rec.healthy_side || "") +
+      "|" +
       String(rec.origin || "") +
+      "|" +
+      (rec.can_purge_continue ? "p1" : "p0") +
       "|" +
       (recoveryWantOpen ? "1" : "0") +
       "|" +
@@ -1488,6 +1484,7 @@
     const showErrorBox =
       (!!active && !!code) ||
       viewStep === "error" ||
+      viewStep === "liberar" ||
       viewStep === "purga_error";
     const parsed = parseRecoveryError(code, errorFixed);
     if (els.recoveryErrorBox) {
@@ -1506,19 +1503,39 @@
       els.recoveryErrorDesc.hidden = false;
     }
 
+    const kind = String(rec.kind || "");
     const nameR = document.getElementById("recoverySensorNameR");
     const nameL = document.getElementById("recoverySensorNameL");
-    if (nameR) nameR.textContent = "Sensor láser derecho";
-    if (nameL) nameL.textContent = "Sensor láser izquierdo";
+    if (nameR) {
+      nameR.textContent =
+        kind === "material" ? "Sensor material derecho" : "Sensor láser derecho";
+    }
+    if (nameL) {
+      nameL.textContent =
+        kind === "material" ? "Sensor material izquierdo" : "Sensor láser izquierdo";
+    }
 
-    const showSensors = viewStep === "manguera" || viewStep === "purga_error";
+    // Material: sensores informativos en retirar/continuar (no bloquean Confirmar).
+    const showSensors =
+      viewStep === "manguera" ||
+      viewStep === "purga_error" ||
+      (kind === "material" && (viewStep === "retirar" || viewStep === "continuar"));
     if (els.recoveryModal) {
-      els.recoveryModal.dataset.sensorMode = "laser";
+      els.recoveryModal.dataset.sensorMode =
+        kind === "material" ? "material" : "laser";
       els.recoveryModal.dataset.lmAtPark = rec.lm_at_park ? "1" : "";
       els.recoveryModal.dataset.recoveryBusy = rec.busy ? "1" : "";
+      els.recoveryModal.dataset.recoveryKind = kind;
+      els.recoveryModal.dataset.canPurge = rec.can_purge_continue ? "1" : "";
+      els.recoveryModal.dataset.healthySide = String(rec.healthy_side || "");
     }
     if (els.recoverySensors) {
       els.recoverySensors.hidden = !showSensors;
+      if (kind === "material") {
+        els.recoverySensors.setAttribute("data-mode", "material");
+      } else {
+        els.recoverySensors.setAttribute("data-mode", "laser");
+      }
     }
     setRecoveryPoll(showSensors && !!modalOpen);
 
@@ -1529,6 +1546,16 @@
     } else {
       syncRecoverySkipLink(viewStep, rutina);
       if (showSensors) pollRecoverySensors();
+      // Actualizar habilitación de Purgar si cambió el sensor.
+      if (viewStep === "continuar" && els.recoveryActions) {
+        const purgeBtn = els.recoveryActions.querySelector(
+          '[data-recovery="purge_continue"]'
+        );
+        if (purgeBtn) {
+          const busy = !!rec.busy;
+          purgeBtn.disabled = busy || !rec.can_purge_continue;
+        }
+      }
     }
   }
 
@@ -2265,9 +2292,10 @@
         latchLmServo(true);
         latchFeederServo(true);
         applyActuatorsStatus({ state: "online", stage: "ready" });
-      } else {
+      } else if (data && data.command_ok === false) {
         applyActuatorsStatus({ state: "offline", stage: "" });
       }
+      // command_ok null: deja initializing; /api/state confirma Online/Offline.
       fetchState();
       return;
     }
@@ -2363,6 +2391,7 @@
             latchFeederServo(rOn && lOn);
           }
         }
+        if (data.actuators) applyActuatorsStatus(data.actuators);
         if (document.getElementById("checklistLmIndicators")) {
           const ch = (lastChecklistState && lastChecklistState.checklist) || {};
           syncChecklistLmIndicators(lastMotionSnap, ch);
@@ -2453,10 +2482,9 @@
       purga_continuar: "Continuar",
       purga_terminar: "Terminar",
       purga_detener: "Detener",
+      habilitar_lado: "Habilitar lado",
       posicion_inicial: "Posición inicial",
       charola_vacia: "Charola vacía",
-      alimentar_izquierda: "JOG - L",
-      alimentar_derecha: "JOG - R",
       recovery_confirm_piezas: "Piezas bien",
       recovery_confirm_manguera: "Continuar recuperación",
       recovery_safe_zone: "Safe zone",
@@ -2481,6 +2509,27 @@
     });
   }
 
+  // TEMP: cut clamping test — deshabilita switches con ciclo/lote/rutina activos.
+  function syncCutClampSwitches(state) {
+    const locked =
+      !!state.ciclo_en_curso ||
+      !!state.lote_activo ||
+      !!state.charola_llena ||
+      !!state.rutina ||
+      state.estado === "running" ||
+      state.estado === "paused";
+    document
+      .querySelectorAll(
+        '[data-cycle-param="holder_before_cut"], [data-cycle-param="encoder_before_cut"]'
+      )
+      .forEach(function (input) {
+        input.disabled = locked;
+        input.title = locked
+          ? "Solo se cambian con el ciclo detenido y sin rutinas."
+          : "";
+      });
+  }
+
   function syncCycleStepTestControls(state) {
     const stepMode = !!state.ciclo_paso_a_paso;
     const estado = state.estado || "idle";
@@ -2492,6 +2541,7 @@
     const rutina = !!state.rutina;
     const ch = state.checklist || {};
     const checklistReady = !!ch.ok || !!state.checklist_bypass;
+    syncCutClampSwitches(state);
 
     if (els.cycleStepStart) {
       const modeloOk = hasModeloSeleccionado(state);
@@ -2580,6 +2630,26 @@
       });
       const data = await res.json();
       if (!data.ok) {
+        if (
+          data.need_confirm_side &&
+          (action === "start" || action === "resume")
+        ) {
+          const side = String(data.need_confirm_side || "").toUpperCase();
+          const okSide = window.confirm(
+            "¿Continuar solo con el lado " + side + "?"
+          );
+          if (okSide) {
+            processActionInFlight = false;
+            await sendAction(
+              block,
+              action,
+              Object.assign({}, extra || {}, { confirm_single_side: side })
+            );
+            return;
+          }
+          if (data.state) applyState(data.state);
+          return;
+        }
         const errorText = data.error || "Error al registrar acción.";
         pushLocalEvent(errorText, "error");
         if (data.state) applyState(data.state);
@@ -3259,6 +3329,66 @@
       openRecoveryModal();
       return;
     }
+    if (op === "liberar") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "recovery_material_liberar");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
+    if (op === "helper_alimentar") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "purga_alimentar");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
+    if (op === "helper_detener") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "purga_detener");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
+    if (op === "helper_liberar") {
+      await runPlcButton(btn);
+      return;
+    }
+    if (op === "inspect_good" || op === "inspect_ng") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "recovery_material_inspect", {
+        result: op === "inspect_good" ? "good" : "ng",
+      });
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
+    if (op === "retirar") {
+      await sendAction("operacion_manual", "recovery_material_retirar");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      return;
+    }
+    if (op === "purge_continue") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "recovery_material_purge");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
+    if (op === "go_home") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "recovery_material_home");
+      recoveryWantOpen = true;
+      openRecoveryModal();
+      fetchState();
+      return;
+    }
     if (op === "piezas") {
       await sendAction("operacion_manual", "recovery_confirm_piezas");
       recoveryWantOpen = true;
@@ -3337,14 +3467,6 @@
   if (els.checklistBody) {
     els.checklistBody.addEventListener("click", function (e) {
       if (e.target.closest("[data-check-pf-hold]")) return;
-      const simNav = e.target.closest("[data-check-sim]");
-      if (simNav && checklistSim.active) {
-        const nav = simNav.getAttribute("data-check-sim");
-        if (nav === "prev") checklistSimGoto(checklistSim.scene - 1);
-        else if (nav === "next") checklistSimGoto(checklistSim.scene + 1);
-        else if (nav === "exit") closeChecklist();
-        return;
-      }
       const btn = e.target.closest("[data-check]");
       if (!btn || btn.disabled) return;
       const op = btn.getAttribute("data-check");
@@ -3358,10 +3480,6 @@
         const right = document.getElementById("checkMmR");
         extra.mm_l = left ? left.value : "";
         extra.mm_r = right ? right.value : "";
-      }
-      if (checklistSim.active) {
-        applyChecklistSimAction(op, extra);
-        return;
       }
       sendAction("checklist", op, extra);
     });
@@ -3521,6 +3639,13 @@
   if (els.cycleParamsForm) {
     els.cycleParamsForm.addEventListener("submit", saveCycleParams);
     els.cycleParamsForm.addEventListener("input", function (ev) {
+      const t = ev.target;
+      if (t && t.hasAttribute && t.hasAttribute("data-cycle-param")) {
+        cycleParamsDirty = true;
+      }
+    });
+    // TEMP: cut clamping test — checkbox dispara change.
+    els.cycleParamsForm.addEventListener("change", function (ev) {
       const t = ev.target;
       if (t && t.hasAttribute && t.hasAttribute("data-cycle-param")) {
         cycleParamsDirty = true;
@@ -4201,29 +4326,16 @@
       home.disabled = !!state.rutina_manos || cicloCorriendo || (!!rutina && rutina !== "purga");
       setButtonOn(home, rutina === "posicion_inicial");
     }
-    const canHoldBusy =
-      cicloCorriendo ||
-      enError ||
-      (!!rutina && !(purga && fase === "espera"));
-    document.querySelectorAll("[data-can-hold]").forEach(function (btn) {
-      const wasActive = btn.classList.contains("is-active");
-      btn.disabled = canHoldBusy;
-      if (canHoldBusy && wasActive) {
-        const side = btn.getAttribute("data-can-hold");
-        setButtonOn(btn, false);
-        if (side === "L" || side === "R") {
-          fetch("/api/motion/cmd", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ op: "feeder_hold", side: side, on: false }),
-          }).catch(function () {});
-        }
-      } else if (canHoldBusy) {
-        setButtonOn(btn, false);
-      }
-    });
     if (els.statusBannerActions) {
-      // Controles de purga siempre visibles mientras rutina=purga (también al alimentar).
+      // Helpers de purga solo en rutina=purga. Material usa los del popup.
+      const singleSide = String(state.single_side_active || "")
+        .trim()
+        .toUpperCase();
+      const showEnableSide =
+        (singleSide === "R" || singleSide === "L") &&
+        !purga &&
+        !enError &&
+        !(state.recovery && state.recovery.active && state.recovery.step !== "listo");
       const purgeIdle = purga && fase === "espera";
       const purgeBusy =
         purga &&
@@ -4233,13 +4345,32 @@
           fase === "corte");
       const showPurge = purga;
       const showTray = !!state.charola_llena;
-      els.statusBannerActions.hidden = !(showPurge || showTray);
+      const habilitarGroup = els.statusBannerActions.querySelector(
+        '[data-banner-group="habilitar"]'
+      );
+      const habilitarOpen = els.statusBannerActions.querySelector(
+        '[data-action="habilitar_lado_open"]'
+      );
+      const habilitarOpenVisible =
+        showEnableSide && !(habilitarGroup && !habilitarGroup.hidden);
+      els.statusBannerActions.hidden = !(
+        showPurge ||
+        showTray ||
+        showEnableSide
+      );
       const helpersGroup = els.statusBannerActions.querySelector(
         '[data-banner-group="helpers"]'
       );
       const bannerSep = els.statusBannerActions.querySelector("[data-banner-sep]");
       if (helpersGroup) helpersGroup.hidden = !showPurge;
       if (bannerSep) bannerSep.hidden = !showPurge;
+      if (habilitarOpen) {
+        habilitarOpen.hidden = !showEnableSide || (habilitarGroup && !habilitarGroup.hidden);
+        habilitarOpen.disabled = !showEnableSide;
+      }
+      if (habilitarGroup && !showEnableSide) {
+        habilitarGroup.hidden = true;
+      }
       if (els.statusBannerClose) {
         els.statusBannerClose.hidden = !showPurge;
         els.statusBannerClose.disabled = !purgeIdle;
@@ -4253,29 +4384,30 @@
           const continuarBtn = action === "purga_continuar";
           const alimentarBtn = action === "purga_alimentar";
           const liberarBtn = btn.dataset.plcOp === "valve";
+          const enableOpenBtn = action === "habilitar_lado_open";
+          const enableApplyBtn = action === "habilitar_lado_apply";
           let show = false;
           if (trayBtn) show = showTray;
-          else if (continuarBtn || stopBtn) show = showPurge;
-          else if (alimentarBtn || liberarBtn) show = showPurge;
+          else if (enableOpenBtn) show = showEnableSide && habilitarOpenVisible;
+          else if (enableApplyBtn) show = showEnableSide && habilitarGroup && !habilitarGroup.hidden;
+          else if (continuarBtn || stopBtn || alimentarBtn || liberarBtn) show = showPurge;
           else show = showPurge;
           btn.hidden = !show;
           if (!show) {
             btn.disabled = true;
             return;
           }
-          if (trayBtn) {
+          if (trayBtn || enableOpenBtn || enableApplyBtn) {
             btn.disabled = false;
           } else if (stopBtn) {
             btn.disabled = !purgeBusy;
           } else if (liberarBtn) {
-            // Liberar queda usable también en movimiento por si hay que abrir holder.
             btn.disabled = false;
           } else {
-            // Continuar / Alimentar solo en espera.
             btn.disabled = !purgeIdle;
           }
         });
-      // Liberar sigue al espejo PLC (Alimentar/Continuar cambian válvulas sin /api/plc).
+      // Liberar/Cerrar sigue al espejo PLC.
       const outs = state.plc_outputs;
       if (outs && outs.known) {
         lastPlcOutputs = {
@@ -4287,6 +4419,23 @@
           cutter_l: outs.cutter_l === true,
         };
         if (showPurge) syncPlcHolderEncoderButton(lastPlcOutputs);
+        if (els.recoveryActions) {
+          const recLib = els.recoveryActions.querySelector(
+            '[data-recovery="helper_liberar"]'
+          );
+          if (recLib) {
+            setPlcPressed(
+              recLib,
+              lastPlcOutputs.holder === true && lastPlcOutputs.encoder === true
+            );
+          }
+        }
+      }
+      if (showEnableSide) {
+        const sel = document.getElementById("habilitarLadoSelect");
+        if (sel && habilitarGroup && habilitarGroup.hidden) {
+          sel.value = "LR";
+        }
       }
     }
     lastChecklistState = state;
@@ -4302,170 +4451,6 @@
     btn.setAttribute("data-check", op);
     btn.disabled = !!disabled;
     return btn;
-  }
-
-  function checklistBlankFlags() {
-    return {
-      ok: false,
-      paso: 1,
-      empleado: "",
-      aire_ok: false,
-      eje_ok: false,
-      recorrido_ok: false,
-      alimentador_ok: false,
-      purga_ok: false,
-      piezas_cortadas: false,
-    };
-  }
-
-  function checklistSimApplyScene(index) {
-    const scene = CHECKLIST_SIM_SCENES[index];
-    if (!scene) return;
-    checklistSim.scene = index;
-    checklistSim.checklist = Object.assign(checklistBlankFlags(), scene.checklist);
-    checklistSim.mensaje = scene.mensaje || "";
-    checklistSim.rutina = "";
-  }
-
-  function checklistSimState(base) {
-    const src = base || lastChecklistState || {};
-    return Object.assign({}, src, {
-      checklist_bypass: false,
-      checklist: Object.assign({}, checklistSim.checklist || checklistBlankFlags()),
-      checklist_log: checklistSim.log.slice(),
-      ciclos_mant_r: checklistSim.ciclos_mant_r,
-      ciclos_mant_l: checklistSim.ciclos_mant_l,
-      rutina: checklistSim.rutina,
-      mensaje: checklistSim.mensaje,
-    });
-  }
-
-  function checklistSimRefresh() {
-    checklistViewKey = "";
-    renderChecklist(lastChecklistState || {});
-  }
-
-  function checklistSimGoto(index) {
-    if (!checklistSim.active) return;
-    const next = Math.max(0, Math.min(CHECKLIST_SIM_SCENES.length - 1, index));
-    checklistSimApplyScene(next);
-    checklistSimRefresh();
-  }
-
-  function checklistSimMatchScene() {
-    const ch = checklistSim.checklist || {};
-    for (let i = 0; i < CHECKLIST_SIM_SCENES.length; i++) {
-      const scene = CHECKLIST_SIM_SCENES[i].checklist;
-      if (
-        !!scene.ok === !!ch.ok &&
-        Number(scene.paso || 1) === Number(ch.paso || 1) &&
-        !!scene.eje_ok === !!ch.eje_ok &&
-        !!scene.recorrido_ok === !!ch.recorrido_ok &&
-        !!scene.alimentador_ok === !!ch.alimentador_ok &&
-        !!scene.purga_ok === !!ch.purga_ok &&
-        !!scene.piezas_cortadas === !!ch.piezas_cortadas
-      ) {
-        checklistSim.scene = i;
-        return;
-      }
-    }
-  }
-
-  function applyChecklistSimAction(op, extra) {
-    const ch = Object.assign(checklistBlankFlags(), checklistSim.checklist || {});
-    extra = extra || {};
-    if (op === "checklist_empezar") {
-      const emp = String(extra.empleado || "").trim();
-      if (!/^\d{5}$/.test(emp)) {
-        checklistSim.mensaje = "Simulación: usa 5 dígitos de empleado.";
-        checklistSimRefresh();
-        return;
-      }
-      ch.empleado = emp;
-      ch.paso = 2;
-      checklistSim.mensaje = "Revisión iniciada.";
-    } else if (op === "checklist_aire") {
-      ch.aire_ok = true;
-      ch.paso = 3;
-      checklistSim.mensaje = "Aire correcto.";
-    } else if (op === "checklist_holgura") {
-      ch.paso = 4;
-      checklistSim.mensaje = "Holgura confirmada.";
-    } else if (op === "checklist_home") {
-      ch.eje_ok = true;
-      checklistSim.mensaje = "Eje en referencia. Haz el recorrido y confirma que regresó.";
-    } else if (op === "checklist_recorrido") {
-      ch.recorrido_ok = true;
-      checklistSim.mensaje = "Recorrido listo. Confirma que el eje regresó.";
-    } else if (op === "checklist_eje_listo") {
-      ch.paso = 5;
-      checklistSim.mensaje = "Eje confirmado.";
-    } else if (op === "checklist_preparar") {
-      ch.alimentador_ok = true;
-      checklistSim.mensaje = "Motion y PreAlimentador listos.";
-    } else if (op === "checklist_purga") {
-      ch.purga_ok = true;
-      checklistSim.mensaje = "Purga lista (simulada). Confirma con Purga lista.";
-    } else if (op === "checklist_purga_hecha") {
-      ch.paso = 6;
-      checklistSim.mensaje = "Purga de revisión lista.";
-    } else if (op === "checklist_piezas") {
-      ch.piezas_cortadas = true;
-      checklistSim.mensaje = "Piezas cortadas. Anota la longitud medida de cada lado.";
-    } else if (op === "checklist_medicion") {
-      const mmL = Number(extra.mm_l);
-      const mmR = Number(extra.mm_r);
-      if (!Number.isFinite(mmL) || !Number.isFinite(mmR)) {
-        checklistSim.mensaje = "Simulación: anota las dos longitudes.";
-        checklistSimRefresh();
-        return;
-      }
-      ch.ok = true;
-      checklistSim.mensaje = "Revisión de arranque completa. Ya se puede iniciar.";
-    } else {
-      return;
-    }
-    checklistSim.checklist = ch;
-    checklistSimMatchScene();
-    checklistSimRefresh();
-  }
-
-  function renderChecklistSimBar() {
-    const bar = document.createElement("div");
-    bar.className = "checklist-sim-bar";
-    const label = document.createElement("p");
-    label.className = "checklist-sim-bar__label";
-    const scene = CHECKLIST_SIM_SCENES[checklistSim.scene] || CHECKLIST_SIM_SCENES[0];
-    label.textContent =
-      "Simulación UI · " +
-      (scene ? scene.label : "") +
-      " (" +
-      (checklistSim.scene + 1) +
-      "/" +
-      CHECKLIST_SIM_SCENES.length +
-      ")";
-    const prev = document.createElement("button");
-    prev.type = "button";
-    prev.className = "btn btn-config";
-    prev.textContent = "Anterior";
-    prev.setAttribute("data-check-sim", "prev");
-    prev.disabled = checklistSim.scene <= 0;
-    const next = document.createElement("button");
-    next.type = "button";
-    next.className = "btn btn-config";
-    next.textContent = "Siguiente";
-    next.setAttribute("data-check-sim", "next");
-    next.disabled = checklistSim.scene >= CHECKLIST_SIM_SCENES.length - 1;
-    const exit = document.createElement("button");
-    exit.type = "button";
-    exit.className = "btn btn-config";
-    exit.textContent = "Salir sim";
-    exit.setAttribute("data-check-sim", "exit");
-    bar.appendChild(label);
-    bar.appendChild(prev);
-    bar.appendChild(next);
-    bar.appendChild(exit);
-    return bar;
   }
 
   function checklistSection(title) {
@@ -4618,10 +4603,9 @@
   }
 
   function syncChecklistStepPolls(paso) {
-    const live = !checklistSim.active;
-    const wantPlc = live && paso === 2;
-    const wantPf = live && paso === 3;
-    const wantMotion = live && (paso === 4 || paso === 5);
+    const wantPlc = paso === 2;
+    const wantPf = paso === 3;
+    const wantMotion = paso === 4 || paso === 5;
     if (wantPlc) setPlcPoll(true);
     else if (!checklistTabPollActive("plc")) setPlcPoll(false);
     if (wantPf) setPrefeederPoll(true);
@@ -4782,15 +4766,11 @@
 
   function renderChecklist(state) {
     if (!els.checklistModal || els.checklistModal.hidden || !els.checklistBody) return;
-    const view = checklistSim.active ? checklistSimState(state) : state;
+    const view = state;
     const ch = view.checklist || {};
     const logLen = Array.isArray(view.checklist_log) ? view.checklist_log.length : 0;
     const title = document.getElementById("checklistModalTitle");
-    if (title) {
-      title.textContent = checklistSim.active
-        ? "Revisión de arranque (simulación)"
-        : "Revisión de arranque";
-    }
+    if (title) title.textContent = "Revisión de arranque";
     const airSample = ch.aire_sample || null;
     const airKey = airSample
       ? [
@@ -4810,8 +4790,6 @@
         ].join(",")
       : "";
     const key = [
-      checklistSim.active ? "sim" : "live",
-      checklistSim.active ? checklistSim.scene : "",
       ch.ok,
       view.checklist_bypass,
       ch.paso,
@@ -4862,7 +4840,6 @@
     checklistViewKey = key;
     const body = els.checklistBody;
     body.innerHTML = "";
-    if (checklistSim.active) body.appendChild(renderChecklistSimBar());
 
     const hint = document.createElement("p");
     hint.className = "modal__hint";
@@ -4909,7 +4886,6 @@
       input.maxLength = 5;
       input.inputMode = "numeric";
       input.autocomplete = "off";
-      if (checklistSim.active) input.value = "12345";
       field.appendChild(input);
       actions.appendChild(
         checkButton("Continuar", "checklist_empezar", blocked)
@@ -4958,7 +4934,7 @@
       return;
     } else if (paso === 5) {
       hint.textContent =
-        "Paso 5 de 6. Prepara los alimentadores CAN y, si hay COM del PreAlimentador, estabilízalo. Luego la purga. Alimentar, Continuar y Terminar quedan en el banner; Alimentar L/R en Helpers.";
+        "Paso 5 de 6. Prepara los alimentadores CAN y, si hay COM del PreAlimentador, estabilízalo. Luego la purga. Alimentar, Continuar y Terminar quedan en el banner.";
       step.appendChild(hint);
       step.appendChild(renderChecklistLaserPanel());
       actions.appendChild(checkButton("Preparar alimentador", "checklist_preparar", !!view.rutina));
@@ -4980,7 +4956,6 @@
         const inL = document.createElement("input");
         inL.id = "checkMmL";
         inL.inputMode = "decimal";
-        if (checklistSim.active) inL.value = "100";
         left.appendChild(inL);
         const right = document.createElement("label");
         right.className = "modal-field";
@@ -4988,7 +4963,6 @@
         const inR = document.createElement("input");
         inR.id = "checkMmR";
         inR.inputMode = "decimal";
-        if (checklistSim.active) inR.value = "100";
         right.appendChild(inR);
         step.appendChild(hint);
         step.appendChild(left);
@@ -5006,22 +4980,15 @@
     body.appendChild(step);
   }
 
-  function openChecklist(simulate) {
+  function openChecklist() {
     checklistViewKey = "";
-    checklistSim.active = !!simulate;
-    if (checklistSim.active) checklistSimApplyScene(0);
     if (els.checklistModal) els.checklistModal.hidden = false;
-    if (checklistSim.active) {
-      checklistSimRefresh();
-      return;
-    }
     fetchState();
   }
 
   function closeChecklist() {
     if (els.checklistModal) els.checklistModal.hidden = true;
     checklistViewKey = "";
-    checklistSim.active = false;
     if (checklistPfHoldSide) {
       checklistPfHoldSet(checklistPfHoldSide, false);
     }
@@ -5237,10 +5204,35 @@
       const btn = e.target.closest("[data-action]");
       if (!btn || btn.disabled) return;
       flashButton(btn);
+      const action = btn.dataset.action || "";
+      if (action === "habilitar_lado_open") {
+        const group = els.statusBannerActions.querySelector(
+          '[data-banner-group="habilitar"]'
+        );
+        const sel = document.getElementById("habilitarLadoSelect");
+        if (group) group.hidden = false;
+        if (sel) sel.value = "LR";
+        btn.hidden = true;
+        return;
+      }
+      if (action === "habilitar_lado_apply") {
+        const sel = document.getElementById("habilitarLadoSelect");
+        const sides = sel ? String(sel.value || "LR") : "LR";
+        sendAction("operacion_manual", "habilitar_lado", { sides: sides }).then(
+          function () {
+            const group = els.statusBannerActions.querySelector(
+              '[data-banner-group="habilitar"]'
+            );
+            if (group) group.hidden = true;
+            fetchState();
+          }
+        );
+        return;
+      }
       const extra = {};
       const side = String(btn.dataset.side || "").toUpperCase();
       if (side === "R" || side === "L") extra.side = side;
-      sendAction("operacion_manual", btn.dataset.action, extra);
+      sendAction("operacion_manual", action, extra);
     });
   }
 
@@ -5296,74 +5288,13 @@
     btn.addEventListener("lostpointercapture", release);
   });
 
-  document.querySelectorAll("[data-can-hold]").forEach(function (btn) {
-    const side = btn.getAttribute("data-can-hold");
-    if (side !== "L" && side !== "R") return;
-    let held = false;
-    let seq = 0;
-    async function setHold(on) {
-      if (held === on) return;
-      held = on;
-      const my = ++seq;
-      setButtonOn(btn, on);
-      try {
-        const res = await fetch("/api/motion/cmd", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ op: "feeder_hold", side: side, on: on }),
-        });
-        const data = await res.json().catch(function () {
-          return null;
-        });
-        if (my !== seq) {
-          // Se soltó mientras arrancaba: forzar paro.
-          if (on) {
-            fetch("/api/motion/cmd", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ op: "feeder_hold", side: side, on: false }),
-            }).catch(function () {});
-          }
-          return;
-        }
-        if (on && (!res.ok || !data || !data.ok)) {
-          held = false;
-          setButtonOn(btn, false);
-          if (data && data.error) pushLocalEvent(data.error, "error");
-        }
-      } catch (err) {
-        if (my !== seq) return;
-        if (on) {
-          held = false;
-          setButtonOn(btn, false);
-        }
-      }
-    }
-    btn.addEventListener("pointerdown", function (ev) {
-      if (btn.disabled) return;
-      ev.preventDefault();
-      try {
-        btn.setPointerCapture(ev.pointerId);
-      } catch (e) {
-        /* ignore */
-      }
-      setHold(true);
-    });
-    function release() {
-      setHold(false);
-    }
-    btn.addEventListener("pointerup", release);
-    btn.addEventListener("pointercancel", release);
-    btn.addEventListener("lostpointercapture", release);
-  });
-
   document.querySelectorAll("[data-block]").forEach(function (container) {
     const block = container.dataset.block;
     container.querySelectorAll("[data-action]").forEach(function (btn) {
       // Evita doble handler si hay data-block anidados (p. ej. purga dentro de proceso).
       if (btn.closest("[data-block]") !== container) return;
       btn.addEventListener("click", function () {
-        if (btn.hasAttribute("data-pf-hold") || btn.hasAttribute("data-can-hold")) return;
+        if (btn.hasAttribute("data-pf-hold")) return;
         const action = btn.dataset.action;
         flashButton(btn);
 
@@ -5373,12 +5304,7 @@
           return;
         }
         if (block === "configuracion" && action === "checklist") {
-          openChecklist(false);
-          closeSettings();
-          return;
-        }
-        if (block === "configuracion" && action === "checklist_sim") {
-          openChecklist(true);
+          openChecklist();
           closeSettings();
           return;
         }

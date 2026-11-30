@@ -2002,8 +2002,8 @@ void setup() {
   modbusBeginHw();
   sensorTaskStart();
 
-  motionYieldMs(SERVO_CAN_POWERUP_MS);
-  (void)feederInitBus();
+  // Feeders y LM Guide no se inicializan en boot: solo con motion_hw_init
+  // (Parámetros / Motion → Inicializar) o feeder_init / lmguide_* explícitos.
 
   Serial.println(F("{\"op\":\"boot\",\"mcu\":\"motion\"}"));
   printStatusJson();

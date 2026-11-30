@@ -678,7 +678,8 @@ html[data-theme="light"] body {
 }
 
 .status-banner__actions-helpers[hidden],
-.status-banner__actions-sep[hidden] {
+.status-banner__actions-sep[hidden],
+.status-banner__habilitar[hidden] {
   display: none !important;
 }
 
@@ -1936,6 +1937,18 @@ html[data-theme="light"] body {
   margin-top: 0.5rem;
 }
 
+/* TEMP: cut clamping test */
+.cycle-params__clamps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin: 0 0 0.75rem;
+}
+
+.cycle-params__clamps .settings-toggle {
+  margin: 0;
+}
+
 .cycle-step-test {
   margin: 0 0 1.25rem;
   padding: 0.85rem 0.9rem;
@@ -3093,6 +3106,36 @@ html[data-theme="light"] body {
   background: var(--start);
 }
 
+/* Material: Con material = verde; Sin Material = rojo (inverso al láser de manguera). */
+.recovery-sensors[data-mode="material"] .recovery-sensor__state.is-on {
+  background: var(--start);
+}
+
+.recovery-sensors[data-mode="material"] .recovery-sensor__state.is-off {
+  background: var(--stop);
+}
+
+.status-banner__habilitar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.status-banner__habilitar[hidden] {
+  display: none !important;
+}
+
+.status-banner__habilitar select {
+  min-height: 2.35rem;
+  min-width: 8rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel, #fff);
+  font-weight: 700;
+}
+
 .recovery-actions {
   display: flex;
   flex-direction: column;
@@ -3293,30 +3336,6 @@ html[data-theme="light"] body {
 
 .checklist-jogs .btn {
   min-width: 8.5rem;
-}
-
-.checklist-sim-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-  margin-bottom: 0.9rem;
-  padding: 0.65rem 0.75rem;
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-  background: var(--surface-elevated);
-}
-
-.checklist-sim-bar__label {
-  flex: 1 1 8rem;
-  margin: 0;
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.checklist-sim-bar .btn {
-  flex: 0 0 auto;
 }
 
 .checklist-section {

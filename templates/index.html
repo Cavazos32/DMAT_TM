@@ -63,12 +63,22 @@
           <button type="button" class="btn btn-resume" data-action="purga_continuar">Continuar</button>
           <button type="button" class="btn btn-stop" data-action="purga_detener">Detener</button>
           <button type="button" class="btn btn-start" data-action="charola_vacia" hidden>Charola vacía</button>
+          <button type="button" class="btn btn-manual" data-action="habilitar_lado_open" hidden>Habilitar lado</button>
+          <label class="status-banner__habilitar" data-banner-group="habilitar" hidden>
+            <span class="status-banner__actions-label">Lados</span>
+            <select id="habilitarLadoSelect" data-habilitar-lado-select>
+              <option value="R">Derecho</option>
+              <option value="L">Izquierdo</option>
+              <option value="LR">Ambos</option>
+            </select>
+            <button type="button" class="btn btn-start" data-action="habilitar_lado_apply">Aplicar</button>
+          </label>
         </div>
         <div class="status-banner__actions-sep" data-banner-sep hidden aria-hidden="true"></div>
         <div class="status-banner__actions-helpers" data-banner-group="helpers">
           <span class="status-banner__actions-label">Helpers</span>
           <button type="button" class="btn btn-manual" data-action="purga_alimentar">Alimentar</button>
-          <button type="button" class="btn btn-manual" data-plc-op="valve" data-plc-name="holder_encoder" data-plc-keep-label aria-pressed="false" title="Abrir o cerrar holder y encoder juntos">Liberar</button>
+          <button type="button" class="btn btn-manual" data-plc-op="valve" data-plc-name="holder_encoder" data-plc-keep-label aria-pressed="false" title="Abrir o cerrar holder y encoder juntos">Cerrar</button>
         </div>
       </div>
     </div>
@@ -89,8 +99,6 @@
             <div class="btn-grid btn-grid--proceso">
               <button type="button" class="btn btn-manual" data-action="purga">Purga</button>
               <button type="button" class="btn btn-outline" data-action="posicion_inicial">Posición inicial</button>
-              <button type="button" class="btn btn-feeder" data-can-hold="L" title="Mantén pulsado para alimentar el ServoCAN izquierdo">Alimentar L</button>
-              <button type="button" class="btn btn-feeder" data-can-hold="R" title="Mantén pulsado para alimentar el ServoCAN derecho">Alimentar R</button>
             </div>
           </div>
         </section>
@@ -234,7 +242,6 @@
           <button type="button" class="btn btn-config" data-action="parametros">Parámetros</button>
           <button type="button" class="btn btn-config" data-action="mantenimiento">Mantenimiento</button>
           <button type="button" class="btn btn-config" data-action="checklist">Checklist</button>
-          <button type="button" class="btn btn-config" data-action="checklist_sim">Simular checklist</button>
         </div>
 
         <div class="settings-divider" role="separator"></div>
@@ -313,6 +320,26 @@
               </label>
               <label class="motion-field">Tiempo de espera al llegar a home.
                 <input type="number" min="0" step="1" data-cycle-param="ms_at_home_end">
+              </label>
+            </div>
+            <!-- TEMP: cut clamping test -->
+            <h3 class="cycle-params__title">Antes del corte (prueba temporal)</h3>
+            <div class="cycle-params__clamps" id="cycleCutClampSwitches">
+              <label class="settings-toggle">
+                <input type="checkbox" data-cycle-param="holder_before_cut" checked>
+                <span class="settings-toggle__switch" aria-hidden="true"></span>
+                <span class="settings-toggle__text">
+                  <strong>Holder cerrado antes del corte</strong>
+                  <small>TEMP: cut clamping test — solo con ciclo detenido</small>
+                </span>
+              </label>
+              <label class="settings-toggle">
+                <input type="checkbox" data-cycle-param="encoder_before_cut">
+                <span class="settings-toggle__switch" aria-hidden="true"></span>
+                <span class="settings-toggle__text">
+                  <strong>Encoder cerrado antes del corte</strong>
+                  <small>TEMP: cut clamping test — solo con ciclo detenido</small>
+                </span>
               </label>
             </div>
             <h3 class="cycle-params__title">Parametros de deposito de piezas.</h3>

@@ -63,10 +63,11 @@ CATALOG: dict[str, tuple[str, str]] = {
     "E091": ("PreAlimentador", "El puerto seleccionado no es el maestro PreAlimentador."),
     "E092": ("PreAlimentador", "El puerto no respondió."),
     "E093": ("PreAlimentador L", "Falla de cilindro."),
+    "E094": ("PreAlimentador L", "El lado no respondió."),
     "E095": ("PreAlimentador L", "Holgura no confirmada."),
     "E096": ("PreAlimentador R", "Falla de cilindro."),
+    "E097": ("PreAlimentador R", "El lado no respondió."),
     "E098": ("PreAlimentador R", "Holgura no confirmada."),
-    "E099": ("PreAlimentador", "No está listo ni estabilizado."),
 }
 
 # Error | Comunicación — según ERRORS.md.
@@ -119,10 +120,11 @@ CLASSIFICATION: dict[str, str] = {
     "E091": "Comunicación",
     "E092": "Comunicación",
     "E093": "Error",
+    "E094": "Comunicación",
     "E095": "Error",
     "E096": "Error",
+    "E097": "Comunicación",
     "E098": "Error",
-    "E099": "Error",
 }
 
 # Acciones de operador: solo apartado de instrucciones (recovery.guide), nunca banner/caja.
@@ -165,9 +167,9 @@ INSTRUCTIONS: dict[str, str] = {
     "E044": "Verifica la posición indicada y el estado del drive; no retires material ni ordenes movimiento hasta validar una posición segura.",
     "E045": "Verifica por qué se detuvo la alimentación y que no exista una orden de paro activa.",
     "E046": "Consulta si existe un código específico activo; si no se identifica la causa, solicita revisión técnica.",
-    "E053": "Verifica el suministro derecho. Pulsa Reset y sigue la recuperación.",
-    "E054": "Verifica el suministro izquierdo. Pulsa Reset y sigue la recuperación.",
-    "E055": "Verifica el suministro de ambos lados. Pulsa Reset y sigue la recuperación.",
+    "E053": "Verifica el suministro derecho. Pulsa Liberar y sigue la recuperación.",
+    "E054": "Verifica el suministro izquierdo. Pulsa Liberar y sigue la recuperación.",
+    "E055": "Verifica el suministro de ambos lados. Pulsa Liberar y sigue la recuperación.",
     "E070": "Abre Conexión, selecciona el puerto de Andon y pulsa Probar.",
     "E071": "Abre Conexión, selecciona el puerto correcto de Andon y pulsa Probar.",
     "E072": "Abre Conexión y prueba el puerto de Andon; si persiste, solicita revisión.",
@@ -175,10 +177,11 @@ INSTRUCTIONS: dict[str, str] = {
     "E091": "Abre Conexión, selecciona el puerto correcto del maestro y pulsa Probar.",
     "E092": "Abre Conexión y prueba el puerto del maestro PreAlimentador; si persiste, solicita revisión.",
     "E093": "Verifica el estado del cilindro izquierdo; solicita revisión antes de manipular el mecanismo.",
+    "E094": "Verifica el enlace WiFi del PreAlimentador L con el maestro; si persiste, solicita revisión.",
     "E095": "Verifica el suministro de material y el indicador de holgura izquierdo; solicita revisión si no se recupera.",
     "E096": "Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo.",
+    "E097": "Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión.",
     "E098": "Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera.",
-    "E099": "Verifica el estado del PreAlimentador y las fallas activas; usa Iniciar únicamente cuando esté habilitado.",
 }
 
 _CODE_RE = re.compile(r"\bE\d{3}\b", re.IGNORECASE)

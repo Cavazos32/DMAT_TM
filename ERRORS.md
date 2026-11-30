@@ -14,7 +14,7 @@ Catálogo normativo propuesto para aprobación del propietario. Una vez aprobado
 - Si coinciden varios códigos, conservar cada código distinto, aunque coincidan las descripciones; no alterar la prioridad ni el enclavamiento actuales. No duplicar el mismo código.
 - No mostrar identificadores internos ni valores de `detail` sin traducir. Conservarlos en diagnóstico técnico. Si no se conoce la causa, usar el fallback autorizado sin inventar una causa. E046 solo cuando no se pueda identificar el motivo concreto del Reset bloqueado; usar el código específico cuando ya esté confirmado. E000 queda reservado como fallback; no eliminar su soporte.
 
-## 3. Catálogo completo (52 códigos)
+## 3. Catálogo completo (53 códigos)
 
 Las siguientes descripciones e instrucciones son literales. Las instrucciones de comunicación pertenecen al apartado Conexión, no a una ventana de recuperación convencional. Error = recuperación actual convencional; Comunicación = acceso especial. No inferir acciones físicas a partir de una descripción.
 
@@ -68,10 +68,11 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E091 | PreAlimentador | Comunicación | El puerto seleccionado no es el maestro PreAlimentador. | Abre Conexión, selecciona el puerto correcto del maestro y pulsa Probar. |
 | E092 | PreAlimentador | Comunicación | El puerto no respondió. | Abre Conexión y prueba el puerto del maestro PreAlimentador; si persiste, solicita revisión. |
 | E093 | PreAlimentador L | Error | Falla de cilindro. | Verifica el estado del cilindro izquierdo; solicita revisión antes de manipular el mecanismo. |
+| E094 | PreAlimentador L | Comunicación | El lado no respondió. | Verifica el enlace WiFi del PreAlimentador L con el maestro; si persiste, solicita revisión. |
 | E095 | PreAlimentador L | Error | Holgura no confirmada. | Verifica el suministro de material y el indicador de holgura izquierdo; solicita revisión si no se recupera. |
 | E096 | PreAlimentador R | Error | Falla de cilindro. | Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo. |
+| E097 | PreAlimentador R | Comunicación | El lado no respondió. | Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión. |
 | E098 | PreAlimentador R | Error | Holgura no confirmada. | Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera. |
-| E099 | PreAlimentador | Error | No está listo ni estabilizado. | Verifica el estado del PreAlimentador y las fallas activas; usa Iniciar únicamente cuando esté habilitado. |
 
 ## 4. Guías por etapa y rutas existentes
 
