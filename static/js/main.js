@@ -228,10 +228,30 @@
     return n.toFixed(1) + " s";
   }
 
-  function formatProdRate(cycleS, perSeconds) {
+  function piecesPerCycle(state) {
+    // Mismo criterio que tiempo restante: pedido Ambos → 2 pza/ciclo.
+    const sidesEl = document.querySelector("[data-cycle-param='feed_sides']");
+    const raw = String(
+      (state && (state.lote_lados || state.feed_sides)) ||
+        (sidesEl ? sidesEl.value : "") ||
+        ""
+    )
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "")
+      .replace(/\+/g, "");
+    if (raw === "LR" || raw === "RL" || raw === "BOTH" || raw === "AMBOS") {
+      return 2;
+    }
+    return 1;
+  }
+
+  function formatProdRate(cycleS, perSeconds, pcsPerCycle) {
     const t = Number(cycleS);
     if (!Number.isFinite(t) || t <= 0) return "—";
-    const rate = perSeconds / t;
+    const pcs = Math.max(1, Number(pcsPerCycle) || 1);
+    // pza por ventana = ventana / (ciclo / piezas_por_ciclo)
+    const rate = perSeconds / (t / pcs);
     if (!Number.isFinite(rate) || rate <= 0) return "—";
     const digits = rate >= 100 ? 0 : rate >= 10 ? 1 : 2;
     return rate.toFixed(digits) + " pza";
@@ -552,11 +572,20 @@
     if (els.metricTiempoCiclo) {
       els.metricTiempoCiclo.textContent = formatSeconds(state.tiempo_ciclo_s);
     }
+    const pcsCycle = piecesPerCycle(state);
     if (els.metricProdHora) {
-      els.metricProdHora.textContent = formatProdRate(state.tiempo_ciclo_s, 3600);
+      els.metricProdHora.textContent = formatProdRate(
+        state.tiempo_ciclo_s,
+        3600,
+        pcsCycle
+      );
     }
     if (els.metricProdMinuto) {
-      els.metricProdMinuto.textContent = formatProdRate(state.tiempo_ciclo_s, 60);
+      els.metricProdMinuto.textContent = formatProdRate(
+        state.tiempo_ciclo_s,
+        60,
+        pcsCycle
+      );
     }
     if (els.metricPiezasProducidas) {
       els.metricPiezasProducidas.textContent = formatPiezasCount(

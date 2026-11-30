@@ -5157,36 +5157,16 @@ def _lot_times_now() -> tuple[float | None, float]:
         qty = int(_LOT.get("qty_total") or 0)
         need_r = max(0, int(_LOT.get("target_r") or 0) - int(_LOT.get("pieces_r") or 0))
         need_l = max(0, int(_LOT.get("target_l") or 0) - int(_LOT.get("pieces_l") or 0))
-        # Ciclos restantes ≈ max(need_r, need_l); cada ciclo suma +1/+2 piezas según lados.
-        remaining_cycles = max(need_r, need_l)
-        remaining_pcs = max(0, qty - done) if qty > 0 else remaining_cycles
-        if remaining_cycles <= 0 or remaining_pcs <= 0:
+        # Piezas faltantes del pedido; Ambos: ciclo 3.8 s → 1.9 s/pieza.
+        remaining_pcs = max(0, qty - done) if qty > 0 else (need_r + need_l)
+        if remaining_pcs <= 0 or (need_r <= 0 and need_l <= 0):
             estimado = 0.0
         else:
             avg = _lot_avg_cycle_s()
-            cadence_est = None
             if avg is not None and avg > 0:
-                piece_elapsed = 0.0
-                if _PIECE_TICK0 is not None and en_curso:
-                    piece_elapsed = max(0.0, now - _PIECE_TICK0)
-                if en_curso:
-                    rest_current = max(0.0, avg - piece_elapsed)
-                    cadence_est = rest_current + max(0, remaining_cycles - 1) * avg
-                else:
-                    cadence_est = remaining_cycles * avg
-            # Throughput real del lote (piezas / tiempo transcurrido): evita
-            # subestimar cuando la cadencia media es más rápida que el ritmo real.
-            throughput_est = None
-            if done >= 2 and corriendo > 1.0:
-                rate = done / corriendo
-                if rate > 0:
-                    throughput_est = remaining_pcs / rate
-            if cadence_est is not None and throughput_est is not None:
-                estimado = max(cadence_est, throughput_est)
-            elif throughput_est is not None:
-                estimado = throughput_est
-            else:
-                estimado = cadence_est
+                mult = max(1, _lot_piece_mult())
+                piece_s = avg / float(mult)
+                estimado = remaining_pcs * piece_s
     return (
         round(estimado, 1) if estimado is not None else None,
         round(corriendo, 1),
