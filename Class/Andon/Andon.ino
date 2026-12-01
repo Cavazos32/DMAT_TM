@@ -3,6 +3,7 @@
  * Estado general de la máquina. Ethernet no se usa.
  *
  * Órdenes por Serial (JSON, una línea).
+ *   set_state / status / mute_buzzer
  *
  * Indicadores:
  *   idle/simple     = todo off
@@ -12,6 +13,7 @@
  *   jefe            = buzzer
  *   terminado       = LED verde parpadeando + buzzer
  *   presostato HIGH = LED rojo + buzzer (prioridad)
+ *   mute_buzzer     = silencia solo el buzzer (LEDs siguen)
  */
 
 #include <Arduino.h>
@@ -47,6 +49,7 @@ static const uint8_t ANDON_TECNICO = 7;
 static const uint8_t kStateCount = sizeof(kStateName) / sizeof(kStateName[0]);
 
 static uint8_t gState = ANDON_SIMPLE;
+static bool gBuzzerMuted = false;
 static char gSerialLine[96];
 static size_t gSerialLineLen = 0;
 
@@ -61,6 +64,20 @@ static bool jsonFindKey(const char* json, const char* key, const char** valOut) 
   while (*p == ' ' || *p == '\t') p++;
   *valOut = p;
   return true;
+}
+
+static bool jsonReadBool(const char* json, const char* key, bool* out) {
+  const char* p = nullptr;
+  if (!out || !jsonFindKey(json, key, &p)) return false;
+  if (strncmp(p, "true", 4) == 0) {
+    *out = true;
+    return true;
+  }
+  if (strncmp(p, "false", 5) == 0) {
+    *out = false;
+    return true;
+  }
+  return false;
 }
 
 static int stateFromLine(const char* line) {
@@ -110,7 +127,7 @@ static void applyIndicators() {
   digitalWrite(PIN_LED_GREEN, green ? HIGH : LOW);
   digitalWrite(PIN_LED_YELLOW, yellow ? HIGH : LOW);
   digitalWrite(PIN_LED_RED, red ? HIGH : LOW);
-  digitalWrite(PIN_BUZZER, buzz ? HIGH : LOW);
+  digitalWrite(PIN_BUZZER, (buzz && !gBuzzerMuted) ? HIGH : LOW);
 }
 
 static void printStatus() {
@@ -118,6 +135,8 @@ static void printStatus() {
   Serial.print(kStateName[gState]);
   Serial.print(F("\",\"pressure_ok\":"));
   Serial.print(pressureOk() ? "true" : "false");
+  Serial.print(F(",\"buzzer_muted\":"));
+  Serial.print(gBuzzerMuted ? "true" : "false");
   Serial.println(F("}"));
 }
 
@@ -135,11 +154,32 @@ static void handleSerialLine(char* line) {
       Serial.println(F("{\"op\":\"set_state\",\"ok\":false}"));
       return;
     }
+    if ((uint8_t)next != gState) {
+      /* Nueva condición: el buzzer vuelve a poder sonar hasta un mute nuevo. */
+      gBuzzerMuted = false;
+    }
     gState = (uint8_t)next;
+    if (gState == ANDON_SIMPLE) gBuzzerMuted = false;
     applyIndicators();
     Serial.print(F("{\"op\":\"set_state\",\"ok\":true,\"state\":\""));
     Serial.print(kStateName[gState]);
-    Serial.println(F("\"}"));
+    Serial.print(F("\",\"buzzer_muted\":"));
+    Serial.print(gBuzzerMuted ? "true" : "false");
+    Serial.println(F("}"));
+    return;
+  }
+  if (strstr(line, "\"op\":\"mute_buzzer\"")) {
+    bool on = false;
+    if (!jsonReadBool(line, "on", &on)) {
+      /* Sin "on": toggle. */
+      gBuzzerMuted = !gBuzzerMuted;
+    } else {
+      gBuzzerMuted = on;
+    }
+    applyIndicators();
+    Serial.print(F("{\"op\":\"mute_buzzer\",\"ok\":true,\"buzzer_muted\":"));
+    Serial.print(gBuzzerMuted ? "true" : "false");
+    Serial.println(F("}"));
     return;
   }
 

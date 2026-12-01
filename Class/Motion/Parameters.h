@@ -154,6 +154,10 @@ static const uint32_t PARAM_LM_SERVO_ON_SETTLE_MS = 2000;
 static const float    PARAM_LM_MOVE_TOLERANCE_MM  = 0.10f;
 static const float    PARAM_LM_HOME_TOLERANCE_MM  = 1.0f;
 static const float    PARAM_LM_HOME_MAX_TRAVEL_MM = 120.0f;
+/* Carrera útil jog/manual; igual que LMGUIDE_MAX_TRAVEL_MM en app.py. */
+static const float    PARAM_LM_MAX_TRAVEL_MM      = 1460.0f;
+/* Trabajo = PUU negativo (app LMGUIDE_PUU_SIGN). Home = 0. */
+static const int8_t   PARAM_LM_WORK_PUU_SIGN     = -1;
 static const uint32_t PARAM_LM_MOVE_DONE_TIMEOUT_MS = 2000;
 static const uint8_t  PARAM_LM_MOVE_MAX_ATTEMPTS  = 1;
 

@@ -1,9 +1,30 @@
 {
-  "motion": "",
-  "plc": "",
-  "andon": "",
-  "prefeeder": "",
-  "andon_disabled": true,
+  "motion": "COM8",
+  "plc": "COM16",
+  "andon": "COM9",
+  "prefeeder": "COM18",
+  "andon_disabled": false,
   "checklist_bypass": true,
-  "online": {}
+  "online": {
+    "motion": {
+      "port": "COM8",
+      "ok": true,
+      "message": "MOTION en COM8 en l\u00ednea."
+    },
+    "plc": {
+      "port": "COM16",
+      "ok": true,
+      "message": "PLC en COM16 en l\u00ednea."
+    },
+    "andon": {
+      "port": "COM9",
+      "ok": true,
+      "message": "ANDON en COM9 en l\u00ednea."
+    },
+    "prefeeder": {
+      "port": "COM18",
+      "ok": true,
+      "message": "Maestro en l\u00ednea; lados L/R con enlace."
+    }
+  }
 }

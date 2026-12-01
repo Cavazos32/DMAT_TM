@@ -61,6 +61,14 @@ LMGUIDE_MAX_TRAVEL_MM = 1460.0
 # Margen para avisar “casi al borde” antes de aceptar el último montón.
 LMGUIDE_TRAVEL_WARN_MARGIN_MM = 30.0
 CHECKLIST_MAX_CYCLES = 10000
+# Carrera máxima operativa aprobada para la prueba de actuadores del checklist.
+CHECKLIST_MAX_TRAVEL_MM = LMGUIDE_MAX_TRAVEL_MM
+CHECKLIST_COLOR_LABELS = tuple(f"Color {i}" for i in range(1, 10))
+CHECKLIST_HOLGURA_REF = "img/checklist-holgura.jpg"  # foto real Prefeeder R/L
+CHECKLIST_HOLGURA_LIMIT_CM = 17
+CHECKLIST_AIRE_HOLD_MS = 2000  # holder/encoder sostenidos en firmware antes de validar
+CHECKLIST_ACT_IDEAL_MM = 55.0
+CHECKLIST_ACT_TOL_MM = 0.5
 LMGUIDE_STEPS_PER_MM = (770.0 / 45.0) * (550.0 / 548.0) # ServoLMGuide.h: fábrica 770 PUU / 45 mm; campo 550 mm pedido → 548 mm reales.
 LMGUIDE_PUU_SIGN = -1 # El sentido de trabajo es PUU negativo.
 # Igual a PARAM_LM_MOVE_TOLERANCE_MM (0.10): snap de consignas = tolerancia de llegada.
@@ -188,6 +196,7 @@ _MATERIAL_REC = {
     "defer_finish": False,
     "hold_grippers": False,
     "healthy_already_credited": False,
+    "sim": False,
 }
 _LOT = {
     "active": False,
@@ -825,13 +834,29 @@ _MACHINE_STATE = {
         "ok": os.environ.get("HMI_CHECKLIST_SKIP", "0").strip() == "1",
         "paso": 1,
         "empleado": "",
+        "com_results": {},
+        "com_ok": False,
+        "hw_init_ok": False,
         "aire_ok": False,
         "aire_sample": None,
+        "actuadores_deposit_ok": False,
+        "actuadores_max_ok": False,
+        "actuadores_confirm_deposit": False,
+        "actuadores_confirm_max": False,
+        "actuadores_max_pending": False,
+        "actuadores_mm_l": None,
+        "actuadores_mm_r": None,
+        "colores_ok": [False] * 9,
+        "piezas_cortadas": False,
+        "mm_l": None,
+        "mm_r": None,
+        "modelo_id": "",
+        # Compat / purga normal desde checklist legado
+        "awaiting_purga": False,
+        "purga_ok": False,
         "eje_ok": False,
         "recorrido_ok": False,
         "alimentador_ok": False,
-        "purga_ok": False,
-        "piezas_cortadas": False,
     },
     "actuators": {
         "state": "offline",  # offline | initializing | online
@@ -839,6 +864,7 @@ _MACHINE_STATE = {
     },
     # Llamada Andon latched (toggle HMI): materialista | jefe | tecnico | ""
     "andon_call": "",
+    "andon_buzzer_muted": False,
 }
 
 _HW_INIT_STAGE_LABELS = {
@@ -1913,10 +1939,9 @@ def _load_serial_cfg() -> None:
             plc = str(saved.get("plc") or "").strip()
             andon = str(saved.get("andon") or "").strip()
             prefeeder = str(saved.get("prefeeder") or "").strip()
-            andon_disabled = bool(saved.get("andon_disabled"))
             checklist_bypass = bool(saved.get("checklist_bypass"))
-    if andon_disabled:
-        andon = ""
+    # Andon obligatorio: ignora andon_disabled legado en serial.json.
+    andon_disabled = False
     with _serial_cfg_lock:
         _serial_cfg["motion"] = motion
         _serial_cfg["plc"] = plc
@@ -1929,15 +1954,13 @@ def _load_serial_cfg() -> None:
 
 
 def _andon_skipped_effective() -> bool:
-    """ANDON_SKIP_OPCIONAL — TODO_BORRAR: True si no se exige/enlaza el MCU Andon."""
-    with _serial_cfg_lock:
-        disabled = bool(_serial_cfg.get("andon_disabled"))
-    return _ANDON_SKIPPED_ENV or disabled
+    # Andon obligatorio; ya no se omite por UI ni por HMI_ANDON_SKIP.
+    return False
 
 
 def _checklist_bypassed() -> bool:
-    with _serial_cfg_lock:
-        return bool(_serial_cfg.get("checklist_bypass"))
+    # Checklist de arranque obligatorio; el bypass ya no se ofrece en HMI.
+    return False
 
 
 def _serial_port(which: str) -> str:
@@ -2249,14 +2272,11 @@ def _save_serial_cfg(
     checklist_bypass: bool,
     prefeeder: str | None = None,
 ) -> None:
-    """Guarda serial.json. Parámetro andon_disabled: ANDON_SKIP_OPCIONAL — TODO_BORRAR."""
+    """Guarda serial.json. Andon es obligatorio (andon_disabled siempre False)."""
     motion = str(motion or "").strip()
     plc = str(plc or "").strip()
     andon = str(andon or "").strip()
-    # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR ---
-    if andon_disabled:
-        andon = ""
-    # ---
+    andon_disabled = False
     with _serial_cfg_lock:
         if prefeeder is None:
             prefeeder = str(_serial_cfg.get("prefeeder") or "").strip()
@@ -3052,6 +3072,7 @@ def _recovery_blank() -> dict:
         "pending_stage": "",  # purge_continue | go_home
         "busy": False,
         "lm_at_park": False,
+        "sim": False,  # recorrido HMI sin exigir PLC/Motion
     }
 
 
@@ -3150,13 +3171,16 @@ def _merge_side(a: str, b: str) -> str:
 
 
 def _poll_material_events_from_status(mst: dict | None) -> list[str]:
-    """Lados con material_event latcheado en Motion status."""
+    """Lados con material terminado real: event latcheado y sensor aún ausente."""
     out: list[str] = []
     if not isinstance(mst, dict):
         return out
     for side in ("R", "L"):
         block = mst.get("enc_" + side)
-        if isinstance(block, dict) and block.get("material_event") is True:
+        if not isinstance(block, dict):
+            continue
+        # Un flanco viejo con material de vuelta no es E053/E054.
+        if block.get("material_event") is True and block.get("material") is False:
             out.append(side)
     return out
 
@@ -3306,6 +3330,13 @@ def _material_rec_reset() -> None:
     _MATERIAL_REC["defer_finish"] = False
     _MATERIAL_REC["hold_grippers"] = False
     _MATERIAL_REC["healthy_already_credited"] = False
+    _MATERIAL_REC["sim"] = False
+
+
+def _material_sim_active() -> bool:
+    if _MATERIAL_REC.get("sim"):
+        return True
+    return bool(_recovery_get().get("sim"))
 
 
 def _material_side_label(side: str) -> str:
@@ -3396,6 +3427,9 @@ def _material_refresh_can_purge() -> bool:
     if healthy not in ("R", "L"):
         _recovery_set(can_purge_continue=False, healthy_side=healthy)
         return False
+    if _material_sim_active():
+        _recovery_set(can_purge_continue=True, healthy_side=healthy)
+        return True
     mst = _motion_status_get()
     on = False
     if isinstance(mst, dict):
@@ -3403,6 +3437,34 @@ def _material_refresh_can_purge() -> bool:
         on = isinstance(block, dict) and block.get("material") is True
     _recovery_set(can_purge_continue=bool(on), healthy_side=healthy)
     return bool(on)
+
+
+def _material_sim_finish(msg: str) -> tuple[bool, str]:
+    """Cierra la secuencia simulada en HMI sin Motion/PLC."""
+    rec = _recovery_get()
+    healthy = str(rec.get("healthy_side") or "")
+    with _STATE_LOCK:
+        _MACHINE_STATE["post_error_purga"] = False
+        _MACHINE_STATE["ciclo_error"] = ""
+    if healthy in ("R", "L"):
+        _SIDE_READY[healthy] = True
+        _SIDE_READY["both_empty_lock"] = False
+    _recovery_set(
+        step="listo",
+        busy=False,
+        pending_stage="",
+        guide=msg,
+    )
+    _set_machine_ui(
+        estado="idle",
+        estado_label="En espera",
+        mensaje="",
+        en_curso=False,
+        ciclo_error="",
+    )
+    _MATERIAL_REC["sim"] = False
+    _push_event("Simulación material: secuencia completa.", "warn")
+    return True, msg
 
 
 def _material_motion_sides_on() -> str:
@@ -3502,6 +3564,7 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
         guide = "Inspecciona la pieza liberada y elige Good o NG."
     _MATERIAL_REC["defer_finish"] = False
     _MATERIAL_REC["hold_grippers"] = step == "liberar"
+    keep_sim = bool(rec.get("sim") or _MATERIAL_REC.get("sim"))
     with _STATE_LOCK:
         _MACHINE_STATE["post_error_purga"] = True
         was_en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
@@ -3519,6 +3582,7 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
         busy=False,
         remnant_confirmed=False,
         credit_applied=str(rec.get("credit_applied") or ""),
+        sim=keep_sim,
     )
     _material_refresh_can_purge()
     _set_machine_ui(
@@ -3533,6 +3597,52 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
             "Pinzas retenidas — libera con el aviso cuando revises la pieza.",
             "warn",
         )
+
+
+def _sim_material(data=None) -> tuple[bool, str]:
+    """Dispara en HMI la secuencia de material terminado (pines 39=R / 36=L)."""
+    side = str((data or {}).get("side") or "L").strip().upper()
+    if side not in ("R", "L", "RL"):
+        return False, "Elige lado R (pin 39), L (pin 36) o RL."
+    if _MACHINE_STATE.get("rutina"):
+        return False, "Hay una rutina en curso."
+    if _cycle_error_active() and _recovery_get().get("kind") != "material":
+        return False, "Hay un error activo. Haz Reset antes de simular."
+    # Misma armadura que el sensor; fuerza Liberar→… sin depender de PLC/Motion.
+    _material_clear_sensor_events(side)
+    _side_mark_material_down(side)
+    healthy = ""
+    if side == "R" and _SIDE_READY.get("L"):
+        healthy = "L"
+    elif side == "L" and _SIDE_READY.get("R"):
+        healthy = "R"
+    elif side in ("R", "L"):
+        # En simulación, si el otro lado no estaba “ready”, igual permite recorrer UI.
+        healthy = "L" if side == "R" else "R"
+    code = _material_code_for_side(side)
+    msg = error_codes.format_message(code)
+    _MATERIAL_REC["sim"] = True
+    _MATERIAL_REC["defer_finish"] = False
+    _MATERIAL_REC["hold_grippers"] = True
+    _recovery_set(
+        active=True,
+        kind="material",
+        side=side,
+        origin="current",
+        healthy_side=healthy,
+        code=code,
+        mensaje=msg,
+        guide="",
+        busy=False,
+        credit_applied="",
+        healthy_completed=False,
+        can_purge_continue=True,
+        sim=True,
+    )
+    _material_enter_ui(step="liberar", healthy_completed=False)
+    pin = {"R": "39", "L": "36", "RL": "39+36"}.get(side, "?")
+    _push_event(f"Simulación material pin {pin} → {code}.", "warn")
+    return True, f"Simulación {code} (pin {pin})."
 
 
 def _material_fail(side: str, *, origin: str = "current") -> None:
@@ -4235,12 +4345,7 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
 
 
 def _links_ready_for_cycle() -> tuple[bool, str]:
-    # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR: dejar solo ("motion", "plc", "andon") ---
-    modules: tuple[str, ...] = (
-        ("motion", "plc")
-        if _andon_skipped_effective()
-        else ("motion", "plc", "andon")
-    )
+    modules: tuple[str, ...] = ("motion", "plc", "andon")
     codes: list[str] = []
     for which in modules:
         ok, code = _check_module_link(which)
@@ -4930,6 +5035,8 @@ def _andon_call_toggle(name: str) -> str:
         cur = str(_MACHINE_STATE.get("andon_call") or "")
         nxt = "" if cur == name else name
         _MACHINE_STATE["andon_call"] = nxt
+        # Cambio de llamada: el buzzer puede sonar de nuevo hasta un mute nuevo.
+        _MACHINE_STATE["andon_buzzer_muted"] = False
     # Fuerza reenvío aunque el estado torre coincida con un intento fallido previo.
     global _andon_state_sent, _andon_attempted
     with _andon_serial_lock:
@@ -4937,6 +5044,35 @@ def _andon_call_toggle(name: str) -> str:
         _andon_attempted = ""
     _andon_publish_from_state()
     return nxt
+
+
+def _andon_mute_buzzer_toggle() -> bool:
+    """Silencia o reactiva el buzzer del MCU Andon. Devuelve muted latched."""
+    if not _serial_port("andon"):
+        raise RuntimeError(error_codes.format_message("E070"))
+    with _STATE_LOCK:
+        muted = not bool(_MACHINE_STATE.get("andon_buzzer_muted"))
+        _MACHINE_STATE["andon_buzzer_muted"] = muted
+    sent = _send_andon_serial([_compact({"op": "mute_buzzer", "on": muted})])
+    accepted = False
+    if sent.get("sent"):
+        for raw in sent.get("replies") or []:
+            try:
+                msg = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if msg.get("op") == "mute_buzzer" and msg.get("ok") is True:
+                accepted = True
+                if "buzzer_muted" in msg:
+                    muted = bool(msg.get("buzzer_muted"))
+                    with _STATE_LOCK:
+                        _MACHINE_STATE["andon_buzzer_muted"] = muted
+                break
+    if not accepted:
+        with _STATE_LOCK:
+            _MACHINE_STATE["andon_buzzer_muted"] = not muted
+        raise RuntimeError(error_codes.format_message("E072"))
+    return muted
 
 
 def _public_machine_state() -> dict:
@@ -5046,6 +5182,22 @@ def _public_machine_state() -> dict:
             "stage": str(act.get("stage") or ""),
         }
     state["checklist_log"] = _checklist_log_read()
+    state["checklist_meta"] = {
+        "color_labels": list(CHECKLIST_COLOR_LABELS),
+        "holgura_ref": CHECKLIST_HOLGURA_REF,
+        "holgura_limit_cm": CHECKLIST_HOLGURA_LIMIT_CM,
+        "max_travel_mm": _checklist_max_travel_mm(),
+        "act_ideal_mm": CHECKLIST_ACT_IDEAL_MM,
+        "act_tol_mm": CHECKLIST_ACT_TOL_MM,
+        "max_cycles": CHECKLIST_MAX_CYCLES,
+        "pasos": 7,
+    }
+    # Normaliza flags de color para la HMI.
+    ch_pub = state.get("checklist")
+    if isinstance(ch_pub, dict):
+        ch_pub = dict(ch_pub)
+        ch_pub["colores_ok"] = _checklist_color_flags(ch_pub.get("colores_ok"))
+        state["checklist"] = ch_pub
     state["mantenimiento_log"] = _mant_log_read()
     state["prefeeder"] = _prefeeder_public_summary()
     state["plc_outputs"] = _plc_mirror_public()
@@ -8184,14 +8336,48 @@ def _checklist_blank() -> dict:
         "ok": False,
         "paso": 1,
         "empleado": "",
+        "com_results": {},
+        "com_ok": False,
+        "hw_init_ok": False,
         "aire_ok": False,
         "aire_sample": None,
+        "actuadores_deposit_ok": False,
+        "actuadores_max_ok": False,
+        "actuadores_confirm_deposit": False,
+        "actuadores_confirm_max": False,
+        "actuadores_max_pending": False,
+        "actuadores_mm_l": None,
+        "actuadores_mm_r": None,
+        "colores_ok": [False] * 9,
+        "piezas_cortadas": False,
+        "mm_l": None,
+        "mm_r": None,
+        "modelo_id": "",
+        "awaiting_purga": False,
+        "purga_ok": False,
         "eje_ok": False,
         "recorrido_ok": False,
         "alimentador_ok": False,
-        "purga_ok": False,
-        "piezas_cortadas": False,
     }
+
+
+def _checklist_color_flags(raw=None) -> list:
+    src = raw if isinstance(raw, (list, tuple)) else []
+    out = []
+    for i in range(9):
+        out.append(bool(src[i]) if i < len(src) else False)
+    return out
+
+
+def _checklist_max_travel_mm() -> float | None:
+    """Consigna de recorrido máximo operativo aprobada; None si no hay valor usable."""
+    try:
+        mm = float(CHECKLIST_MAX_TRAVEL_MM)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(mm) or mm <= 0:
+        return None
+    return float(mm)
 
 
 def _set_routine_ui(*, rutina=None, rutina_fase=None, rutina_manos=None, mensaje=None, estado_label=None) -> None:
@@ -8395,13 +8581,19 @@ def _checklist_log_read() -> list:
     return []
 
 
-def _checklist_log(empleado: str) -> None:
+def _checklist_log(empleado: str, *, extra: dict | None = None) -> None:
     entry = {
         "empleado": empleado,
         "fecha": time.strftime("%Y-%m-%d %H:%M:%S"),
         "resultado": "ok",
         "ciclos_mant": int(_MACHINE_STATE.get("ciclos_mant") or 0),
+        "ciclos_mant_r": int(_MACHINE_STATE.get("ciclos_mant_r") or 0),
+        "ciclos_mant_l": int(_MACHINE_STATE.get("ciclos_mant_l") or 0),
     }
+    if isinstance(extra, dict):
+        for key in ("modelo_id", "mm_l", "mm_r"):
+            if key in extra and extra.get(key) is not None:
+                entry[key] = extra.get(key)
     rows = _checklist_log_read()
     rows.append(entry)
     del rows[:-50]
@@ -8835,7 +9027,6 @@ def _purga_finish(cancelled: bool) -> None:
     else:
         _purga_leave_holder_encoder_closed()
     with _STATE_LOCK:
-        paso = (_MACHINE_STATE.get("checklist") or {}).get("paso")
         _MACHINE_STATE["rutina"] = ""
         _MACHINE_STATE["rutina_fase"] = ""
         _MACHINE_STATE["rutina_manos"] = False
@@ -8860,8 +9051,9 @@ def _purga_finish(cancelled: bool) -> None:
             )
             return
     else:
-        if paso == 5:
-            _checklist_update(purga_ok=True)
+        # Checklist legado / helper: solo marca purga_ok si la revisión lo pidió.
+        if (_MACHINE_STATE.get("checklist") or {}).get("awaiting_purga"):
+            _checklist_update(purga_ok=True, awaiting_purga=False)
         _push_event("Purga terminada.")
         msg = "Purga terminada."
         if recovery:
@@ -9207,6 +9399,68 @@ def _purga_cut_run() -> None:
             _purga_finish(True)
 
 
+def _cal_feeder_revisar_run() -> None:
+    """Calibración: pinzas + corte + depósito, sin menú de purga."""
+    _set_routine_ui(
+        rutina="cal_feeder",
+        rutina_fase="corte",
+        rutina_manos=True,
+        estado_label="Revisar piezas",
+        mensaje="NO INTRODUCIR MANOS",
+    )
+    ok = False
+    try:
+        ok = _purge_cut()
+    finally:
+        soft = bool(_ROUTINE.get("soft_stop"))
+        _ROUTINE["soft_stop"] = False
+        _send_motion_urgent(['{"op":"feeder_stop"}'])
+        if ok and not _ROUTINE["stop"].is_set():
+            _purga_leave_holder_encoder_closed()
+            _set_routine_ui(
+                rutina="",
+                rutina_fase="",
+                rutina_manos=False,
+                estado_label="En espera",
+                mensaje="Piezas sacadas. Ingresa el valor medido.",
+            )
+            _push_event("Calibración alimentadores: piezas revisadas.")
+        else:
+            _cycle_plc_send({"op": "all_off"})
+            _gripper_holding_set(False)
+            msg = (
+                "Revisión detenida."
+                if soft or _ROUTINE["stop"].is_set()
+                else "No se pudieron sacar las piezas."
+            )
+            _set_routine_ui(
+                rutina="",
+                rutina_fase="",
+                rutina_manos=False,
+                estado_label="En espera",
+                mensaje=msg,
+            )
+            if not soft and not _ROUTINE["stop"].is_set():
+                _push_event(msg, "error")
+
+
+def _cal_feeder_revisar_action(_data=None) -> tuple[bool, str]:
+    """Desde Calibración: cierra pinzas, corta y deposita las piezas de prueba."""
+    if _MACHINE_STATE.get("estado") == "running":
+        return False, "Pausa o detén el ciclo antes de revisar piezas."
+    if _MACHINE_STATE.get("estado") == "error" or _MACHINE_STATE.get("ciclo_error"):
+        return False, "Limpia el error con Reset antes de revisar piezas."
+    if _MACHINE_STATE.get("rutina"):
+        return False, "Hay otra rutina en curso."
+    ready, err = _require_links()
+    if not ready:
+        return False, err
+    ok, err = _start_routine(_cal_feeder_revisar_run)
+    if not ok:
+        return False, err
+    return True, "Revisando piezas."
+
+
 def _purga_limpiar_run(side: str | None = None) -> None:
     label = {"R": "derecho", "L": "izquierdo"}.get(side or "", "ambos lados")
     _set_routine_ui(
@@ -9371,7 +9625,7 @@ def _posicion_inicial_run() -> None:
         _set_machine_ui(
             estado="idle",
             estado_label="En espera",
-            mensaje="Posición inicial lista. Eje en cero y aire apagado.",
+            mensaje="",
             en_curso=False,
         )
     _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
@@ -9488,7 +9742,10 @@ def _checklist_empezar(data) -> tuple[bool, str]:
             + "/".join(lados)
             + ". Resetealo en Mantenimiento."
         )
-    _checklist_update(empleado=empleado, paso=2)
+    blank = _checklist_blank()
+    blank["empleado"] = empleado
+    blank["paso"] = 2
+    _checklist_update(**blank)
     _push_event(f"Revisión de arranque. Empleado {empleado}.")
     return True, "Revisión iniciada."
 
@@ -9503,65 +9760,642 @@ def _checklist_nueva(_data=None) -> tuple[bool, str]:
     return True, "Revisión reiniciada."
 
 
-def _checklist_aire(_data=None) -> tuple[bool, str]:
+def _checklist_prefeeder_side_map(status: dict | None) -> dict:
+    """R/L: online según el maestro; watched según feed_sides activos."""
+    watched = set(_active_feed_sides())
+    out: dict = {}
+    for side in ("R", "L"):
+        block = status.get(side) if isinstance(status, dict) else None
+        online = bool(isinstance(block, dict) and block.get("online"))
+        out[side] = {"online": online, "watched": side in watched}
+    return out
+
+
+def _checklist_com_probe_one(which: str) -> dict:
+    """Prueba un módulo COM y devuelve resultado para la UI del checklist."""
+    which = str(which or "").strip().lower()
+    port = _serial_port(which)
+    if which == "andon" and _andon_skipped_effective():
+        msg = "Andon omitido (no se prueba COM)."
+        try:
+            _set_module_online(which, ok=True, message=msg)
+        except OSError:
+            pass
+        return {
+            "module": which,
+            "ok": True,
+            "skipped": True,
+            "port": port or "",
+            "message": msg,
+        }
+    if which == "prefeeder" and not _prefeeder_required():
+        return {
+            "module": which,
+            "ok": True,
+            "skipped": True,
+            "port": "",
+            "message": "PreAlimentador sin COM configurado.",
+            "master_ok": False,
+            "sides": _checklist_prefeeder_side_map(None),
+        }
+    if which == "prefeeder":
+        # Maestro por COM y esclavos R/L por separado (maestro OK ≠ lados OK).
+        if not port:
+            msg = "Sin puerto asignado para prefeeder."
+            try:
+                _set_module_online(which, ok=False, message=msg)
+            except OSError:
+                pass
+            return {
+                "module": which,
+                "ok": False,
+                "skipped": False,
+                "port": "",
+                "message": msg,
+                "master_ok": False,
+                "sides": _checklist_prefeeder_side_map(None),
+            }
+        st = _prefeeder_refresh_cache()
+        sides = _checklist_prefeeder_side_map(st)
+        if not st:
+            err = error_codes.format_message("E092")
+            try:
+                _set_module_online(which, ok=False, message=err)
+            except OSError:
+                pass
+            return {
+                "module": which,
+                "ok": False,
+                "skipped": False,
+                "port": port,
+                "message": err,
+                "code": "E092",
+                "master_ok": False,
+                "sides": sides,
+            }
+        if st.get("mcu") != "prefeeder":
+            err = error_codes.format_message("E091")
+            try:
+                _set_module_online(which, ok=False, message=err)
+            except OSError:
+                pass
+            return {
+                "module": which,
+                "ok": False,
+                "skipped": False,
+                "port": port,
+                "message": err,
+                "code": "E091",
+                "master_ok": False,
+                "sides": sides,
+            }
+        offline = [
+            side
+            for side, info in sides.items()
+            if info.get("watched") and not info.get("online")
+        ]
+        if offline:
+            msg = f"Maestro en {port}; sin enlace lado {'/'.join(offline)}."
+            try:
+                _set_module_online(which, ok=False, message=msg)
+            except OSError:
+                pass
+            return {
+                "module": which,
+                "ok": False,
+                "skipped": False,
+                "port": port,
+                "message": msg,
+                "master_ok": True,
+                "sides": sides,
+            }
+        linked = [
+            side
+            for side, info in sides.items()
+            if info.get("watched") and info.get("online")
+        ]
+        msg = (
+            f"Maestro en {port}; lados {'/'.join(linked) or '—'} con enlace."
+        )
+        try:
+            _set_module_online(which, ok=True, message=msg)
+        except OSError:
+            pass
+        return {
+            "module": which,
+            "ok": True,
+            "skipped": False,
+            "port": port,
+            "message": msg,
+            "master_ok": True,
+            "sides": sides,
+        }
+    if not port:
+        msg = f"Sin puerto asignado para {which}."
+        try:
+            _set_module_online(which, ok=False, message=msg)
+        except OSError:
+            pass
+        return {
+            "module": which,
+            "ok": False,
+            "skipped": False,
+            "port": "",
+            "message": msg,
+        }
+    ok, code = _check_module_link(which, status_timeout_s=15.0)
+    if not ok:
+        err = error_codes.format_message(code)
+        try:
+            _set_module_online(which, ok=False, message=err)
+        except OSError:
+            pass
+        return {
+            "module": which,
+            "ok": False,
+            "skipped": False,
+            "port": port,
+            "message": err,
+            "code": code,
+        }
+    msg = f"{which.upper()} en {port} en línea."
+    try:
+        _set_module_online(which, ok=True, message=msg)
+    except OSError:
+        pass
+    return {
+        "module": which,
+        "ok": True,
+        "skipped": False,
+        "port": port,
+        "message": msg,
+    }
+
+
+def _checklist_com_probar(_data=None) -> tuple[bool, str]:
     if _checklist_now().get("paso") != 2:
+        return False, "La prueba de COM no corresponde a este paso."
+    blocked = _checklist_motion_free()
+    if blocked:
+        return False, blocked
+    results = {}
+    labels = {
+        "motion": "Motion",
+        "plc": "PLC",
+        "andon": "Andon",
+        "prefeeder": "Prealimentador R/L",
+    }
+    for which in ("motion", "plc", "andon", "prefeeder"):
+        results[which] = _checklist_com_probe_one(which)
+    failed = []
+    for which, label in labels.items():
+        item = results.get(which) or {}
+        if item.get("ok") or item.get("skipped"):
+            continue
+        failed.append(label)
+    com_ok = not failed
+    _checklist_update(com_results=results, com_ok=com_ok, hw_init_ok=False)
+    if not com_ok:
+        return False, "COM con fallas. Revisa " + ", ".join(failed) + "."
+    _push_event("Checklist: prueba de COM correcta.")
+    return True, "COM correctos."
+
+
+def _checklist_com_init(_data=None) -> tuple[bool, str]:
+    """motion_hw_init (feeders CAN + LM home), PLC all_off y PreAlimentador si aplica."""
+    ch = _checklist_now()
+    if ch.get("paso") != 2:
+        return False, "La inicialización no corresponde a este paso."
+    if not ch.get("com_ok"):
+        return False, "Primero completa la prueba de COM (incluye Prefeeder R/L)."
+    pf = (ch.get("com_results") or {}).get("prefeeder") or {}
+    if not pf.get("skipped"):
+        sides = pf.get("sides") or {}
+        offline = [
+            side
+            for side, info in sides.items()
+            if isinstance(info, dict) and info.get("watched") and not info.get("online")
+        ]
+        if offline or not pf.get("ok"):
+            _checklist_update(com_ok=False, hw_init_ok=False)
+            return (
+                False,
+                "Sin enlace Prefeeder "
+                + ("/".join(offline) if offline else "R/L")
+                + ". Vuelve a probar conexión.",
+            )
+    motion = (ch.get("com_results") or {}).get("motion") or {}
+    if not motion.get("ok"):
+        return False, "Primero conecta Motion."
+    blocked = _checklist_motion_free()
+    if blocked:
+        return False, blocked
+    ok, err = _feeder_init_now()
+    if not ok:
+        _actuators_set("offline")
+        _checklist_update(hw_init_ok=False)
+        return False, err
+    # Igual que Posición inicial: LM en home + aire/PLC apagado.
+    if _serial_port("plc"):
+        ok_plc, code_plc = _check_module_link("plc")
+        if not ok_plc:
+            _checklist_update(hw_init_ok=False)
+            return False, error_codes.format_message(code_plc)
+        sent_off = _cycle_plc_send({"op": "all_off"})
+        if not sent_off.get("sent"):
+            _checklist_update(hw_init_ok=False)
+            return False, error_codes.format_message(
+                sent_off.get("code") or "E019"
+            )
+        _gripper_holding_set(False)
+    if _prefeeder_required():
+        ok_pf, err_pf = _prealimentador_iniciar()
+        if not ok_pf:
+            _checklist_update(hw_init_ok=False)
+            return False, err_pf
+    _checklist_update(hw_init_ok=True, alimentador_ok=True, eje_ok=True)
+    _push_event("Checklist: Motion inicializado (CAN + LM home) y PLC all_off.")
+    return True, "Inicialización lista."
+
+
+def _checklist_com_continuar(_data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 2:
+        return False, "Este paso no está activo."
+    if not ch.get("com_ok") or not ch.get("hw_init_ok"):
+        return False, "Completa la prueba de COM y la inicialización."
+    pf = (ch.get("com_results") or {}).get("prefeeder") or {}
+    if not pf.get("skipped"):
+        sides = pf.get("sides") or {}
+        offline = [
+            side
+            for side, info in sides.items()
+            if isinstance(info, dict) and info.get("watched") and not info.get("online")
+        ]
+        if offline or not pf.get("ok"):
+            _checklist_update(com_ok=False)
+            return (
+                False,
+                "Sin enlace Prefeeder "
+                + ("/".join(offline) if offline else "R/L")
+                + ". Vuelve a probar conexión.",
+            )
+    _checklist_update(paso=3)
+    return True, "COM e inicialización confirmados."
+
+
+def _checklist_aire_force_off() -> tuple[bool, str | None]:
+    """Apaga salidas PLC y exige holder/encoder OFF en status real."""
+    sent = _cycle_plc_send({"op": "all_off"})
+    if not sent.get("sent"):
+        return False, sent.get("code") or (
+            "E019" if _plc_serial_configured() else "E017"
+        )
+    st = _plc_status_get()
+    if st is None:
+        return False, "E019"
+    return _plc_verify_logical(st, {"holder": False, "encoder": False})
+
+
+def _checklist_aire_publish(holder: bool, encoder: bool, *, fault_holder=False, fault_encoder=False) -> None:
+    """Publica estado de aire para la HMI (LEDs en vivo durante el hold)."""
+    sample = {
+        "known": True,
+        "holder": bool(holder),
+        "encoder": bool(encoder),
+        "fault_holder": bool(fault_holder),
+        "fault_encoder": bool(fault_encoder),
+    }
+    _checklist_update(aire_sample=sample)
+    _plc_mirror_apply(sample)
+
+
+def _checklist_aire_run() -> None:
+    hold_ms = max(0, int(CHECKLIST_AIRE_HOLD_MS))
+    _set_routine_ui(
+        rutina="checklist",
+        rutina_fase="aire",
+        mensaje="Prueba de aire: apagando holder/encoder…",
+    )
+    ok_off, code_off = _checklist_aire_force_off()
+    _checklist_aire_publish(False, False)
+    if not ok_off or _ROUTINE["stop"].is_set():
+        _checklist_update(aire_ok=False)
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            mensaje=(
+                error_codes.format_message(code_off)
+                if code_off
+                else "No se pudo apagar holder/encoder. Revisa el PLC y vuelve a probar."
+            ),
+        )
+        return
+    # Publica ON antes del settle para que el poll muestre Encendido durante los 2 s.
+    _checklist_aire_publish(True, True)
+    _set_routine_ui(
+        rutina="checklist",
+        rutina_fase="aire",
+        mensaje=f"Prueba de aire: holder/encoder activos {hold_ms / 1000:.0f} s…",
+    )
+    sent = _cycle_plc_send(
+        {
+            "op": "valve",
+            "name": "holder_encoder",
+            "on": True,
+            "settle_ms": hold_ms,
+        }
+    )
+    if _ROUTINE["stop"].is_set():
+        _checklist_aire_force_off()
+        _checklist_aire_publish(False, False)
+        _checklist_update(aire_ok=False)
+        _set_routine_ui(rutina="", rutina_fase="", mensaje="Prueba de aire detenida.")
+        return
+    reply = _plc_valve_reply(sent) or {}
+    fault_holder = bool(reply.get("fault_holder"))
+    fault_encoder = bool(reply.get("fault_encoder"))
+    ok_hw, code = _plc_accept_valve(sent, {"holder": True, "encoder": True})
+    ok_end, code_end = _checklist_aire_force_off()
+    _checklist_aire_publish(
+        False,
+        False,
+        fault_holder=fault_holder,
+        fault_encoder=fault_encoder,
+    )
+    if not ok_hw or fault_holder or fault_encoder:
+        _checklist_update(aire_ok=False)
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            mensaje=error_codes.format_message(code) if code else "Prueba de aire fallida.",
+        )
+        return
+    if not ok_end:
+        _checklist_update(aire_ok=False)
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            mensaje=(
+                error_codes.format_message(code_end)
+                if code_end
+                else "Holder/encoder no se apagaron tras la prueba."
+            ),
+        )
+        return
+    _checklist_update(aire_ok=True)
+    _set_routine_ui(rutina="", rutina_fase="", mensaje="")
+    _push_event("Prueba de aire correcta.")
+
+
+def _checklist_aire(_data=None) -> tuple[bool, str]:
+    if _checklist_now().get("paso") != 3:
         return False, "La prueba de aire no corresponde a este paso."
+    if _checklist_now().get("aire_ok"):
+        return False, "La prueba de aire ya está hecha."
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
     ok_link, code = _check_module_link("plc")
     if not ok_link:
         return False, error_codes.format_message(code)
-    params = _load_cycle_params()
-    sent = _cycle_plc_send(
-        {
-            "op": "valve",
-            "name": "holder_encoder",
-            "on": True,
-            "settle_ms": int(params["ms_holder_enc_stable"]),
-        }
-    )
-    reply = _plc_valve_reply(sent) or {}
-    # Captura para indicadores del checklist (antes de all_off).
-    _checklist_update(
-        aire_sample={
-            "known": bool(reply),
-            "holder": bool(reply.get("holder")),
-            "encoder": bool(reply.get("encoder")),
-            "fault_holder": bool(reply.get("fault_holder")),
-            "fault_encoder": bool(reply.get("fault_encoder")),
-        }
-    )
-    ok_hw, code = _plc_accept_valve(sent, {"holder": True, "encoder": True})
-    _cycle_plc_send({"op": "all_off"})
-    if not ok_hw:
-        return False, error_codes.format_message(code) if code else "Prueba de aire fallida."
-    _checklist_update(aire_ok=True, paso=3)
-    _push_event("Prueba de aire correcta.")
-    return True, "Aire correcto."
+    _checklist_update(aire_ok=False)
+    ok, err = _start_routine(_checklist_aire_run)
+    if not ok:
+        return False, err
+    return True, "Prueba de aire en curso."
+
+
+def _checklist_aire_continuar(_data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 3:
+        return False, "Este paso no está activo."
+    if not ch.get("aire_ok"):
+        return False, "Primero prueba el aire."
+    _checklist_update(paso=4)
+    return True, "Aire confirmado."
+
+
+def _checklist_holgura_sides_ok(status: dict | None) -> tuple[bool, str]:
+    """Exige holgura ON en R y L antes de confirmar el paso."""
+    if not isinstance(status, dict):
+        return False, "Sin estado del Prealimentador. Revisa la conexión."
+    missing = []
+    for side in ("R", "L"):
+        block = status.get(side)
+        sensors = block.get("sensors") if isinstance(block, dict) else None
+        if not (isinstance(sensors, dict) and sensors.get("holgura") is True):
+            missing.append(side)
+    if missing:
+        return False, "Holgura sin detección en " + "/".join(missing) + "."
+    return True, ""
 
 
 def _checklist_holgura(_data=None) -> tuple[bool, str]:
-    if _checklist_now().get("paso") != 3:
+    if _checklist_now().get("paso") != 4:
         return False, "La confirmación de holgura no corresponde a este paso."
-    _checklist_update(paso=4)
+    if _prefeeder_required():
+        st = _prefeeder_refresh_cache() or _PF_CACHED_STATUS
+        ok_h, err_h = _checklist_holgura_sides_ok(st)
+        if not ok_h:
+            return False, err_h
+    _checklist_update(paso=5)
     _push_event("Holgura confirmada por el operador.")
     return True, "Holgura confirmada."
 
 
+def _checklist_color_saltar(_data=None) -> tuple[bool, str]:
+    """Omite colores mientras la calibración no esté completa."""
+    ch = _checklist_now()
+    if ch.get("paso") != 5:
+        return False, "Este paso no está activo."
+    _checklist_update(paso=6)
+    _push_event("Checklist: colores omitidos (skip).")
+    return True, "Colores omitidos."
+
+
+def _checklist_actuadores_reset_progress() -> None:
+    _checklist_update(
+        actuadores_deposit_ok=False,
+        actuadores_max_ok=False,
+        actuadores_confirm_deposit=False,
+        actuadores_confirm_max=False,
+        actuadores_max_pending=False,
+        actuadores_mm_l=None,
+        actuadores_mm_r=None,
+    )
+
+
+def _checklist_actuadores_mm_ok(mm) -> bool:
+    try:
+        val = float(mm)
+    except (TypeError, ValueError):
+        return False
+    return abs(val - CHECKLIST_ACT_IDEAL_MM) <= CHECKLIST_ACT_TOL_MM + 1e-9
+
+
+def _checklist_actuadores_run() -> None:
+    """Alimenta ambos lados (como Probar) y hace purga/depósito normal."""
+    _checklist_actuadores_reset_progress()
+    _set_routine_ui(
+        rutina="checklist",
+        rutina_fase="actuadores",
+        rutina_manos=True,
+        mensaje="Alimentando L y R hasta el láser.",
+    )
+    if not _purga_close_holder():
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            rutina_manos=False,
+            mensaje="No se cerró holder y encoder. La prueba queda pendiente.",
+        )
+        return
+    if _ROUTINE["stop"].is_set():
+        _send_motion_urgent(['{"op":"feeder_stop"}'])
+        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+        return
+    _set_routine_ui(mensaje="Alimentando L y R hasta el láser.")
+    ok_feed, code, _feed = _feed_laser()
+    if _ROUTINE["stop"].is_set():
+        _send_motion_urgent(['{"op":"feeder_stop"}', '{"op":"lmguide_stop"}'])
+        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+        return
+    if not ok_feed:
+        _push_event(error_codes.format_message(code), "error")
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            rutina_manos=False,
+            mensaje="La alimentación no llegó al láser. La prueba queda pendiente.",
+        )
+        return
+    _set_routine_ui(
+        mensaje="Material listo. Purga: corte y depósito.",
+    )
+    ok_cut = False
+    try:
+        ok_cut = _purge_cut()
+    except Exception as exc:
+        _push_event(f"Prueba de actuadores: error en depósito ({exc}).", "error")
+        ok_cut = False
+    if _ROUTINE["stop"].is_set():
+        _send_motion_urgent(
+            ['{"op":"feeder_stop"}', '{"op":"lmguide_stop"}', '{"op":"blower_off"}']
+        )
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            rutina_manos=False,
+            mensaje="Prueba cancelada.",
+        )
+        return
+    if not ok_cut:
+        _set_routine_ui(
+            rutina="",
+            rutina_fase="",
+            rutina_manos=False,
+            mensaje="El depósito no se completó. La prueba queda pendiente.",
+        )
+        return
+    _checklist_update(actuadores_deposit_ok=True)
+    _set_routine_ui(
+        rutina="",
+        rutina_fase="",
+        rutina_manos=False,
+        mensaje=(
+            f"Piezas depositadas. Mide L y R: "
+            f"{CHECKLIST_ACT_IDEAL_MM:.0f} ± {CHECKLIST_ACT_TOL_MM} mm."
+        ),
+    )
+
+
+def _checklist_actuadores(_data=None) -> tuple[bool, str]:
+    if _checklist_now().get("paso") != 5:
+        return False, "La prueba de actuadores no corresponde a este paso."
+    blocked = _checklist_motion_free()
+    if blocked:
+        return False, blocked
+    ready, err = _require_links()
+    if not ready:
+        return False, err
+    ok, err = _start_routine(_checklist_actuadores_run)
+    if not ok:
+        return False, err
+    return True, "Prueba en curso: alimentación y depósito."
+
+
+def _checklist_actuadores_continuar(data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 5:
+        return False, "Este paso no está activo."
+    if not ch.get("actuadores_deposit_ok"):
+        return False, "Primero realiza la prueba."
+    raw = data or {}
+    try:
+        mm_l = float(raw.get("mm_l", ch.get("actuadores_mm_l")))
+        mm_r = float(raw.get("mm_r", ch.get("actuadores_mm_r")))
+    except (TypeError, ValueError):
+        return False, "Ingresa la medida de L y R en mm."
+    if not (
+        _checklist_actuadores_mm_ok(mm_l) and _checklist_actuadores_mm_ok(mm_r)
+    ):
+        return False, (
+            f"Las medidas deben quedar en "
+            f"{CHECKLIST_ACT_IDEAL_MM:.0f} ± {CHECKLIST_ACT_TOL_MM} mm."
+        )
+    _checklist_update(
+        actuadores_deposit_ok=True,
+        actuadores_confirm_deposit=True,
+        actuadores_confirm_max=True,
+        actuadores_mm_l=round(mm_l, 1),
+        actuadores_mm_r=round(mm_r, 1),
+        paso=6,
+    )
+    return True, "Medidas validadas."
+
+
+def _checklist_color_confirmar(data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 5:
+        return False, "La confirmación de color no corresponde a este paso."
+    try:
+        idx = int((data or {}).get("color") or 0)
+    except (TypeError, ValueError):
+        return False, "Indica el color (1 a 9)."
+    if idx < 1 or idx > 9:
+        return False, "Indica el color (1 a 9)."
+    flags = _checklist_color_flags(ch.get("colores_ok"))
+    flags[idx - 1] = True
+    done = sum(1 for x in flags if x)
+    _checklist_update(colores_ok=flags)
+    label = CHECKLIST_COLOR_LABELS[idx - 1]
+    return True, f"{label} confirmado ({done}/9)."
+
+
+def _checklist_color_continuar(_data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 5:
+        return False, "Este paso no está activo."
+    flags = _checklist_color_flags(ch.get("colores_ok"))
+    if sum(1 for x in flags if x) < 9:
+        return False, "Confirma los 9 colores antes de continuar."
+    _checklist_update(paso=6)
+    return True, "Colores confirmados."
+
+
 def _checklist_home_run() -> None:
+    """Legado: referencia LM aislada (ya cubierta por motion_hw_init en paso 2)."""
     _set_routine_ui(rutina="checklist", mensaje="Buscando la referencia mecánica del eje.")
     sent = _cycle_motion_send({"op": "lmguide_home"}, timeout_s=40.0)
     if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(sent, "lmguide_home"):
         _set_routine_ui(rutina="", mensaje="La referencia del eje no se completó.")
         return
     _checklist_update(eje_ok=True)
-    _set_routine_ui(rutina="", mensaje="Eje en referencia. Haz el recorrido y confirma que regresó.")
+    _set_routine_ui(rutina="", mensaje="Eje en referencia.")
 
 
 def _checklist_home(_data=None) -> tuple[bool, str]:
-    if _checklist_now().get("paso") != 4:
-        return False, "La referencia del eje no corresponde a este paso."
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
@@ -9575,6 +10409,7 @@ def _checklist_home(_data=None) -> tuple[bool, str]:
 
 
 def _checklist_recorrido_run() -> None:
+    """Legado: recorrido a descarga + home."""
     _set_routine_ui(rutina="checklist", mensaje="Recorrido del eje.")
     params = _load_cycle_params()
     pos = _lm_cut_and_discharge(params)
@@ -9603,13 +10438,10 @@ def _checklist_recorrido_run() -> None:
         _set_routine_ui(rutina="", mensaje="El eje no regresó a cero.")
         return
     _checklist_update(recorrido_ok=True)
-    _set_routine_ui(rutina="", mensaje="Recorrido listo. Confirma que el eje regresó.")
+    _set_routine_ui(rutina="", mensaje="Recorrido listo.")
 
 
 def _checklist_recorrido(_data=None) -> tuple[bool, str]:
-    ch = _checklist_now()
-    if ch.get("paso") != 4 or not ch.get("eje_ok"):
-        return False, "Primero lleva el eje a la referencia."
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
@@ -9620,61 +10452,47 @@ def _checklist_recorrido(_data=None) -> tuple[bool, str]:
 
 
 def _checklist_eje_listo(_data=None) -> tuple[bool, str]:
-    ch = _checklist_now()
-    if ch.get("paso") != 4:
-        return False, "Este paso no está activo."
-    if not ch.get("eje_ok") or not ch.get("recorrido_ok"):
-        return False, "Falta la referencia o el recorrido."
-    _checklist_update(paso=5)
-    return True, "Eje confirmado."
+    return False, "Paso sustituido por COM/inicialización y actuadores."
 
 
 def _checklist_preparar(_data=None) -> tuple[bool, str]:
-    if _checklist_now().get("paso") != 5:
-        return False, "Preparar el alimentador no corresponde a este paso."
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    ok, err = _feeder_init_now()
-    if not ok:
-        return False, err
-    if _prefeeder_required():
-        ok_pf, err_pf = _prealimentador_iniciar()
-        if not ok_pf:
-            return False, err_pf
-        _checklist_update(alimentador_ok=True)
-        return True, "Motion y PreAlimentador listos."
-    _checklist_update(alimentador_ok=True)
-    return True, err
+    """Compat: redirige a inicialización del paso 2."""
+    return _checklist_com_init(_data)
 
 
 def _checklist_purga(_data=None) -> tuple[bool, str]:
-    ch = _checklist_now()
-    if ch.get("paso") != 5 or not ch.get("alimentador_ok"):
-        return False, "Primero prepara el alimentador."
+    """Purga normal reusable; no avanza el checklist de 8 pasos."""
+    blocked = _checklist_motion_free()
+    if blocked:
+        return False, blocked
+    _checklist_update(awaiting_purga=True, purga_ok=False)
     return _purga_start()
 
 
 def _checklist_purga_hecha(_data=None) -> tuple[bool, str]:
     ch = _checklist_now()
-    if ch.get("paso") != 5:
-        return False, "Este paso no está activo."
     if not ch.get("purga_ok"):
         return False, "Primero termina la purga."
-    _checklist_update(paso=6)
     return True, "Purga de revisión lista."
 
 
 def _checklist_piezas_run() -> None:
-    for n in (1, 2):
+    """Un ciclo LR: 1 pieza por lado (2 en total). Desbloquea Prefeeder y lo vuelve a bloquear."""
+    _set_routine_ui(
+        rutina="checklist",
+        rutina_fase="piezas",
+        mensaje="Cortando 2 piezas (1 por lado)…",
+    )
+    _prefeeder_unlock_for_cycle()
+    try:
         if _ROUTINE["stop"].is_set():
-            _set_routine_ui(rutina="", mensaje="Piezas de prueba detenidas.")
+            _set_routine_ui(rutina="", rutina_fase="", mensaje="Piezas de prueba detenidas.")
             return
-        _set_routine_ui(rutina="checklist", rutina_fase="piezas", mensaje=f"Pieza de prueba {n} de 2.")
         _cycle_latch_reset()
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
         _set_machine_ui(ciclo_error="", feed={"R": None, "L": None})
+        # _run_sides() fuerza LR con rutina=checklist → 1 pieza R + 1 pieza L.
         _cycle_worker(0)
         if _MACHINE_STATE.get("ciclo_error") or _MACHINE_STATE.get("estado") != "idle":
             failed = bool(_MACHINE_STATE.get("ciclo_error"))
@@ -9683,15 +10501,22 @@ def _checklist_piezas_run() -> None:
             _set_routine_ui(
                 rutina="",
                 rutina_fase="",
-                mensaje="La pieza de prueba no se completó." if failed else "Piezas de prueba detenidas.",
+                mensaje=(
+                    "La pieza de prueba no se completó."
+                    if failed
+                    else "Piezas de prueba detenidas."
+                ),
             )
             return
-    _checklist_update(piezas_cortadas=True)
-    _set_routine_ui(
-        rutina="",
-        rutina_fase="",
-        mensaje="Piezas cortadas. Anota la longitud medida de cada lado.",
-    )
+        _checklist_update(piezas_cortadas=True)
+        _set_routine_ui(rutina="", rutina_fase="", mensaje="")
+    finally:
+        # Deja el Prefeeder estabilizado/bloqueado; evita quedar desbloqueado tras el checklist.
+        if _prefeeder_required():
+            ok_pf, msg_pf = _prefeeder_stabilize_and_lock()
+            _prefeeder_refresh_cache()
+            if not ok_pf and msg_pf:
+                _push_event(msg_pf, "warn")
 
 
 def _checklist_piezas(_data=None) -> tuple[bool, str]:
@@ -9700,19 +10525,20 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
         return False, "Las piezas de prueba no corresponden a este paso."
     if ch.get("piezas_cortadas"):
         return False, "Las piezas ya se cortaron. Anota la medida."
+    modelo_id = str(_MOTION_DATA.get("modelo_id") or _MACHINE_STATE.get("numero_modelo") or "").strip()
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
-    modelo_id = str(_MOTION_DATA.get("modelo_id") or _MACHINE_STATE.get("numero_modelo") or "").strip()
     if not modelo_id or _target_length_mm() <= 0 or not _find_modelo(modelo_id):
         return False, "Selecciona un modelo."
     ready, err = _require_links()
     if not ready:
         return False, err
+    _checklist_update(modelo_id=modelo_id)
     ok, err = _start_routine(_checklist_piezas_run)
     if not ok:
         return False, err
-    return True, "Cortando dos piezas de prueba."
+    return True, "Cortando 2 piezas (1 por lado)."
 
 
 def _checklist_medicion(data) -> tuple[bool, str]:
@@ -9729,12 +10555,52 @@ def _checklist_medicion(data) -> tuple[bool, str]:
     tol = 3.0
     if abs(mm_l - expected) > tol or abs(mm_r - expected) > tol:
         return False, f"Fuera de tolerancia. Se espera {expected:.1f} mm ±3."
+    modelo_id = str(
+        ch.get("modelo_id")
+        or _MOTION_DATA.get("modelo_id")
+        or _MACHINE_STATE.get("numero_modelo")
+        or ""
+    ).strip()
+    _checklist_update(mm_l=mm_l, mm_r=mm_r, modelo_id=modelo_id, paso=7)
+    _set_machine_ui(mensaje="")
+    _push_event(
+        f"Checklist piezas: modelo {modelo_id or '—'} L={mm_l:.2f} R={mm_r:.2f}."
+    )
+    return True, "Medición aceptada."
+
+
+def _checklist_ciclos_confirmar(_data=None) -> tuple[bool, str]:
+    ch = _checklist_now()
+    if ch.get("paso") != 7:
+        return False, "La confirmación de ciclos no corresponde a este paso."
+    ciclos_r = int(_MACHINE_STATE.get("ciclos_mant_r") or 0)
+    ciclos_l = int(_MACHINE_STATE.get("ciclos_mant_l") or 0)
+    if ciclos_r >= CHECKLIST_MAX_CYCLES or ciclos_l >= CHECKLIST_MAX_CYCLES:
+        lados = []
+        if ciclos_r >= CHECKLIST_MAX_CYCLES:
+            lados.append("R")
+        if ciclos_l >= CHECKLIST_MAX_CYCLES:
+            lados.append("L")
+        return False, (
+            "El contador llegó a "
+            + str(CHECKLIST_MAX_CYCLES)
+            + " ciclos en "
+            + "/".join(lados)
+            + ". Requiere cambio: resetealo en Mantenimiento antes de completar."
+        )
     try:
-        _checklist_log(ch.get("empleado") or "")
+        _checklist_log(
+            ch.get("empleado") or "",
+            extra={
+                "modelo_id": ch.get("modelo_id") or "",
+                "mm_l": ch.get("mm_l"),
+                "mm_r": ch.get("mm_r"),
+            },
+        )
     except OSError:
         _push_event("La revisión pasó, pero no se pudo guardar el registro.", "warn")
     _checklist_update(ok=True)
-    _set_machine_ui(mensaje="Revisión de arranque completa. Ya se puede iniciar.")
+    _set_machine_ui(mensaje="")
     _push_event("Revisión de arranque completa.")
     return True, "Revisión completa."
 
@@ -9815,10 +10681,11 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("error", "liberar", ""):
         return False, "La liberación ya no aplica en este paso."
-    if rec.get("busy"):
+    # Si busy quedó colgado (p. ej. Liberar previo sin respuesta), destrabar en sim.
+    if rec.get("busy") and not _material_sim_active():
         return False, "Espera a que termine la acción en curso."
 
-    _recovery_set(busy=True, step="liberar")
+    _recovery_set(busy=True, step="liberar", sim=bool(rec.get("sim") or _MATERIAL_REC.get("sim")))
     _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
     _set_machine_ui(estado_label="Recuperación", mensaje=_recovery_banner_hint())
 
@@ -9826,39 +10693,40 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
     with _STATE_LOCK:
         _MACHINE_STATE["ciclo_error"] = ""
 
-    # Si el espejo ya tiene gripper OFF, no repetir la orden a ciegas.
-    st = _plc_status_get()
-    already_off = isinstance(st, dict) and st.get("gripper") is False
-    if not already_off:
-        params = _load_cycle_params()
-        ok_g, code_g = _plc_accept_valve(
-            _cycle_plc_send(
-                {
-                    "op": "valve",
-                    "name": "gripper",
-                    "on": False,
-                    "settle_ms": int(params.get("ms_after_grip_release") or 50),
-                }
-            ),
-            {"gripper": False},
-        )
-        if not ok_g:
-            _recovery_set(busy=False, step="liberar")
-            _recovery_set_guide(
-                _material_guide_liberar(str(rec.get("side") or ""))
-                + " La apertura de pinzas no se confirmó. Reintenta Liberar."
+    # Simulación HMI: nunca bloquear en PLC. Fuera de sim, si PLC falla se avisa
+    # pero no se destruye la recuperación material.
+    skip_plc = _material_sim_active() or not _plc_serial_configured()
+    if not skip_plc:
+        st = _plc_status_get()
+        already_off = isinstance(st, dict) and st.get("gripper") is False
+        if not already_off:
+            params = _load_cycle_params()
+            ok_g, code_g = _plc_accept_valve(
+                _cycle_plc_send(
+                    {
+                        "op": "valve",
+                        "name": "gripper",
+                        "on": False,
+                        "settle_ms": int(params.get("ms_after_grip_release") or 50),
+                    }
+                ),
+                {"gripper": False},
             )
-            _set_machine_ui(
-                estado="paused",
-                estado_label="Recuperación",
-                ciclo_error="",
-                mensaje=_recovery_banner_hint(),
-            )
-            return False, (
-                error_codes.format_message(code_g)
-                if code_g
-                else "Pinzas: sin confirmación de apertura."
-            )
+            if not ok_g:
+                # Mantener kind=material y paso liberar; no devolver E0xx crudo
+                # (eso disparaba _recovery_begin y borraba la secuencia).
+                _recovery_set(busy=False, step="liberar")
+                _recovery_set_guide(
+                    _material_guide_liberar(str(rec.get("side") or ""))
+                    + " La apertura de pinzas no se confirmó. Reintenta Liberar."
+                )
+                _set_machine_ui(
+                    estado="paused",
+                    estado_label="Recuperación",
+                    ciclo_error="",
+                    mensaje=_recovery_banner_hint(),
+                )
+                return False, "Pinzas: sin confirmación de apertura. Reintenta Liberar."
 
     _gripper_holding_set(False)
     _MATERIAL_REC["hold_grippers"] = False
@@ -10053,6 +10921,12 @@ def _recovery_material_purge_continue(_data=None) -> tuple[bool, str]:
         return False, "Primero confirma el retiro del sobrante."
     if not _material_refresh_can_purge():
         return False, "El lado sano no detecta material. Aliméntalo o ve a Home."
+    if _material_sim_active():
+        healthy = str(_recovery_get().get("healthy_side") or "")
+        side_txt = healthy if healthy in ("R", "L") else "el lado sano"
+        return _material_sim_finish(
+            f"Simulación completa. En real seguiría purga del lado {side_txt}."
+        )
     if _MACHINE_STATE.get("rutina") == "purga":
         return False, "Ya hay una purga en curso."
     ready, err = _require_links()
@@ -10157,6 +11031,10 @@ def _recovery_material_go_home(_data=None) -> tuple[bool, str]:
         return False, "Primero confirma el retiro del sobrante."
     if _MACHINE_STATE.get("rutina"):
         return False, "Hay una rutina en curso."
+    if _material_sim_active():
+        return _material_sim_finish(
+            "Simulación completa. En real seguiría regreso a Home."
+        )
     ready, err = _require_links()
     if not ready:
         return False, err
@@ -10581,14 +11459,22 @@ _ROUTINE_ACTIONS = {
     "purga_continuar": _purga_continuar_action,
     "purga_terminar": _purga_terminar_action,
     "purga_detener": _purga_detener_action,
+    "cal_feeder_revisar": _cal_feeder_revisar_action,
     "habilitar_lado": lambda data=None: _sides_enable_manual(
         str((data or {}).get("sides") or (data or {}).get("feed_sides") or "")
     ),
     "posicion_inicial": _posicion_inicial,
     "checklist_empezar": _checklist_empezar,
     "checklist_nueva": _checklist_nueva,
+    "checklist_com_probar": _checklist_com_probar,
+    "checklist_com_init": _checklist_com_init,
+    "checklist_com_continuar": _checklist_com_continuar,
     "checklist_aire": _checklist_aire,
+    "checklist_aire_continuar": _checklist_aire_continuar,
     "checklist_holgura": _checklist_holgura,
+    "checklist_color_confirmar": _checklist_color_confirmar,
+    "checklist_color_continuar": _checklist_color_continuar,
+    "checklist_color_saltar": _checklist_color_saltar,
     "checklist_home": _checklist_home,
     "checklist_recorrido": _checklist_recorrido,
     "checklist_eje_listo": _checklist_eje_listo,
@@ -10597,6 +11483,7 @@ _ROUTINE_ACTIONS = {
     "checklist_purga_hecha": _checklist_purga_hecha,
     "checklist_piezas": _checklist_piezas,
     "checklist_medicion": _checklist_medicion,
+    "checklist_ciclos_confirmar": _checklist_ciclos_confirmar,
     "mantenimiento_reset": _mant_reset,
     "charola_vacia": _charola_vacia,
     "recovery_confirm_piezas": _recovery_confirm_piezas,
@@ -10611,6 +11498,7 @@ _ROUTINE_ACTIONS = {
     "recovery_material_retirar": _recovery_material_confirm_retirar,
     "recovery_material_purge": _recovery_material_purge_continue,
     "recovery_material_home": _recovery_material_go_home,
+    "sim_material": _sim_material,
 }
 
 _mant_load()
@@ -11324,11 +12212,8 @@ def prefeeder_cmd():
 def serial_ports():
     """Puertos serie elegidos en la pantalla."""
     if request.method == "GET":
-        # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR (GET: ad, andon_skipped, andon_none_value) ---
         listed = _ports_for_ui()
         _prune_missing_serial_assignments(listed)
-        with _serial_cfg_lock:
-            ad = bool(_serial_cfg.get("andon_disabled"))
         return jsonify(
             {
                 "ok": True,
@@ -11338,9 +12223,8 @@ def serial_ports():
                 "andon": _serial_port("andon"),
                 "prefeeder": _serial_port("prefeeder"),
                 "online": _online_snapshot(listed),
-                "andon_disabled": ad,
-                "andon_skipped": _andon_skipped_effective(),
-                "andon_none_value": _ANDON_NONE_TOKEN,
+                "andon_disabled": False,
+                "andon_skipped": False,
             }
         )
 
@@ -11357,17 +12241,14 @@ def serial_ports():
     motion = _accept_assigned_port(motion_raw, listed, prev_motion)
     plc = _accept_assigned_port(plc_raw, listed, prev_plc)
     prefeeder = _accept_assigned_port(prefeeder_raw, listed, prev_prefeeder)
-    # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR (POST: token __none__ y andon_disable_ui) ---
-    andon_disable_ui = andon_raw == _ANDON_NONE_TOKEN
-    if andon_disable_ui:
-        andon = ""
-    else:
-        andon = _accept_assigned_port(andon_raw, listed, prev_andon)
+    if andon_raw == _ANDON_NONE_TOKEN:
+        return jsonify({"ok": False, "error": "Andon es obligatorio; elige un puerto."}), 400
+    andon = _accept_assigned_port(andon_raw, listed, prev_andon)
     if motion_raw and not motion:
         return jsonify({"ok": False, "error": "El puerto de Motion no está conectado."}), 400
     if plc_raw and not plc:
         return jsonify({"ok": False, "error": "El puerto del PLC no está conectado."}), 400
-    if andon_raw and not andon_disable_ui and not andon:
+    if andon_raw and not andon:
         return jsonify({"ok": False, "error": "El puerto del Andon no está conectado."}), 400
     if prefeeder_raw and not prefeeder:
         return jsonify({"ok": False, "error": "El puerto del PreAlimentador no está conectado."}), 400
@@ -11378,13 +12259,12 @@ def serial_ports():
     with _serial_cfg_lock:
         checklist_bypass = bool(_serial_cfg.get("checklist_bypass"))
     try:
-        _save_serial_cfg(motion, plc, andon, andon_disable_ui, checklist_bypass, prefeeder)
+        _save_serial_cfg(motion, plc, andon, False, checklist_bypass, prefeeder)
     except OSError:
         return jsonify({"ok": False, "error": "No se pudo guardar el puerto."}), 500
     if prefeeder:
         _prefeeder_adopt_live_config()
 
-    # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR (respuesta POST: campos extras) ---
     return jsonify(
         {
             "ok": True,
@@ -11393,30 +12273,24 @@ def serial_ports():
             "andon": andon,
             "prefeeder": prefeeder,
             "online": _online_snapshot(),
-            "andon_disabled": andon_disable_ui,
-            "andon_skipped": _andon_skipped_effective(),
-            "andon_none_value": _ANDON_NONE_TOKEN,
+            "andon_disabled": False,
+            "andon_skipped": False,
         }
     )
-
-
 @app.route("/api/settings/checklist-bypass", methods=["GET", "POST"])
 def checklist_bypass_setting():
+    # Conservado por compatibilidad; siempre desactivado.
     if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        enabled = bool(body.get("enabled"))
         with _serial_cfg_lock:
             motion = str(_serial_cfg.get("motion") or "")
             plc = str(_serial_cfg.get("plc") or "")
             andon = str(_serial_cfg.get("andon") or "")
             prefeeder = str(_serial_cfg.get("prefeeder") or "")
-            andon_disabled = bool(_serial_cfg.get("andon_disabled"))
         try:
-            _save_serial_cfg(motion, plc, andon, andon_disabled, enabled, prefeeder)
+            _save_serial_cfg(motion, plc, andon, False, False, prefeeder)
         except OSError:
             return jsonify({"ok": False, "error": "No se pudo guardar la configuración."}), 500
-        _push_event("Bypass de checklist activo." if enabled else "Checklist obligatorio.")
-    return jsonify({"ok": True, "enabled": _checklist_bypassed()})
+    return jsonify({"ok": True, "enabled": False})
 
 
 @app.route("/api/serial/test", methods=["POST"])
@@ -11490,6 +12364,8 @@ def _action_rejected(err: str):
     """El rechazo queda en el letrero. El panel de eventos puede estar cerrado."""
     if err:
         _push_event(err, "error")
+        rec = _recovery_get()
+        material_rec = bool(rec.get("active") and rec.get("kind") == "material")
         with _STATE_LOCK:
             already_error = (
                 _MACHINE_STATE.get("estado") == "error"
@@ -11497,7 +12373,8 @@ def _action_rejected(err: str):
             )
         # Si ya hay error/recuperación, no relatchear otro código (p. ej. Reset fallido
         # por COM que devolvía E019 y dejaba al operador atrapado).
-        if already_error:
+        # Tampoco pisar una recuperación material activa (Liberar→E017 la borraba).
+        if already_error or material_rec:
             _set_machine_ui(mensaje=err)
         else:
             head = (err.split(maxsplit=1)[0] if err else "") or ""
@@ -11592,6 +12469,12 @@ def action():
             message = f"Andon: {action_name} activo."
         else:
             message = f"Andon: {action_name} apagado."
+    elif block == "andon" and action_name == "mute_buzzer":
+        try:
+            muted = _andon_mute_buzzer_toggle()
+        except RuntimeError as exc:
+            return _action_rejected(str(exc))
+        message = "Andon: buzzer silenciado." if muted else "Andon: buzzer activo."
     else:
         message = f"Acción registrada: {block} / {action_name}"
 

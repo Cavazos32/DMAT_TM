@@ -234,6 +234,9 @@ static void materialPoll(uint32_t nowMs) {
       if (wasOn && !raw) {
         gMaterialGoneEvent[i] = true;
         gNotifyMaterialOff[i] = true;
+      } else if (!wasOn && raw) {
+        // Material de vuelta: un flanco viejo no debe seguir como “terminado”.
+        gMaterialGoneEvent[i] = false;
       }
     }
   }
@@ -271,11 +274,6 @@ static void sensorTaskStart() {
 
 static bool materialIsOn(MotionSide side) {
   return gMaterialOn[side];
-}
-
-/** True si material está ausente o hay evento de material terminado pendiente. */
-static bool materialGoneDetected(MotionSide side) {
-  return (!gMaterialOn[side]) || gMaterialGoneEvent[side];
 }
 
 static void sensorEventsClear(bool clearR, bool clearL) {
@@ -672,6 +670,14 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedSideValidated[MOTION_SIDE_R] = !req.useR;
   gFeedSideValidated[MOTION_SIDE_L] = !req.useL;
 
+  // No heredar latches viejos si el material ya está presente al arrancar.
+  if (req.useR && materialIsOn(MOTION_SIDE_R)) {
+    gMaterialGoneEvent[MOTION_SIDE_R] = false;
+  }
+  if (req.useL && materialIsOn(MOTION_SIDE_L)) {
+    gMaterialGoneEvent[MOTION_SIDE_L] = false;
+  }
+
   if (!req.ignoreMaterial && req.useR && !materialIsOn(MOTION_SIDE_R)) {
     gMaterialGoneEvent[MOTION_SIDE_R] = true;
     feedStageWarnSide(MOTION_SIDE_R, FEED_WARN_MATERIAL);
@@ -841,11 +847,11 @@ static bool feedStageTick() {
     gFeedFail = FEED_STAGE_ERR_SAFETY;
   } else if (!gFeedReq.ignoreMaterial && gFeedReq.useR &&
              gFeedSideWarn[MOTION_SIDE_R] == FEED_WARN_NONE &&
-             materialGoneDetected(MOTION_SIDE_R) && gMaterialGoneEvent[MOTION_SIDE_R]) {
+             !materialIsOn(MOTION_SIDE_R) && gMaterialGoneEvent[MOTION_SIDE_R]) {
     feedStageWarnSide(MOTION_SIDE_R, FEED_WARN_MATERIAL);
   } else if (!gFeedReq.ignoreMaterial && gFeedReq.useL &&
              gFeedSideWarn[MOTION_SIDE_L] == FEED_WARN_NONE &&
-             materialGoneDetected(MOTION_SIDE_L) && gMaterialGoneEvent[MOTION_SIDE_L]) {
+             !materialIsOn(MOTION_SIDE_L) && gMaterialGoneEvent[MOTION_SIDE_L]) {
     feedStageWarnSide(MOTION_SIDE_L, FEED_WARN_MATERIAL);
   } else if (gFeedFail == FEED_STAGE_OK) {
     // Arranque L programado (skew desde TX de R); no espera confirm SDO de R.

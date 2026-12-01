@@ -156,20 +156,20 @@
               <span class="prod-field__key">Kanban (piezas)</span>
               <input type="number" min="1" step="1" id="metricCantidad" class="prod-field__input" value="1" inputmode="numeric" aria-label="Kanban: piezas objetivo del lote">
             </label>
-            <label class="prod-field" for="metricCutCompL">
+            <div class="prod-field">
               <span class="prod-field__key">Compensación izquierdo.</span>
               <div class="prod-field__with-unit">
-                <input type="number" step="0.1" id="metricCutCompL" class="prod-field__input" value="0" inputmode="decimal" aria-label="Compensación de corte lado izquierdo en milímetros">
+                <output id="metricCutCompL" class="prod-field__input prod-field__input--readonly" aria-live="polite" aria-label="Compensación de corte lado izquierdo en milímetros">0.00</output>
                 <span class="prod-field__unit">mm</span>
               </div>
-            </label>
-            <label class="prod-field" for="metricCutCompR">
+            </div>
+            <div class="prod-field">
               <span class="prod-field__key">Compensación derecho.</span>
               <div class="prod-field__with-unit">
-                <input type="number" step="0.1" id="metricCutCompR" class="prod-field__input" value="0" inputmode="decimal" aria-label="Compensación de corte lado derecho en milímetros">
+                <output id="metricCutCompR" class="prod-field__input prod-field__input--readonly" aria-live="polite" aria-label="Compensación de corte lado derecho en milímetros">0.00</output>
                 <span class="prod-field__unit">mm</span>
               </div>
-            </label>
+            </div>
           </div>
         </article>
 
@@ -216,6 +216,12 @@
             <button type="button" class="btn btn-andon btn-andon--tecnico" data-andon-call="tecnico">Técnico</button>
             <button type="button" class="btn btn-andon btn-andon--jefe" data-andon-call="jefe">Jefe de grupo</button>
           </div>
+          <div class="proceso-helpers andon-helpers">
+            <h3 class="proceso-helpers__title">Helpers</h3>
+            <div class="btn-grid">
+              <button type="button" class="btn btn-manual" data-andon-mute-buzzer aria-pressed="false">Mute Buzzer</button>
+            </div>
+          </div>
         </section>
       </aside>
     </div>
@@ -246,21 +252,21 @@
 
         <div class="settings-divider" role="separator"></div>
 
+        <p class="modal__hint">Simular material terminado (secuencia de recuperación en HMI).</p>
+        <div class="btn-grid">
+          <button type="button" class="btn btn-config" data-action="sim_material" data-side="L">Simular L · pin 36 · E054</button>
+          <button type="button" class="btn btn-config" data-action="sim_material" data-side="R">Simular R · pin 39 · E053</button>
+          <button type="button" class="btn btn-config" data-action="sim_material" data-side="RL">Simular ambos · E055</button>
+        </div>
+
+        <div class="settings-divider" role="separator"></div>
+
         <label class="settings-toggle">
           <input type="checkbox" id="toggleEventsPanel">
           <span class="settings-toggle__switch" aria-hidden="true"></span>
           <span class="settings-toggle__text">
             <strong>Eventos y mensajes</strong>
             <small>Muestra el panel de registro en la pantalla principal</small>
-          </span>
-        </label>
-
-        <label class="settings-toggle">
-          <input type="checkbox" id="toggleChecklistBypass">
-          <span class="settings-toggle__switch" aria-hidden="true"></span>
-          <span class="settings-toggle__text">
-            <strong>Omitir checklist de arranque</strong>
-            <small>Permite iniciar el ciclo sin completar la revisión</small>
           </span>
         </label>
 
@@ -277,6 +283,7 @@
       </header>
       <div class="modal__tabs modal__tabs--large" role="tablist" aria-label="Parámetros">
         <button type="button" class="modal-tab is-active" role="tab" id="tabBtnCycle" aria-selected="true" aria-controls="tabPanelCycle" data-tab="cycle">Ciclo</button>
+        <button type="button" class="modal-tab" role="tab" id="tabBtnCalibracion" aria-selected="false" aria-controls="tabPanelCalibracion" data-tab="calibracion">Calibración</button>
         <button type="button" class="modal-tab" role="tab" id="tabBtnMotion" aria-selected="false" aria-controls="tabPanelMotion" data-tab="motion">Motion</button>
         <button type="button" class="modal-tab" role="tab" id="tabBtnPlc" aria-selected="false" aria-controls="tabPanelPlc" data-tab="plc">PLC</button>
         <button type="button" class="modal-tab" role="tab" id="tabBtnPrefeeder" aria-selected="false" aria-controls="tabPanelPrefeeder" data-tab="prefeeder">Prealimentador</button>
@@ -360,12 +367,204 @@
               <label class="motion-field">Despeje de grippers despues de abrir (mm).
                 <input type="number" min="0" step="0.01" data-cycle-param="gripper_clearance_mm">
               </label>
-              <label class="motion-field" title="Se suma al nominal del LM Guide (|largo| − 55) antes de las compensaciones R/L. Paso 0.10 mm (igual a la resolución/tol. de llegada).">Compensación dual (mm)
-                <input type="number" step="0.1" data-cycle-param="cut_comp_dual_mm">
-              </label>
             </div>
             <button type="submit" class="btn btn-config">Guardar Parámetros</button>
           </form>
+        </section>
+        <section class="tab-panel" role="tabpanel" id="tabPanelCalibracion" aria-labelledby="tabBtnCalibracion" data-tab-panel="calibracion" hidden>
+          <div class="cal-helper" aria-label="Helper global de compensaciones">
+            <div class="cal-helper__head">
+              <h3 class="cycle-params__title">Compensaciones</h3>
+              <p class="cal-helper__hint">Helper global: ajusta largo/corto en cualquier momento. Dual mueve ambos; R y L por lado.</p>
+            </div>
+            <form class="cal-helper__form cycle-params" id="calibracionParamsForm" autocomplete="off">
+              <div class="cal-helper__grid">
+                <label class="motion-field" title="Se suma al nominal del LM Guide (|largo| − 55) antes de las compensaciones R/L.">Dual (mm)
+                  <input type="number" step="0.1" data-cycle-param="cut_comp_dual_mm">
+                </label>
+                <label class="motion-field" title="Compensación independiente del lado derecho.">Derecho (mm)
+                  <input type="number" step="0.1" data-cycle-param="cut_comp_r_mm">
+                </label>
+                <label class="motion-field" title="Compensación independiente del lado izquierdo.">Izquierdo (mm)
+                  <input type="number" step="0.1" data-cycle-param="cut_comp_l_mm">
+                </label>
+                <button type="submit" class="btn btn-config cal-helper__save">Guardar</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="cal-block" aria-label="Calibración de colores" id="calColorBlock">
+            <h3 class="cycle-params__title">1. Calibración de colores</h3>
+            <div class="cal-split">
+              <aside class="cal-split__help" aria-label="Instrucciones de color">
+                <ol class="cal-split__steps">
+                  <li>Selecciona el color.</li>
+                  <li>Trigger: si es Good, queda validado.</li>
+                  <li>Si es NG, Calibrar con la muestra y vuelve a Trigger.</li>
+                  <li>Con los 9 en verde, Continuar.</li>
+                </ol>
+              </aside>
+              <div class="cal-split__params cal-color-panel">
+                <div class="cal-color-actions" role="group" aria-label="Acciones de color">
+                  <button type="button" class="btn btn-config" id="calColorTriggerBtn">Trigger</button>
+                  <button type="button" class="btn btn-manual" id="calColorCalibrateBtn">Calibrar</button>
+                  <button type="button" class="btn btn-config" id="calColorContinuarBtn" disabled title="Confirmar 9/9 validados">Continuar</button>
+                </div>
+                <p class="cal-color-status" id="calColorStatus" aria-live="polite">Selecciona un color y pulsa Trigger.</p>
+                <div class="cal-color-grid" role="radiogroup" aria-label="Colores">
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="1" checked>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#e11d48" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 1</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="1" aria-label="Resultado color 1">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="2">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#ea580c" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 2</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="2" aria-label="Resultado color 2">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="3">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#ca8a04" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 3</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="3" aria-label="Resultado color 3">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="4">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#16a34a" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 4</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="4" aria-label="Resultado color 4">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="5">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#0d9488" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 5</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="5" aria-label="Resultado color 5">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="6">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#2563eb" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 6</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="6" aria-label="Resultado color 6">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="7">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#7c3aed" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 7</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="7" aria-label="Resultado color 7">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="8">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#db2777" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 8</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="8" aria-label="Resultado color 8">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="9">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#64748b" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Color 9</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="9" aria-label="Resultado color 9">Pendiente</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cal-block" aria-label="Calibración LM Guide" id="calScaleBlock">
+            <h3 class="cycle-params__title">2. Calibración de escala</h3>
+            <div class="cal-split">
+              <aside class="cal-split__help" aria-label="Instrucciones de escala">
+                <ol class="cal-split__steps">
+                  <li>Escribe cuánto quieres avanzar y pulsa Mover.</li>
+                  <li>Mide con regla lo que se movió de verdad.</li>
+                  <li>Escribe esa medida y pulsa Calibrar.</li>
+                </ol>
+              </aside>
+              <div class="cal-split__params">
+                <div class="lm-guide__cal">
+                  <div class="lm-guide__row lm-guide__row--cal-move">
+                    <label class="motion-field">Pedido (mm)
+                      <input type="number" step="0.1" min="1" id="lmCalMm" placeholder="mm" title="Posición a mover para medir">
+                    </label>
+                    <div class="motion-field motion-field--readonly">
+                      <span class="motion-field__label">PUU</span>
+                      <output class="motion-field__locked" id="lmCalPuu" title="PUU que se mandará" aria-live="polite">—</output>
+                    </div>
+                    <button type="button" class="btn btn-manual" data-motion-op="lmguide_move" data-for-cut="0" data-mm-input="lmCalMm">Mover</button>
+                  </div>
+                  <div class="lm-guide__row lm-guide__row--cal-apply">
+                    <label class="motion-field">Real (mm)
+                      <input type="number" step="0.01" min="1" id="lmCalRealMm" placeholder="medido" title="Lo que midió en físico tras el mover">
+                    </label>
+                    <div class="motion-field motion-field--readonly">
+                      <span class="motion-field__label">Escala (PUU/mm)</span>
+                      <output class="motion-field__locked" id="lmCalScaleHint" title="Escala actual" aria-live="polite">—</output>
+                    </div>
+                    <button type="button" class="btn btn-manual" id="lmCalibrateBtn">Calibrar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cal-block" aria-label="Calibración alimentadores" id="calFeedersBlock">
+            <h3 class="cycle-params__title">3. Alimentadores</h3>
+            <div class="cal-split">
+              <aside class="cal-split__help" aria-label="Instrucciones de alimentadores">
+                <ol class="cal-split__steps">
+                  <li>Probar cada lado (R y L).</li>
+                  <li>Revisar piezas: saca las piezas de prueba.</li>
+                  <li>Ingresa el valor medido (ideal 55 ± 0.5 mm).</li>
+                  <li>Si está bien, el indicador queda en verde.</li>
+                </ol>
+              </aside>
+              <div class="cal-split__params cal-purge-panel">
+                <div class="cal-purge-side">
+                  <p class="motion-side__title">Lado R</p>
+                  <div class="cal-purge-side__row">
+                    <label class="motion-field motion-field--compact">
+                      <span class="motion-field__label">Medido (mm)</span>
+                      <input type="number" step="0.1" min="0" id="calPurgeMmR" placeholder="55 ± 0.5" inputmode="decimal" aria-label="Valor medido lado R">
+                    </label>
+                    <div class="motion-field motion-field--readonly motion-field--compact">
+                      <span class="motion-field__label">Ideal</span>
+                      <output class="motion-field__locked" aria-label="Ideal lado R">55 ± 0.5</output>
+                    </div>
+                    <span class="cal-purge-side__ok" data-cal-purge-ok="R" aria-label="Resultado lado R">Pendiente</span>
+                    <button type="button" class="btn btn-manual btn--compact cal-purge-side__btn" id="calPurgeBtnR" data-motion-op="feeder_test" data-motion-side="R">Probar R</button>
+                  </div>
+                </div>
+                <div class="cal-purge-side">
+                  <p class="motion-side__title">Lado L</p>
+                  <div class="cal-purge-side__row">
+                    <label class="motion-field motion-field--compact">
+                      <span class="motion-field__label">Medido (mm)</span>
+                      <input type="number" step="0.1" min="0" id="calPurgeMmL" placeholder="55 ± 0.5" inputmode="decimal" aria-label="Valor medido lado L">
+                    </label>
+                    <div class="motion-field motion-field--readonly motion-field--compact">
+                      <span class="motion-field__label">Ideal</span>
+                      <output class="motion-field__locked" aria-label="Ideal lado L">55 ± 0.5</output>
+                    </div>
+                    <span class="cal-purge-side__ok" data-cal-purge-ok="L" aria-label="Resultado lado L">Pendiente</span>
+                    <button type="button" class="btn btn-manual btn--compact cal-purge-side__btn" id="calPurgeBtnL" data-motion-op="feeder_test" data-motion-side="L">Probar L</button>
+                  </div>
+                </div>
+                <div class="cal-purge-actions">
+                  <button type="button" class="btn btn-config" id="calPurgeRevisarBtn" title="Cierra pinzas, corta y deposita las piezas de prueba">Revisar piezas</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
         <section class="tab-panel" role="tabpanel" id="tabPanelMotion" aria-labelledby="tabBtnMotion" data-tab-panel="motion" hidden>
           <div class="actuators-strip actuators-strip--motion" id="actuatorsStrip" data-actuators-state="offline" data-actuators-stage="">
@@ -435,33 +634,43 @@
               <div class="motion-split motion-split--feed-lm">
                 <fieldset class="motion-fieldset motion-fieldset--feeders">
                   <legend>ALIMENTADORES</legend>
-                  <div class="motion-fieldset__actions">
-                    <button type="button" class="btn btn-power btn--compact" id="feederServoToggle" data-motion-op="feeder_servo" aria-pressed="false">Disable</button>
-                  </div>
                   <div class="feeder-cut-layout">
                     <p class="motion-side__title feeder-cut-layout__title-r">Lado R</p>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__vel-r">Primaria RPM
-                      <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.R.profile_velocity_pps" data-motion-unit="feed_rpm">
-                    </label>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__vel2-r">Secundaria RPM
-                      <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.R.secondary_velocity_pps" data-motion-unit="feed_rpm">
-                    </label>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__switch-r">Cambio de velocidad (ms)
-                      <input type="number" step="1" min="0" max="15000" data-motion-path="feeder.R.speed_switch_ms">
-                    </label>
-                    <button type="button" class="btn btn-manual btn--compact feeder-cut-layout__test-r" data-motion-op="feeder_test" data-motion-side="R">Probar R</button>
-                    <button type="button" class="btn btn-manual feeder-cut-layout__cut" data-plc-op="valve" data-plc-name="cutters" data-plc-keep-label aria-pressed="false" title="Activar o desactivar cortadores R y L juntos">Cortar</button>
+                    <div class="feeder-side__fields feeder-cut-layout__fields-r">
+                      <label class="motion-field motion-field--compact">
+                        <span class="motion-field__label">Primaria RPM</span>
+                        <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.R.profile_velocity_pps" data-motion-unit="feed_rpm">
+                      </label>
+                      <label class="motion-field motion-field--compact">
+                        <span class="motion-field__label">Secundaria RPM</span>
+                        <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.R.secondary_velocity_pps" data-motion-unit="feed_rpm">
+                      </label>
+                      <label class="motion-field motion-field--compact feeder-side__switch">
+                        <span class="motion-field__label">Cambio de velocidad (ms)</span>
+                        <input type="number" step="1" min="0" max="15000" data-motion-path="feeder.R.speed_switch_ms">
+                      </label>
+                      <button type="button" class="btn btn-manual btn--compact feeder-side__test" data-motion-op="feeder_test" data-motion-side="R">Probar R</button>
+                    </div>
                     <p class="motion-side__title feeder-cut-layout__title-l">Lado L</p>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__vel-l">Primaria RPM
-                      <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.L.profile_velocity_pps" data-motion-unit="feed_rpm">
-                    </label>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__vel2-l">Secundaria RPM
-                      <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.L.secondary_velocity_pps" data-motion-unit="feed_rpm">
-                    </label>
-                    <label class="motion-field motion-field--compact feeder-cut-layout__switch-l">Cambio L (ms)
-                      <input type="number" step="1" min="0" max="15000" data-motion-path="feeder.L.speed_switch_ms">
-                    </label>
-                    <button type="button" class="btn btn-manual btn--compact feeder-cut-layout__test-l" data-motion-op="feeder_test" data-motion-side="L">Probar L</button>
+                    <div class="feeder-side__fields feeder-cut-layout__fields-l">
+                      <label class="motion-field motion-field--compact">
+                        <span class="motion-field__label">Primaria RPM</span>
+                        <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.L.profile_velocity_pps" data-motion-unit="feed_rpm">
+                      </label>
+                      <label class="motion-field motion-field--compact">
+                        <span class="motion-field__label">Secundaria RPM</span>
+                        <input type="number" step="1" min="0" max="3000" data-motion-path="feeder.L.secondary_velocity_pps" data-motion-unit="feed_rpm">
+                      </label>
+                      <label class="motion-field motion-field--compact feeder-side__switch">
+                        <span class="motion-field__label">Cambio de velocidad (ms)</span>
+                        <input type="number" step="1" min="0" max="15000" data-motion-path="feeder.L.speed_switch_ms">
+                      </label>
+                      <button type="button" class="btn btn-manual btn--compact feeder-side__test" data-motion-op="feeder_test" data-motion-side="L">Probar L</button>
+                    </div>
+                    <div class="feeder-cut-layout__footer">
+                      <button type="button" class="btn btn-power btn--compact feeder-cut-layout__power" id="feederServoToggle" data-motion-op="feeder_servo" aria-pressed="false">Disable</button>
+                      <button type="button" class="btn btn-manual feeder-cut-layout__cut" data-plc-op="valve" data-plc-name="cutters" data-plc-keep-label aria-pressed="false" title="Activar o desactivar cortadores R y L juntos">Cortar</button>
+                    </div>
                   </div>
                 </fieldset>
 
@@ -516,23 +725,6 @@
                       <button type="button" class="btn btn-manual" data-motion-op="lmguide_home">Buscar Home</button>
                       <button type="button" class="btn btn-estop" data-motion-op="lmguide_stop">Paro de emergencia</button>
                     </div>
-                    <p class="lm-guide__segment-label">Calibración de escala</p>
-                    <div class="lm-guide__cal" aria-label="Calibración LM Guide">
-                      <div class="lm-guide__row lm-guide__row--cal-move">
-                        <label class="motion-field">Pedido (mm)
-                          <input type="number" step="0.1" min="1" id="lmCalMm" placeholder="mm" title="Posición a mover para medir">
-                        </label>
-                        <span class="lm-guide__cal-puu" id="lmCalPuu" title="PUU que se mandará">PUU —</span>
-                        <button type="button" class="btn btn-manual" data-motion-op="lmguide_move" data-for-cut="0" data-mm-input="lmCalMm">Mover</button>
-                      </div>
-                      <div class="lm-guide__row lm-guide__row--cal-apply">
-                        <label class="motion-field">Real (mm)
-                          <input type="number" step="0.01" min="1" id="lmCalRealMm" placeholder="medido" title="Lo que midió en físico tras el mover">
-                        </label>
-                        <button type="button" class="btn btn-manual" id="lmCalibrateBtn">Calibrar</button>
-                      </div>
-                      <p class="lm-guide__cal-hint" id="lmCalScaleHint">Escala: — PUU/mm</p>
-                    </div>
                   </div>
                 </fieldset>
               </div>
@@ -583,7 +775,6 @@
                   </div>
                   <div class="plc-io__row plc-io__row--blower">
                     <span class="plc-io__name">Blower</span>
-                    <span class="plc-io__spacer" aria-hidden="true"></span>
                     <label class="motion-field plc-io__blower-ms">Tiempo (ms)
                       <input type="number" id="plcBlowerMs" min="200" max="300000" step="1" value="2000">
                     </label>

@@ -75,7 +75,6 @@
     pfBanL: document.getElementById("pfBanL"),
     pfBanR: document.getElementById("pfBanR"),
     toggleEventsPanel: document.getElementById("toggleEventsPanel"),
-    toggleChecklistBypass: document.getElementById("toggleChecklistBypass"),
     settingsModal: document.getElementById("settingsModal"),
     parametrosModal: document.getElementById("parametrosModal"),
     btnAppSettings: document.getElementById("btnAppSettings"),
@@ -95,6 +94,7 @@
     settingsTabPanels: document.querySelectorAll("[data-tab-panel]"),
     cycleStepsList: document.getElementById("cycleStepsList"),
     cycleParamsForm: document.getElementById("cycleParamsForm"),
+    calibracionParamsForm: document.getElementById("calibracionParamsForm"),
     cycleStepStart: document.getElementById("cycleStepStart"),
     cycleStepNext: document.getElementById("cycleStepNext"),
     cycleStepStop: document.getElementById("cycleStepStop"),
@@ -167,7 +167,7 @@
   let recoveryViewKey = "";
   let recoveryWantOpen = false;
   let recoveryAutoKey = "";
-  /** "conexion" | "recovery" — destino del botón Abrir del banner. */
+  /** "conexion" | "recovery" | "checklist" — destino del botón Abrir del banner. */
   let bannerOpenTarget = "recovery";
   let lastBannerErrorCode = "";
 
@@ -301,33 +301,10 @@
     return n.toFixed(2);
   }
 
-  function setCutCompInput(el, mm) {
+  function setCutCompOutput(el, mm) {
     if (!el) return;
-    if (document.activeElement === el) return;
     const n = Number(mm);
-    el.value = Number.isFinite(n) ? n.toFixed(2) : "0.00";
-  }
-
-  async function saveCutCompSide(side, mm) {
-    const key = side === "R" ? "cut_comp_r_mm" : "cut_comp_l_mm";
-    const params = {};
-    params[key] = mm;
-    try {
-      const res = await fetch("/api/cycle", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ params: params }),
-      });
-      const data = await res.json();
-      if (!data.ok) {
-        pushLocalEvent(data.error || "No se guardó la compensación.", "error");
-        return;
-      }
-      if (data.params) fillCycleParamsForm(data.params);
-      if (data.state) applyState(data.state);
-    } catch (err) {
-      pushLocalEvent("No se guardó la compensación.", "error");
-    }
+    el.textContent = Number.isFinite(n) ? n.toFixed(2) : "0.00";
   }
 
   function syncUiFromPersistedState(state) {
@@ -474,9 +451,20 @@
     const recStep = String(recNow.step || "");
     // listo = recuperación terminada: ya no es banner de error (ni texto rojo al lado).
     const recoveryErrorActive = !!recNow.active && recStep !== "listo";
+    const checklistPending = checklistBlocksStart(state);
+    const checklistBanner =
+      checklistPending &&
+      !recoveryErrorActive &&
+      estado !== "error" &&
+      !state.rutina &&
+      !state.rutina_manos &&
+      !state.ciclo_en_curso &&
+      !state.lote_activo &&
+      (estado === "idle" || !estado);
     if (state.rutina_manos) bannerEstado = "stopped";
     else if (state.rutina) bannerEstado = "manual";
     else if (recoveryErrorActive || estado === "error") bannerEstado = "error";
+    else if (checklistBanner) bannerEstado = "warning";
     els.statusBanner.className =
       "status-banner status-banner--full " +
       (bannerClassByEstado[bannerEstado] || bannerClassByEstado.idle);
@@ -487,6 +475,8 @@
       const errMsg = recNow.mensaje || state.mensaje || "";
       const parsed = parseRecoveryError(errCode, errMsg);
       els.statusBannerLabel.textContent = formatErrorStandard(parsed, errCode);
+    } else if (checklistBanner) {
+      els.statusBannerLabel.textContent = "Revisión de arranque pendiente";
     } else {
       els.statusBannerLabel.textContent = state.estado_label || "En espera";
     }
@@ -494,7 +484,9 @@
     if (els.statusBannerDetail) {
       const handsWarn = !!state.rutina_manos && !showErrorLine;
       let detail = handsWarn ? "NO INTRODUCIR MANOS" : "";
-      if (!detail && state.sin_material) {
+      if (!detail && checklistBanner) {
+        detail = "Completa la revisión para poder iniciar el ciclo.";
+      } else if (!detail && state.sin_material) {
         detail = "Sin material";
       } else if (!detail && state.catchup_side) {
         detail =
@@ -566,8 +558,8 @@
       state.cantidad,
       !!state.ciclo_en_curso || !!state.charola_llena || !!state.lote_activo
     );
-    setCutCompInput(els.metricCutCompR, state.cut_comp_r_mm);
-    setCutCompInput(els.metricCutCompL, state.cut_comp_l_mm);
+    setCutCompOutput(els.metricCutCompR, state.cut_comp_r_mm);
+    setCutCompOutput(els.metricCutCompL, state.cut_comp_l_mm);
     updatePieceVisual(state);
     if (els.metricTiempoCiclo) {
       els.metricTiempoCiclo.textContent = formatSeconds(state.tiempo_ciclo_s);
@@ -605,7 +597,9 @@
     syncProcessControls(state);
     syncCycleStepTestControls(state);
     syncRoutine(state);
+    if (typeof syncCalFeederBusy === "function") syncCalFeederBusy(state);
     syncRecovery(state);
+    syncChecklistBanner(state);
     renderCycleSteps(
       state.ciclo_paso_id || "",
       state.ciclo_paso_indice,
@@ -615,6 +609,12 @@
     applyActuatorsStatus(state.actuators);
     const actuatorsBusy =
       !!(state.actuators && state.actuators.state === "initializing");
+    const checklistOpen = !!(els.checklistModal && !els.checklistModal.hidden);
+    const checklistPaso = Number((state.checklist || {}).paso) || 0;
+    const checklistNeedsPoll =
+      checklistOpen &&
+      !(state.checklist || {}).ok &&
+      (checklistPaso === 2 || checklistPaso === 3 || actuatorsBusy);
     setStatePoll(
       estado === "running" ||
         estado === "paused" ||
@@ -623,7 +623,8 @@
         !!state.lote_activo ||
         !!state.rutina ||
         pfCom ||
-        actuatorsBusy
+        actuatorsBusy ||
+        checklistNeedsPoll
     );
   }
 
@@ -648,14 +649,9 @@
     return "Offline";
   }
 
-  function applyActuatorsStatus(actuators) {
-    const strip = els.actuatorsStrip;
-    const label = els.actuatorsStatusLabel;
-    const btn = els.btnInitActuators;
-    if (!strip || !label) return;
+  function resolveActuatorsMode(actuators) {
     const act = actuators || {};
     const state = String(act.state || "offline").toLowerCase();
-    const stageRaw = String(act.stage || "").trim();
     let mode = "offline";
     let stageKey = "";
     if (state === "online") {
@@ -663,36 +659,57 @@
       stageKey = "ready";
     } else if (state === "initializing") {
       mode = "initializing";
-      stageKey = mapActuatorStageKey(state, stageRaw);
+      stageKey = mapActuatorStageKey(state, String(act.stage || "").trim());
     }
+    return { mode: mode, stageKey: stageKey };
+  }
+
+  function paintActuatorStageList(root, mode, stageKey) {
+    if (!root) return;
+    const activeIdx = ACTUATOR_STAGE_ORDER.indexOf(stageKey);
+    root.querySelectorAll("[data-stage]").forEach(function (el) {
+      const key = el.getAttribute("data-stage");
+      const idx = ACTUATOR_STAGE_ORDER.indexOf(key);
+      el.classList.toggle(
+        "is-active",
+        mode === "initializing" && key === stageKey
+      );
+      el.classList.toggle(
+        "is-done",
+        mode === "online" || (activeIdx >= 0 && idx >= 0 && idx < activeIdx)
+      );
+    });
+  }
+
+  function applyActuatorsStatus(actuators) {
+    const strip = els.actuatorsStrip;
+    const label = els.actuatorsStatusLabel;
+    const btn = els.btnInitActuators;
+    const resolved = resolveActuatorsMode(actuators);
+    const mode = resolved.mode;
+    const stageKey = resolved.stageKey;
     const text =
       mode === "online"
         ? "Listo"
         : mode === "initializing"
           ? actuatorStageLabel(stageKey)
           : "Offline";
-    strip.setAttribute("data-actuators-state", mode);
-    strip.setAttribute("data-actuators-stage", stageKey);
-    label.textContent = text;
-    const activeIdx = ACTUATOR_STAGE_ORDER.indexOf(stageKey);
-    strip.querySelectorAll(".actuators-strip__stage").forEach(function (el) {
-      const key = el.getAttribute("data-stage");
-      const idx = ACTUATOR_STAGE_ORDER.indexOf(key);
-      el.classList.toggle("is-active", mode === "initializing" && key === stageKey);
-      el.classList.toggle(
-        "is-done",
-        mode === "online" || (activeIdx >= 0 && idx >= 0 && idx < activeIdx)
-      );
-    });
-    if (btn) {
-      btn.disabled = mode === "initializing";
-      btn.title =
-        mode === "initializing"
-          ? "Inicialización en curso: " + text + "."
-          : mode === "online"
-            ? "Actuadores listos. Puedes volver a inicializar si hace falta."
-            : "Inicializa feeder CAN y LM Guide (home).";
+    if (strip && label) {
+      strip.setAttribute("data-actuators-state", mode);
+      strip.setAttribute("data-actuators-stage", stageKey);
+      label.textContent = text;
+      paintActuatorStageList(strip, mode, stageKey);
+      if (btn) {
+        btn.disabled = mode === "initializing";
+        btn.title =
+          mode === "initializing"
+            ? "Inicialización en curso: " + text + "."
+            : mode === "online"
+              ? "Actuadores listos. Puedes volver a inicializar si hace falta."
+              : "Inicializa feeder CAN y LM Guide (home).";
+      }
     }
+    syncChecklistInitStages(actuators, (lastChecklistState || {}).checklist);
   }
 
   function renderCycleSteps(activeId, activeIndex, parallelId) {
@@ -729,28 +746,40 @@
     });
   }
 
+  function cycleParamInputs(root) {
+    const scope = root || els.parametrosModal || document;
+    return scope.querySelectorAll("[data-cycle-param]");
+  }
+
+  function applyCycleParamValue(input, val) {
+    if (input.type === "checkbox") {
+      input.checked = !!val && val !== 0 && val !== "0" && val !== "false";
+      return;
+    }
+    if (val == null || val === "") {
+      input.value = "";
+      return;
+    }
+    const key = input.dataset.cycleParam || "";
+    if (key.indexOf("_mm") >= 0 || key.indexOf("per_mm") >= 0) {
+      input.value = formatCycleMm(val);
+      return;
+    }
+    input.value = String(val);
+  }
+
   function fillCycleParamsForm(params) {
-    if (!els.cycleParamsForm || !params) return;
+    if (!params) return;
     if (cycleParamsDirty) return;
     const active = document.activeElement;
-    const editing = !!(active && els.cycleParamsForm.contains(active));
+    const editing = !!(
+      active &&
+      ((els.cycleParamsForm && els.cycleParamsForm.contains(active)) ||
+        (els.calibracionParamsForm && els.calibracionParamsForm.contains(active)))
+    );
     if (editing) return;
-    els.cycleParamsForm.querySelectorAll("[data-cycle-param]").forEach(function (input) {
-      const key = input.dataset.cycleParam;
-      const val = params[key];
-      if (input.type === "checkbox") {
-        input.checked = !!val && val !== 0 && val !== "0" && val !== "false";
-        return;
-      }
-      if (val == null || val === "") {
-        input.value = "";
-        return;
-      }
-      if (key.indexOf("_mm") >= 0 || key.indexOf("per_mm") >= 0) {
-        input.value = formatCycleMm(val);
-        return;
-      }
-      input.value = String(val);
+    cycleParamInputs().forEach(function (input) {
+      applyCycleParamValue(input, params[input.dataset.cycleParam]);
     });
   }
 
@@ -770,9 +799,13 @@
 
   async function saveCycleParams(ev) {
     if (ev) ev.preventDefault();
-    if (!els.cycleParamsForm) return;
+    const form =
+      (ev && ev.target && ev.target.tagName === "FORM" && ev.target) ||
+      els.cycleParamsForm;
+    if (!form) return;
     const params = {};
-    els.cycleParamsForm.querySelectorAll("[data-cycle-param]").forEach(function (input) {
+    const fromCal = form === els.calibracionParamsForm;
+    cycleParamInputs(form).forEach(function (input) {
       const key = input.dataset.cycleParam;
       if (input.type === "checkbox") {
         params[key] = !!input.checked;
@@ -799,27 +832,19 @@
       });
       const data = await res.json();
       if (!data.ok) {
-        pushLocalEvent(data.error || "No se guardaron parámetros de ciclo.", "error");
+        pushLocalEvent(
+          data.error ||
+            (fromCal
+              ? "No se guardaron las compensaciones."
+              : "No se guardaron parámetros de ciclo."),
+          "error"
+        );
         return;
       }
       cycleParamsDirty = false;
-      if (data.params && els.cycleParamsForm) {
-        els.cycleParamsForm.querySelectorAll("[data-cycle-param]").forEach(function (input) {
-          const key = input.dataset.cycleParam;
-          const val = data.params[key];
-          if (input.type === "checkbox") {
-            input.checked = !!val && val !== 0 && val !== "0" && val !== "false";
-            return;
-          }
-          if (val == null || val === "") {
-            input.value = "";
-            return;
-          }
-          if (key.indexOf("_mm") >= 0 || key.indexOf("per_mm") >= 0) {
-            input.value = formatCycleMm(val);
-            return;
-          }
-          input.value = String(val);
+      if (data.params) {
+        cycleParamInputs().forEach(function (input) {
+          applyCycleParamValue(input, data.params[input.dataset.cycleParam]);
         });
       }
       if (data.state) applyState(data.state);
@@ -828,10 +853,17 @@
       } else if (data.warn) {
         pushLocalEvent(data.warn, "warn");
       } else {
-        pushLocalEvent("Parámetros de ciclo guardados.");
+        pushLocalEvent(
+          fromCal ? "Compensaciones guardadas." : "Parámetros de ciclo guardados."
+        );
       }
     } catch (err) {
-      pushLocalEvent("Sin conexión al guardar ciclo.", "error");
+      pushLocalEvent(
+        fromCal
+          ? "Sin conexión al guardar compensaciones."
+          : "Sin conexión al guardar ciclo.",
+        "error"
+      );
     }
   }
 
@@ -1050,12 +1082,51 @@
   }
 
   function openBannerTarget() {
+    if (bannerOpenTarget === "checklist") {
+      openChecklist();
+      return;
+    }
     if (bannerOpenTarget === "conexion" || isLinkComError(lastBannerErrorCode)) {
       closeRecoveryModal();
       openParametros("conexion");
       return;
     }
     openRecoveryModal();
+  }
+
+  function checklistBlocksStart(state) {
+    return !!(state && state.checklist && !state.checklist.ok);
+  }
+
+  function syncChecklistBanner(state) {
+    if (!els.btnOpenRecovery) return;
+    const rec = state.recovery || {};
+    const recStep = String(rec.step || "");
+    const recoveryOwns =
+      (!!rec.active && recStep !== "listo") ||
+      state.estado === "error" ||
+      !!state.ciclo_error ||
+      !!state.post_error_purga;
+    if (recoveryOwns) return;
+    if (!checklistBlocksStart(state)) {
+      if (bannerOpenTarget === "checklist") {
+        els.btnOpenRecovery.hidden = true;
+        els.btnOpenRecovery.disabled = true;
+        bannerOpenTarget = "recovery";
+      }
+      return;
+    }
+    const idleLike =
+      (state.estado || "idle") === "idle" &&
+      !state.ciclo_en_curso &&
+      !state.lote_activo &&
+      !state.rutina &&
+      !state.rutina_manos;
+    if (!idleLike) return;
+    bannerOpenTarget = "checklist";
+    els.btnOpenRecovery.hidden = false;
+    els.btnOpenRecovery.disabled = false;
+    els.btnOpenRecovery.textContent = "Abrir revisión";
   }
 
   function setRecoveryPoll(on) {
@@ -1601,7 +1672,7 @@
     const rutina = !!state.rutina;
     const purga = state.rutina === "purga";
     const ch = state.checklist || {};
-    const checklistReady = !!ch.ok || !!state.checklist_bypass;
+    const checklistReady = !!ch.ok;
 
     const sidesEl = document.querySelector("[data-cycle-param='feed_sides']");
     const sidesRaw =
@@ -2001,10 +2072,10 @@
     if (!hint) return;
     const steps = Number((data && data.steps_per_mm) || motionStepsPerMm);
     if (!Number.isFinite(steps) || steps <= 0) {
-      hint.textContent = "Escala: — PUU/mm";
+      hint.textContent = "—";
       return;
     }
-    hint.textContent = "Escala: " + steps.toFixed(6) + " PUU/mm";
+    hint.textContent = steps.toFixed(6);
   }
 
   function motionApplyScale(data) {
@@ -2063,10 +2134,10 @@
     const raw = input.value.trim();
     const mm = Number(raw);
     if (raw === "" || !Number.isFinite(mm)) {
-      out.textContent = "PUU —";
+      out.textContent = "—";
       return;
     }
-    out.textContent = "PUU " + String(motionMmToPuu(mm));
+    out.textContent = String(motionMmToPuu(mm));
   }
 
   function motionFormatMm(puu) {
@@ -2463,10 +2534,10 @@
     if (tabId === "conexion") {
       loadSerialPorts();
     }
-    if (tabId === "cycle") {
+    if (tabId === "cycle" || tabId === "calibracion") {
       loadCycleConfig();
     }
-    if (tabId === "motion") {
+    if (tabId === "motion" || tabId === "calibracion") {
       loadMotionTune();
     }
     if (tabId === "plc") {
@@ -2503,6 +2574,7 @@
       parametros: "Parámetros",
       mantenimiento: "Mantenimiento",
       checklist: "Checklist",
+      sim_material: "Simular material",
       purga: "Purga",
       purga_alimentar: "Alimentar",
       purga_limpiar: "Expulsar",
@@ -2511,6 +2583,7 @@
       purga_continuar: "Continuar",
       purga_terminar: "Terminar",
       purga_detener: "Detener",
+      cal_feeder_revisar: "Revisar piezas",
       habilitar_lado: "Habilitar lado",
       posicion_inicial: "Posición inicial",
       charola_vacia: "Charola vacía",
@@ -2524,6 +2597,7 @@
       materialista: "Materialista",
       tecnico: "Técnico",
       jefe: "Jefe de grupo",
+      mute_buzzer: "Mute Buzzer",
     };
     return labels[action] || action;
   }
@@ -2535,6 +2609,12 @@
       const on = !!name && name === call;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    const muted = !!(state && state.andon_buzzer_muted);
+    document.querySelectorAll("[data-andon-mute-buzzer]").forEach(function (btn) {
+      btn.classList.toggle("is-active", muted);
+      btn.setAttribute("aria-pressed", muted ? "true" : "false");
+      btn.textContent = muted ? "Unmute Buzzer" : "Mute Buzzer";
     });
   }
 
@@ -2569,7 +2649,7 @@
     const paused = estado === "paused";
     const rutina = !!state.rutina;
     const ch = state.checklist || {};
-    const checklistReady = !!ch.ok || !!state.checklist_bypass;
+    const checklistReady = !!ch.ok;
     syncCutClampSwitches(state);
 
     if (els.cycleStepStart) {
@@ -2651,11 +2731,12 @@
       if (processActionInFlight) return;
       processActionInFlight = true;
     }
+    const payload = Object.assign({ block: block, action: action }, extra || {});
     try {
       const res = await fetch("/api/action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.assign({ block: block, action: action }, extra || {})),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!data.ok) {
@@ -2728,16 +2809,6 @@
   let serialSaveSeq = 0;
   const serialTesting = {};
 
-  /* ==========================================================================
-   * ANDON_SKIP_OPCIONAL — TODO_BORRAR
-   * Puente de banco: opción «No usar Andon», mensajes y fillPortSelect(extraNone).
-   * Buscar este tag en app.py y rutinas-operador.md para eliminar todo junto.
-   * ========================================================================== */
-  /** True cuando Andon no se usa (Conexión «No usar» o HMI_ANDON_SKIP=1). */
-  let serialAndonSkipped = false;
-  /** Valor enviado al guardar cuando se elige «No usar Andon» (coincide con app.py). */
-  let andonNoneToken = "__none__";
-
   const serialUi = {
     ports: [],
     assign: { motion: "", plc: "", andon: "", prefeeder: "" },
@@ -2771,9 +2842,6 @@
       badge: function () { return els.serialAndonBadge; },
       button: function () { return els.btnAndonTest; },
       required: true,
-      extraNone: function () {
-        return { value: andonNoneToken, label: "No usar Andon" };
-      },
     },
     {
       key: "prefeeder",
@@ -2814,8 +2882,7 @@
               : "Offline";
     }
     const assign = serialUi.assign[mod.key] || "";
-    const portLabel =
-      assign && assign !== andonNoneToken ? assign : "sin puerto";
+    const portLabel = assign || "sin puerto";
     let text = detail || "";
     if (!text) {
       if (linkState === "online") text = "Online · " + portLabel;
@@ -2851,24 +2918,12 @@
     pushLocalEvent(text, "error");
   }
 
-  function andonConnectionStatusText() {
-    if (serialAndonSkipped && serialUi.assign.andon === andonNoneToken) {
-      return "Andon: no usado (puedes conectarlo más tarde en este menú).";
-    }
-    if (serialAndonSkipped && !serialUi.assign.andon) {
-      return "Andon: omitido en esta sesión (variable HMI_ANDON_SKIP=1).";
-    }
-    return "";
-  }
-
   function portsForModule(moduleKey) {
     const mine = serialUi.assign[moduleKey] || "";
     const taken = {};
     SERIAL_MODULES.forEach(function (mod) {
       const port = serialUi.assign[mod.key] || "";
       if (!port || mod.key === moduleKey) return;
-      if (moduleKey === "andon" && port === andonNoneToken) return;
-      if (port === andonNoneToken) return;
       taken[port] = mod.name;
     });
     const out = [];
@@ -2892,19 +2947,12 @@
     if (!select) return;
     let current = serialUi.assign[mod.key] || "";
     // COM ausente → Sin puerto (sin opciones fantasma).
-    if (current && current !== andonNoneToken && !portIsPresent(current)) {
+    if (current && !portIsPresent(current)) {
       current = "";
       serialUi.assign[mod.key] = "";
       if (serialUi.online[mod.key]) delete serialUi.online[mod.key];
     }
-    const extraNone = mod.extraNone ? mod.extraNone() : null;
     select.innerHTML = "";
-    if (extraNone && extraNone.value) {
-      const optNone = document.createElement("option");
-      optNone.value = extraNone.value;
-      optNone.textContent = extraNone.label || "—";
-      select.appendChild(optNone);
-    }
     const none = document.createElement("option");
     none.value = "";
     none.textContent = "Sin puerto";
@@ -2929,7 +2977,7 @@
   }
 
   function portIsPresent(device) {
-    if (!device || device === andonNoneToken) return false;
+    if (!device) return false;
     const want = String(device).toUpperCase();
     return (serialUi.ports || []).some(function (port) {
       return port && String(port.device || "").toUpperCase() === want;
@@ -2943,15 +2991,8 @@
       return;
     }
     const assign = serialUi.assign[mod.key] || "";
-    if (mod.key === "andon") {
-      const hint = andonConnectionStatusText();
-      if (hint) {
-        setModuleLinkState(mod, "offline", hint);
-        return;
-      }
-    }
-    if (!assign || (assign !== andonNoneToken && !portIsPresent(assign))) {
-      if (assign && assign !== andonNoneToken) {
+    if (!assign || !portIsPresent(assign)) {
+      if (assign) {
         serialUi.assign[mod.key] = "";
         if (serialUi.online[mod.key]) delete serialUi.online[mod.key];
       }
@@ -3010,17 +3051,11 @@
 
   function applySerialPayload(data) {
     if (!data) return;
-    if (data.andon_none_value) andonNoneToken = data.andon_none_value;
     if (Array.isArray(data.ports)) serialUi.ports = data.ports;
     serialUi.assign.motion = data.motion || "";
     serialUi.assign.plc = data.plc || "";
     serialUi.assign.prefeeder = data.prefeeder || "";
-    serialAndonSkipped = !!data.andon_skipped;
-    if (data.andon_disabled && data.andon_none_value) {
-      serialUi.assign.andon = data.andon_none_value;
-    } else {
-      serialUi.assign.andon = data.andon || "";
-    }
+    serialUi.assign.andon = data.andon || "";
     if (data.online) applyOnlineMap(data.online);
     rebuildAllPortSelects();
     paintAllModuleStatus();
@@ -3088,12 +3123,7 @@
       serialUi.assign.motion = data.motion || "";
       serialUi.assign.plc = data.plc || "";
       serialUi.assign.prefeeder = data.prefeeder || "";
-      serialAndonSkipped = !!data.andon_skipped;
-      if (data.andon_disabled && data.andon_none_value) {
-        serialUi.assign.andon = data.andon_none_value;
-      } else {
-        serialUi.assign.andon = data.andon || "";
-      }
+      serialUi.assign.andon = data.andon || "";
       if (data.online) applyOnlineMap(data.online);
       rebuildAllPortSelects();
       paintAllModuleStatus();
@@ -3109,41 +3139,9 @@
     }
   }
 
-  async function loadChecklistBypass() {
-    if (!els.toggleChecklistBypass) return;
-    try {
-      const res = await fetch("/api/settings/checklist-bypass");
-      const data = await res.json();
-      if (data.ok) els.toggleChecklistBypass.checked = data.enabled === true;
-    } catch (err) {
-      pushLocalEvent("No se pudo leer el bypass del checklist.", "error");
-    }
-  }
-
-  async function saveChecklistBypass() {
-    if (!els.toggleChecklistBypass) return;
-    const enabled = els.toggleChecklistBypass.checked;
-    try {
-      const res = await fetch("/api/settings/checklist-bypass", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: enabled }),
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || "No se pudo guardar.");
-      els.toggleChecklistBypass.checked = data.enabled === true;
-      pushLocalEvent(data.enabled ? "Bypass de checklist activo." : "Checklist obligatorio.");
-      await fetchState();
-    } catch (err) {
-      els.toggleChecklistBypass.checked = !enabled;
-      pushLocalEvent(err.message || "No se pudo guardar el bypass del checklist.", "error");
-    }
-  }
-
   function openSettings() {
     els.parametrosModal.hidden = true;
     els.settingsModal.hidden = false;
-    loadChecklistBypass();
     els.settingsModalClose.focus();
   }
 
@@ -3162,10 +3160,6 @@
     if (!mod) return;
     const statusEl = mod.status();
     const button = mod.button();
-    if (moduleName === "andon" && serialAndonSkipped) {
-      setLinkStatus(statusEl, "Andon no usado. No hay puerto que probar.", null);
-      return;
-    }
     if (serialTesting[moduleName]) return;
     serialTesting[moduleName] = true;
     if (button) button.disabled = true;
@@ -3230,9 +3224,8 @@
     try {
       for (let i = 0; i < SERIAL_MODULES.length; i++) {
         const mod = SERIAL_MODULES[i];
-        if (mod.key === "andon" && serialAndonSkipped) continue;
         const assign = serialUi.assign[mod.key] || "";
-        if (!assign || assign === andonNoneToken) {
+        if (!assign) {
           paintModuleStatus(mod);
           continue;
         }
@@ -3360,10 +3353,15 @@
     }
     if (op === "liberar") {
       if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_material_liberar");
       recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
+      try {
+        await sendAction("operacion_manual", "recovery_material_liberar");
+      } finally {
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+        if (btn && btn.isConnected) btn.disabled = false;
+      }
       return;
     }
     if (op === "helper_alimentar") {
@@ -3510,7 +3508,44 @@
         extra.mm_l = left ? left.value : "";
         extra.mm_r = right ? right.value : "";
       }
-      sendAction("checklist", op, extra);
+      if (op === "checklist_actuadores_continuar") {
+        const inL = document.getElementById("checkActMmL");
+        const inR = document.getElementById("checkActMmR");
+        extra.mm_l = inL ? inL.value : "";
+        extra.mm_r = inR ? inR.value : "";
+      }
+      if (op === "checklist_color_confirmar") {
+        extra.color = btn.getAttribute("data-color") || "";
+      }
+      if (op === "checklist_com_init") {
+        applyActuatorsStatus({ state: "initializing", stage: "feeder" });
+        setStatePoll(true);
+        if (lastChecklistState) {
+          lastChecklistState = Object.assign({}, lastChecklistState, {
+            actuators: { state: "initializing", stage: "feeder" },
+          });
+          checklistViewKey = "";
+          renderChecklist(lastChecklistState);
+        }
+      }
+      if (op === "checklist_com_probar") {
+        btn.disabled = true;
+        const live = document.getElementById("checklistLive");
+        if (live) live.textContent = "Probando conexión…";
+      }
+      if (op === "checklist_aire") {
+        btn.disabled = true;
+        const live = document.getElementById("checklistLive");
+        if (live) live.textContent = "Prueba de aire: holder/encoder activos 2 s…";
+      }
+      const actionPromise = sendAction("checklist", op, extra);
+      if (op === "checklist_com_probar") {
+        Promise.resolve(actionPromise).finally(function () {
+          if (!btn.isConnected) return;
+          const rutina = !!(lastChecklistState && lastChecklistState.rutina);
+          btn.disabled = rutina;
+        });
+      }
     });
 
     els.checklistBody.addEventListener("pointerdown", function (ev) {
@@ -3634,10 +3669,6 @@
     setEventsPanelVisible(els.toggleEventsPanel.checked);
   });
 
-  if (els.toggleChecklistBypass) {
-    els.toggleChecklistBypass.addEventListener("change", saveChecklistBypass);
-  }
-
   els.settingsTabs.forEach(function (btn) {
     btn.addEventListener("click", function () {
       activateSettingsTab(btn.dataset.tab);
@@ -3665,22 +3696,25 @@
   if (els.motionStatusRefresh) {
     els.motionStatusRefresh.addEventListener("click", pollEncoder);
   }
-  if (els.cycleParamsForm) {
-    els.cycleParamsForm.addEventListener("submit", saveCycleParams);
-    els.cycleParamsForm.addEventListener("input", function (ev) {
+  function bindCycleParamDirty(form) {
+    if (!form) return;
+    form.addEventListener("submit", saveCycleParams);
+    form.addEventListener("input", function (ev) {
       const t = ev.target;
       if (t && t.hasAttribute && t.hasAttribute("data-cycle-param")) {
         cycleParamsDirty = true;
       }
     });
     // TEMP: cut clamping test — checkbox dispara change.
-    els.cycleParamsForm.addEventListener("change", function (ev) {
+    form.addEventListener("change", function (ev) {
       const t = ev.target;
       if (t && t.hasAttribute && t.hasAttribute("data-cycle-param")) {
         cycleParamsDirty = true;
       }
     });
   }
+  bindCycleParamDirty(els.cycleParamsForm);
+  bindCycleParamDirty(els.calibracionParamsForm);
   if (els.prefeederTuneForm) {
     els.prefeederTuneForm.addEventListener("input", function (ev) {
       const t = ev.target;
@@ -3798,16 +3832,294 @@
     });
   }
 
-  if (els.motionTuneForm) {
-    els.motionTuneForm.querySelectorAll("[data-motion-op]").forEach(function (btn) {
+  document
+    .querySelectorAll(
+      "#motionTuneForm [data-motion-op], #tabPanelCalibracion [data-motion-op]"
+    )
+    .forEach(function (btn) {
       btn.addEventListener("click", function () {
         runMotionButton(btn);
       });
     });
-  }
   if (els.btnInitActuators) {
     els.btnInitActuators.addEventListener("click", function () {
       runMotionButton(els.btnInitActuators);
+    });
+  }
+
+  /* Calibración alimentadores: Probar → Revisar piezas → medir 55 ± 0.5 → OK */
+  const CAL_FEED_IDEAL_MM = 55.0;
+  const CAL_FEED_TOL_MM = 0.5;
+
+  function calFeedOkEl(side) {
+    return document.querySelector('[data-cal-purge-ok="' + side + '"]');
+  }
+
+  function setCalFeedOk(side, status) {
+    const el = calFeedOkEl(side);
+    if (!el) return;
+    el.classList.toggle("is-ok", status === "ok");
+    el.classList.toggle("is-bad", status === "bad");
+    if (status === "ok") el.textContent = "OK";
+    else if (status === "bad") el.textContent = "Fuera";
+    else el.textContent = "Pendiente";
+  }
+
+  function validateCalFeedMeasured(side) {
+    const input = document.getElementById(side === "L" ? "calPurgeMmL" : "calPurgeMmR");
+    if (!input) return;
+    const raw = String(input.value || "").trim();
+    if (raw === "") {
+      setCalFeedOk(side, "");
+      return;
+    }
+    const mm = Number(raw);
+    if (!Number.isFinite(mm) || mm < 0) {
+      setCalFeedOk(side, "bad");
+      return;
+    }
+    const ok = Math.abs(mm - CAL_FEED_IDEAL_MM) <= CAL_FEED_TOL_MM + 1e-9;
+    setCalFeedOk(side, ok ? "ok" : "bad");
+  }
+
+  ["R", "L"].forEach(function (side) {
+    const input = document.getElementById(side === "L" ? "calPurgeMmL" : "calPurgeMmR");
+    if (!input) return;
+    input.addEventListener("input", function () {
+      validateCalFeedMeasured(side);
+    });
+    input.addEventListener("change", function () {
+      const raw = String(input.value || "").trim();
+      if (raw === "") return;
+      const mm = Number(raw);
+      if (!Number.isFinite(mm)) return;
+      input.value = (Math.round(mm * 10) / 10).toFixed(1);
+      validateCalFeedMeasured(side);
+    });
+  });
+
+  const calPurgeRevisarBtn = document.getElementById("calPurgeRevisarBtn");
+  if (calPurgeRevisarBtn) {
+    calPurgeRevisarBtn.addEventListener("click", function () {
+      flashButton(calPurgeRevisarBtn);
+      sendAction("calibracion", "cal_feeder_revisar");
+    });
+  }
+
+  function syncCalFeederBusy(state) {
+    const busy =
+      !!motionCommandInFlight ||
+      state.estado === "running" ||
+      !!state.rutina ||
+      !!state.rutina_manos;
+    ["calPurgeBtnR", "calPurgeBtnL", "calPurgeRevisarBtn"].forEach(function (id) {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = busy;
+    });
+  }
+
+  /* Pokayoke colores: lógica local (sin cablear sensor aún).
+     Trigger → Good = validado; NG → Calibrar (rangos) → Trigger otra vez.
+     Continuar solo confirma 9/9; no bloquea escala ni alimentadores. */
+  const CAL_COLOR_COUNT = 9;
+  const CAL_COLOR_STORAGE_KEY = "dmat_cal_colors_v1";
+  const calColorState = {};
+
+  function calColorBlankEntry() {
+    return { setup: false, ok: false, ng: false };
+  }
+
+  function loadCalColorState() {
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      calColorState[String(i)] = calColorBlankEntry();
+    }
+    try {
+      const raw = sessionStorage.getItem(CAL_COLOR_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return;
+      for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+        const key = String(i);
+        const src = parsed[key];
+        if (!src || typeof src !== "object") continue;
+        calColorState[key] = {
+          setup: !!src.setup,
+          ok: !!src.ok,
+          ng: !!src.ng && !src.ok,
+        };
+      }
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  function saveCalColorState() {
+    try {
+      sessionStorage.setItem(CAL_COLOR_STORAGE_KEY, JSON.stringify(calColorState));
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  function selectedCalColor() {
+    const checked = document.querySelector('input[name="calColorSelect"]:checked');
+    const n = checked ? Number(checked.value) : 0;
+    return n >= 1 && n <= CAL_COLOR_COUNT ? String(n) : "";
+  }
+
+  function setCalColorStatus(text) {
+    const el = document.getElementById("calColorStatus");
+    if (el) el.textContent = text || "";
+  }
+
+  function paintCalColorOk(id) {
+    const el = document.querySelector('[data-cal-color-ok="' + id + '"]');
+    if (!el) return;
+    const st = calColorState[id] || calColorBlankEntry();
+    el.classList.toggle("is-ok", !!st.ok);
+    el.classList.toggle("is-ng", !st.ok && !!st.ng);
+    el.classList.toggle("is-setup", !st.ok && !st.ng && !!st.setup);
+    if (st.ok) el.textContent = "OK";
+    else if (st.ng) el.textContent = "NG";
+    else if (st.setup) el.textContent = "Setup";
+    else el.textContent = "Pendiente";
+  }
+
+  function calColorsAllOk() {
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      if (!(calColorState[String(i)] || {}).ok) return false;
+    }
+    return true;
+  }
+
+  function calColorsOkCount() {
+    let n = 0;
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      if ((calColorState[String(i)] || {}).ok) n += 1;
+    }
+    return n;
+  }
+
+  function syncCalColorContinuar() {
+    const cont = document.getElementById("calColorContinuarBtn");
+    if (!cont) return;
+    const ready = calColorsAllOk();
+    const done = !!window.__calColorsDone;
+    cont.disabled = !ready || done;
+    cont.title = done
+      ? "Colores completados"
+      : ready
+        ? "Confirmar 9/9 validados"
+        : "Requiere los 9 colores validados (" + calColorsOkCount() + "/9)";
+  }
+
+  function renderCalColors() {
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      paintCalColorOk(String(i));
+    }
+    syncCalColorContinuar();
+  }
+
+  function stubCalColorTrigger(id) {
+    /* Sin sensor: si ya hubo Setup/Calibrar → Good; si no → NG. */
+    const st = calColorState[id] || calColorBlankEntry();
+    if (st.setup || st.ok) {
+      st.ok = true;
+      st.ng = false;
+      st.setup = true;
+      calColorState[id] = st;
+      return { good: true };
+    }
+    st.ok = false;
+    st.ng = true;
+    calColorState[id] = st;
+    return { good: false };
+  }
+
+  function stubCalColorCalibrate(id) {
+    /* Sin sensor: marca rangos listos para ese color. */
+    const st = calColorState[id] || calColorBlankEntry();
+    st.setup = true;
+    st.ng = false;
+    st.ok = false;
+    calColorState[id] = st;
+    return true;
+  }
+
+  loadCalColorState();
+  try {
+    window.__calColorsDone = sessionStorage.getItem("dmat_cal_colors_done") === "1";
+  } catch (err) {
+    window.__calColorsDone = false;
+  }
+  renderCalColors();
+  setCalColorStatus(
+    window.__calColorsDone
+      ? "Colores completados (" + calColorsOkCount() + "/9)."
+      : "Selecciona un color y pulsa Trigger. (" + calColorsOkCount() + "/9 validados)"
+  );
+
+  const calColorTriggerBtn = document.getElementById("calColorTriggerBtn");
+  if (calColorTriggerBtn) {
+    calColorTriggerBtn.addEventListener("click", function () {
+      flashButton(calColorTriggerBtn);
+      const id = selectedCalColor();
+      if (!id) {
+        setCalColorStatus("Selecciona un color primero.");
+        return;
+      }
+      const result = stubCalColorTrigger(id);
+      saveCalColorState();
+      renderCalColors();
+      if (result.good) {
+        setCalColorStatus(
+          "Color " + id + " validado (Good). " + calColorsOkCount() + "/9."
+        );
+      } else {
+        setCalColorStatus(
+          "Color " + id + " NG. Coloca la muestra y pulsa Calibrar."
+        );
+      }
+    });
+  }
+
+  const calColorCalibrateBtn = document.getElementById("calColorCalibrateBtn");
+  if (calColorCalibrateBtn) {
+    calColorCalibrateBtn.addEventListener("click", function () {
+      flashButton(calColorCalibrateBtn);
+      const id = selectedCalColor();
+      if (!id) {
+        setCalColorStatus("Selecciona un color primero.");
+        return;
+      }
+      stubCalColorCalibrate(id);
+      saveCalColorState();
+      renderCalColors();
+      setCalColorStatus(
+        "Color " + id + ": rangos ajustados (Setup). Vuelve a pulsar Trigger."
+      );
+    });
+  }
+
+  const calColorContinuarBtn = document.getElementById("calColorContinuarBtn");
+  if (calColorContinuarBtn) {
+    calColorContinuarBtn.addEventListener("click", function () {
+      if (!calColorsAllOk()) {
+        setCalColorStatus(
+          "Faltan colores: " + calColorsOkCount() + "/9 validados."
+        );
+        return;
+      }
+      flashButton(calColorContinuarBtn);
+      window.__calColorsDone = true;
+      try {
+        sessionStorage.setItem("dmat_cal_colors_done", "1");
+      } catch (err) {
+        /* ignore */
+      }
+      renderCalColors();
+      setCalColorStatus("Colores completados (9/9).");
+      pushLocalEvent("Pokayoke colores: 9/9 validados.");
     });
   }
 
@@ -4087,6 +4399,9 @@
     if (document.getElementById("checklistHolguraIndicators")) {
       syncChecklistHolguraIndicators(status);
     }
+    if (document.getElementById("checklistComResults")) {
+      syncChecklistComPrefeederSides(status);
+    }
   }
 
   async function loadPrefeederTune(force) {
@@ -4295,23 +4610,6 @@
     });
   }
 
-  function onCutCompChange(side, el) {
-    if (!el) return;
-    el.addEventListener("change", function () {
-      const mm = Number(String(el.value).trim());
-      if (!Number.isFinite(mm)) {
-        pushLocalEvent("La compensación de corte tiene que ser un número.", "error");
-        return;
-      }
-      // Paso útil 0.10 mm (igual a resolución/tol. LM Guide); 0.05 no aplica.
-      const snapped = motionSnapMm(mm);
-      el.value = String(snapped);
-      saveCutCompSide(side, snapped);
-    });
-  }
-  onCutCompChange("R", els.metricCutCompR);
-  onCutCompChange("L", els.metricCutCompL);
-
   if (els.themeToggle) {
     els.themeToggle.addEventListener("click", toggleTheme);
   }
@@ -4493,33 +4791,65 @@
   }
 
   function renderChecklistLog(state) {
-    const section = checklistSection("Registro (log)");
+    const section = checklistSection("Últimas revisiones");
     const rows = Array.isArray(state.checklist_log) ? state.checklist_log.slice() : [];
+    // Más recientes primero; solo las últimas 5.
     rows.reverse();
-    if (!rows.length) {
+    const latest = rows.slice(0, 5);
+    if (!latest.length) {
       const empty = document.createElement("p");
       empty.className = "checklist-log-empty";
       empty.textContent = "Sin revisiones registradas todavía.";
       section.appendChild(empty);
       return section;
     }
-    const list = document.createElement("ul");
-    list.className = "checklist-log-list";
-    rows.forEach(function (row) {
-      const item = document.createElement("li");
-      item.className = "checklist-log-item";
+    const table = document.createElement("div");
+    table.className = "checklist-log-table";
+    table.setAttribute("role", "table");
+    const head = document.createElement("div");
+    head.className = "checklist-log-row checklist-log-row--head";
+    head.setAttribute("role", "row");
+    ["Fecha y hora", "Empleado", "Ciclos R", "Ciclos L"].forEach(function (label) {
+      const cell = document.createElement("span");
+      cell.className = "checklist-log-cell";
+      cell.setAttribute("role", "columnheader");
+      cell.textContent = label;
+      head.appendChild(cell);
+    });
+    table.appendChild(head);
+    latest.forEach(function (row) {
+      const item = document.createElement("div");
+      item.className = "checklist-log-row";
+      item.setAttribute("role", "row");
       const fecha = document.createElement("span");
+      fecha.className = "checklist-log-cell";
+      fecha.setAttribute("role", "cell");
       fecha.textContent = row && row.fecha ? String(row.fecha) : "—";
       const emp = document.createElement("span");
+      emp.className = "checklist-log-cell";
+      emp.setAttribute("role", "cell");
       emp.textContent = row && row.empleado ? String(row.empleado) : "—";
-      const res = document.createElement("span");
-      res.textContent = row && row.resultado ? String(row.resultado) : "—";
+      const cicR = document.createElement("span");
+      cicR.className = "checklist-log-cell checklist-log-cell--num";
+      cicR.setAttribute("role", "cell");
+      const nR = Number(
+        row && (row.ciclos_mant_r != null ? row.ciclos_mant_r : row.ciclos_r)
+      );
+      cicR.textContent = Number.isFinite(nR) ? String(Math.max(0, Math.round(nR))) : "—";
+      const cicL = document.createElement("span");
+      cicL.className = "checklist-log-cell checklist-log-cell--num";
+      cicL.setAttribute("role", "cell");
+      const nL = Number(
+        row && (row.ciclos_mant_l != null ? row.ciclos_mant_l : row.ciclos_l)
+      );
+      cicL.textContent = Number.isFinite(nL) ? String(Math.max(0, Math.round(nL))) : "—";
       item.appendChild(fecha);
       item.appendChild(emp);
-      item.appendChild(res);
-      list.appendChild(item);
+      item.appendChild(cicR);
+      item.appendChild(cicL);
+      table.appendChild(item);
     });
-    section.appendChild(list);
+    section.appendChild(table);
     return section;
   }
 
@@ -4546,9 +4876,9 @@
     });
     section.appendChild(grid);
     const note = document.createElement("p");
-    note.className = "modal__hint";
+    note.className = "modal__hint checklist-cycles-note";
     note.textContent =
-      "Piezas buenas por lado desde el último reset de mantenimiento. No usan el lote actual ni reparte el contador global.";
+      "A los 10 000 ciclos por lado hay que cambiar la navaja y resetear el contador en Mantenimiento.";
     section.appendChild(note);
     return section;
   }
@@ -4632,15 +4962,17 @@
   }
 
   function syncChecklistStepPolls(paso) {
-    const wantPlc = paso === 2;
-    const wantPf = paso === 3;
-    const wantMotion = paso === 4 || paso === 5;
+    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (PF), 6=piezas
+    const wantPlc = paso === 3;
+    const wantPf = paso === 2 || paso === 4;
+    const wantMotion = paso === 2 || paso === 6;
     if (wantPlc) setPlcPoll(true);
     else if (!checklistTabPollActive("plc")) setPlcPoll(false);
     if (wantPf) setPrefeederPoll(true);
     else if (!checklistTabPollActive("prefeeder")) setPrefeederPoll(false);
     if (wantMotion) setEncoderPoll(true);
     else if (!checklistTabPollActive("motion")) setEncoderPoll(false);
+    if (paso === 2 || paso === 3) setStatePoll(true);
   }
 
   function paintChecklistLed(el, on, onText, offText) {
@@ -4668,12 +5000,38 @@
     return row;
   }
 
-  function renderChecklistHolguraPanel() {
+  function checklistHolguraReady(status) {
+    const st = status || lastPrefeederStatus || {};
+    return ["R", "L"].every(function (side) {
+      return !!(st[side] && st[side].sensors && st[side].sensors.holgura);
+    });
+  }
+
+  function renderChecklistHolguraPanel(meta) {
     const wrap = document.createElement("div");
-    wrap.className = "checklist-sensors";
+    wrap.className = "checklist-sensors checklist-holgura";
     wrap.id = "checklistHolguraIndicators";
-    wrap.appendChild(renderChecklistSensorRow("Holgura R", "checkHolgR"));
-    wrap.appendChild(renderChecklistSensorRow("Holgura L", "checkHolgL"));
+    const layout = document.createElement("div");
+    layout.className = "checklist-holgura__layout";
+    const ref = document.createElement("figure");
+    ref.className = "checklist-holgura__ref";
+    const img = document.createElement("img");
+    // Fuente única: foto real en static/img/checklist-holgura.jpg
+    img.src = "/static/img/checklist-holgura.jpg?v=2";
+    img.alt = "Límite de holgura: 17 cm sobre el piso (Prefeeder R/L)";
+    img.loading = "eager";
+    img.decoding = "async";
+    const cap = document.createElement("figcaption");
+    const lim =
+      meta && meta.holgura_limit_cm != null ? meta.holgura_limit_cm : 17;
+    cap.textContent =
+      "Límite " + lim + " cm desde el piso (R/L).";
+    ref.appendChild(img);
+    ref.appendChild(cap);
+    const sideCol = document.createElement("div");
+    sideCol.className = "checklist-holgura__side";
+    sideCol.appendChild(renderChecklistSensorRow("Holgura R", "checkHolgR"));
+    sideCol.appendChild(renderChecklistSensorRow("Holgura L", "checkHolgL"));
     const jogs = document.createElement("div");
     jogs.className = "checklist-jogs";
     ["R", "L"].forEach(function (side) {
@@ -4685,8 +5043,604 @@
       btn.textContent = "Prealimentar (" + side + ")";
       jogs.appendChild(btn);
     });
-    wrap.appendChild(jogs);
+    sideCol.appendChild(jogs);
+    layout.appendChild(ref);
+    layout.appendChild(sideCol);
+    wrap.appendChild(layout);
     return wrap;
+  }
+
+  function checklistMotionComOk(ch) {
+    const item = ch && ch.com_results && ch.com_results.motion;
+    return !!(item && item.ok && !item.skipped);
+  }
+
+  function checklistPrefeederLinksOk(ch) {
+    const pf = ch && ch.com_results && ch.com_results.prefeeder;
+    if (!pf) return false;
+    if (pf.skipped) return true;
+    const sides = pf.sides || {};
+    return ["R", "L"].every(function (side) {
+      const info = sides[side] || sides[side.toLowerCase()] || null;
+      if (!info || info.watched === false) return true;
+      return !!info.online;
+    });
+  }
+
+  function checklistComReady(ch) {
+    return !!(ch && ch.com_ok && checklistPrefeederLinksOk(ch));
+  }
+
+  function checklistLiveText(view) {
+    const msg = String((view && view.mensaje) || "").trim();
+    if (!msg) return "";
+    // Durante una rutina del checklist sí mostrar progreso.
+    if (view && view.rutina) return msg;
+    // Sin rutina: nada de comentarios de éxito; solo fallas / avisos útiles.
+    if (
+      /correcto|listo|continúa|confirmado|completa|ya se puede|posici[oó]n inicial|eje en cero|medidas guardadas|com correctos|inicializaci[oó]n lista/i.test(
+        msg
+      )
+    ) {
+      return "";
+    }
+    return msg;
+  }
+
+  function syncChecklistComPrefeederSides(status) {
+    const root = document.getElementById("checklistComResults");
+    if (!root) return;
+    const st = status || lastPrefeederStatus || {};
+    ["R", "L"].forEach(function (side) {
+      const el = root.querySelector('[data-check-pf-side="' + side + '"]');
+      if (!el || el.classList.contains("is-skip")) return;
+      const block = st[side];
+      el.classList.remove("is-ok", "is-err", "is-idle");
+      if (block && block.online) {
+        el.textContent = "Enlace OK";
+        el.classList.add("is-ok");
+      } else if (block) {
+        el.textContent = "Sin enlace";
+        el.classList.add("is-err");
+      } else {
+        // Sin muestra aún: conserva el texto de la última prueba COM.
+        return;
+      }
+    });
+  }
+
+  function paintChecklistComStatus(el, item, masterMode) {
+    if (!item) {
+      el.textContent = "Sin probar";
+      el.classList.add("is-idle");
+      return;
+    }
+    if (item.skipped) {
+      el.textContent = "No aplica";
+      el.classList.add("is-skip");
+      return;
+    }
+    if (masterMode) {
+      if (item.master_ok || item.ok) {
+        el.textContent = "Maestro conectado";
+        el.classList.add("is-ok");
+      } else {
+        el.textContent = "Sin maestro";
+        el.classList.add("is-err");
+      }
+      return;
+    }
+    if (item.ok) {
+      el.textContent = "Conectado";
+      el.classList.add("is-ok");
+    } else {
+      el.textContent = "Sin conexión";
+      el.classList.add("is-err");
+    }
+  }
+
+  function paintChecklistPanelDot(el, tone, label) {
+    if (!el) return;
+    el.classList.remove("is-ok", "is-err", "is-idle", "is-active");
+    const cls =
+      tone === "ok"
+        ? "is-ok"
+        : tone === "err"
+          ? "is-err"
+          : tone === "active"
+            ? "is-active"
+            : "is-idle";
+    el.classList.add(cls);
+    el.title = label || "";
+    el.setAttribute("aria-label", label || "Estado");
+  }
+
+  function renderChecklistComPanel(ch) {
+    const wrap = document.createElement("div");
+    wrap.className = "checklist-com";
+    wrap.id = "checklistComResults";
+
+    const comCol = document.createElement("div");
+    comCol.className = "checklist-com__panel";
+    const comDot = document.createElement("span");
+    comDot.className = "checklist-com__dot";
+    comDot.id = "checklistComDot";
+    comDot.setAttribute("role", "status");
+    comCol.appendChild(comDot);
+    const comTitle = document.createElement("div");
+    comTitle.className = "checklist-com__title";
+    comTitle.textContent = "Conexión";
+    comCol.appendChild(comTitle);
+
+    const results = (ch && ch.com_results) || {};
+    const modules = [
+      { key: "motion", label: "Motion" },
+      { key: "plc", label: "PLC" },
+      { key: "andon", label: "Andon" },
+      { key: "prefeeder", label: "Prealimentador" },
+    ];
+    modules.forEach(function (mod) {
+      const item = results[mod.key];
+      if (mod.key === "prefeeder") {
+        const block = document.createElement("div");
+        block.className = "checklist-com__block";
+        const row = document.createElement("div");
+        row.className = "checklist-com__row";
+        const name = document.createElement("span");
+        name.className = "checklist-com__name";
+        name.textContent = mod.label;
+        const status = document.createElement("span");
+        status.className = "checklist-com__status";
+        paintChecklistComStatus(status, item, true);
+        row.appendChild(name);
+        row.appendChild(status);
+        block.appendChild(row);
+        const branches = document.createElement("div");
+        branches.className = "checklist-com__branches";
+        ["R", "L"].forEach(function (side) {
+          const sideInfo =
+            (item && item.sides && item.sides[side]) ||
+            (item && item.sides && item.sides[side.toLowerCase()]) ||
+            null;
+          const brow = document.createElement("div");
+          brow.className = "checklist-com__row checklist-com__row--branch";
+          const bname = document.createElement("span");
+          bname.className = "checklist-com__name";
+          bname.textContent = "Prefeeder " + side;
+          const bstatus = document.createElement("span");
+          bstatus.className = "checklist-com__status";
+          bstatus.setAttribute("data-check-pf-side", side);
+          if (item && item.skipped) {
+            bstatus.textContent = "No aplica";
+            bstatus.classList.add("is-skip");
+          } else if (!item) {
+            bstatus.textContent = "Sin probar";
+            bstatus.classList.add("is-idle");
+          } else if (!sideInfo) {
+            bstatus.textContent = "Sin probar";
+            bstatus.classList.add("is-idle");
+          } else if (sideInfo.watched === false) {
+            bstatus.textContent = "No aplica";
+            bstatus.classList.add("is-skip");
+          } else if (sideInfo.online) {
+            bstatus.textContent = "Enlace OK";
+            bstatus.classList.add("is-ok");
+          } else if (item.master_ok) {
+            bstatus.textContent = "Sin enlace";
+            bstatus.classList.add("is-err");
+          } else {
+            bstatus.textContent = "Sin maestro";
+            bstatus.classList.add("is-idle");
+          }
+          brow.appendChild(bname);
+          brow.appendChild(bstatus);
+          branches.appendChild(brow);
+        });
+        block.appendChild(branches);
+        comCol.appendChild(block);
+        return;
+      }
+      const row = document.createElement("div");
+      row.className = "checklist-com__row";
+      const name = document.createElement("span");
+      name.className = "checklist-com__name";
+      name.textContent = mod.label;
+      const status = document.createElement("span");
+      status.className = "checklist-com__status";
+      paintChecklistComStatus(status, item, false);
+      row.appendChild(name);
+      row.appendChild(status);
+      comCol.appendChild(row);
+    });
+    if (checklistComReady(ch)) {
+      paintChecklistPanelDot(comDot, "ok", "Conexión lista");
+    } else if (
+      results.motion ||
+      results.plc ||
+      results.andon ||
+      results.prefeeder
+    ) {
+      const moduleBad =
+        ["motion", "plc", "andon", "prefeeder"].some(function (key) {
+          const item = results[key];
+          return !!(item && !item.ok && !item.skipped);
+        }) || !checklistPrefeederLinksOk(ch);
+      paintChecklistPanelDot(
+        comDot,
+        moduleBad ? "err" : "idle",
+        moduleBad ? "Conexión con fallas" : "Conexión pendiente"
+      );
+    } else {
+      paintChecklistPanelDot(comDot, "idle", "Conexión pendiente");
+    }
+
+    const initCol = document.createElement("div");
+    initCol.className = "checklist-com__panel checklist-com__panel--init";
+    initCol.id = "checklistInitStages";
+    const initDot = document.createElement("span");
+    initDot.className = "checklist-com__dot";
+    initDot.id = "checklistInitFlag";
+    initDot.setAttribute("role", "status");
+    initCol.appendChild(initDot);
+    const initTitle = document.createElement("div");
+    initTitle.className = "checklist-com__title";
+    initTitle.textContent = "Inicialización de servos";
+    initCol.appendChild(initTitle);
+    const stages = document.createElement("ol");
+    stages.className = "checklist-com__stages";
+    stages.setAttribute("aria-label", "Etapas de inicialización");
+    [
+      { key: "feeder", label: "Feeder" },
+      { key: "lmguide", label: "LM Guide" },
+      { key: "home", label: "Home" },
+      { key: "ready", label: "Listo" },
+    ].forEach(function (stage, idx) {
+      const li = document.createElement("li");
+      li.className = "checklist-com__stage";
+      li.setAttribute("data-stage", stage.key);
+      const num = document.createElement("span");
+      num.className = "checklist-com__stage-num";
+      num.textContent = String(idx + 1);
+      const lab = document.createElement("span");
+      lab.className = "checklist-com__stage-label";
+      lab.textContent = stage.label;
+      li.appendChild(num);
+      li.appendChild(lab);
+      stages.appendChild(li);
+    });
+    initCol.appendChild(stages);
+
+    wrap.appendChild(comCol);
+    wrap.appendChild(initCol);
+    syncChecklistInitStages(
+      (lastChecklistState && lastChecklistState.actuators) || {},
+      ch,
+      initCol
+    );
+    return wrap;
+  }
+
+  function syncChecklistInitStages(actuators, ch, rootEl) {
+    const root = rootEl || document.getElementById("checklistInitStages");
+    if (!root) return;
+    const flag =
+      root.querySelector("#checklistInitFlag") ||
+      document.getElementById("checklistInitFlag");
+    const motionOk = checklistMotionComOk(ch);
+    let mode = "offline";
+    let stageKey = "";
+    if (ch && ch.hw_init_ok) {
+      mode = "online";
+      stageKey = "ready";
+    } else {
+      const resolved = resolveActuatorsMode(actuators);
+      mode = resolved.mode;
+      stageKey = resolved.stageKey;
+    }
+    root.setAttribute("data-init-state", mode);
+    root.setAttribute("data-init-stage", stageKey);
+    paintActuatorStageList(root, mode, stageKey);
+    if (!flag) return;
+    if (mode === "online") {
+      paintChecklistPanelDot(flag, "ok", "Inicialización lista");
+    } else if (mode === "initializing") {
+      paintChecklistPanelDot(
+        flag,
+        "active",
+        "En curso: " + actuatorStageLabel(stageKey)
+      );
+    } else if (motionOk || (ch && ch.com_ok)) {
+      paintChecklistPanelDot(flag, "idle", "Inicialización pendiente");
+    } else {
+      paintChecklistPanelDot(flag, "idle", "Espera conexión de Motion");
+    }
+  }
+
+  function checklistActIdealTol(meta) {
+    const ideal =
+      meta && meta.act_ideal_mm != null ? Number(meta.act_ideal_mm) : 55;
+    const tol = meta && meta.act_tol_mm != null ? Number(meta.act_tol_mm) : 0.5;
+    return {
+      ideal: Number.isFinite(ideal) ? ideal : 55,
+      tol: Number.isFinite(tol) ? tol : 0.5,
+    };
+  }
+
+  function checklistActMmOk(raw, meta) {
+    const mm = Number(String(raw || "").trim());
+    if (!Number.isFinite(mm)) return false;
+    const cfg = checklistActIdealTol(meta);
+    return Math.abs(mm - cfg.ideal) <= cfg.tol + 1e-9;
+  }
+
+  function renderChecklistActuadoresPanel(ch, meta) {
+    const wrap = document.createElement("div");
+    wrap.className = "checklist-actuadores";
+    wrap.id = "checklistActuadoresIndicators";
+    const cfg = checklistActIdealTol(meta);
+    const note = document.createElement("p");
+    note.className = "modal__hint";
+    note.textContent =
+      "Ideal " +
+      cfg.ideal.toFixed(1) +
+      " ± " +
+      cfg.tol.toFixed(1) +
+      " mm por lado.";
+    wrap.appendChild(note);
+    if (ch && ch.actuadores_deposit_ok) {
+      const fields = document.createElement("div");
+      fields.className = "checklist-actuadores__measures";
+      [
+        { id: "checkActMmL", label: "Medida L (mm)", key: "actuadores_mm_l" },
+        { id: "checkActMmR", label: "Medida R (mm)", key: "actuadores_mm_r" },
+      ].forEach(function (spec) {
+        const field = document.createElement("label");
+        field.className = "modal-field";
+        field.textContent = spec.label;
+        const input = document.createElement("input");
+        input.id = spec.id;
+        input.inputMode = "decimal";
+        input.placeholder = cfg.ideal.toFixed(1) + " ± " + cfg.tol.toFixed(1);
+        const cur = ch[spec.key];
+        if (cur != null && Number.isFinite(Number(cur))) {
+          input.value = Number(cur).toFixed(1);
+        }
+        field.appendChild(input);
+        fields.appendChild(field);
+      });
+      wrap.appendChild(fields);
+    }
+    return wrap;
+  }
+
+  function syncChecklistActuadoresIndicators(_ch) {
+    /* Paso 5: medidas L/R; sin LEDs. */
+  }
+
+  const CHECKLIST_COLOR_SWATCHES = [
+    "#e11d48",
+    "#ea580c",
+    "#ca8a04",
+    "#16a34a",
+    "#0d9488",
+    "#2563eb",
+    "#7c3aed",
+    "#db2777",
+    "#64748b",
+  ];
+  const checklistColorLocal = {};
+
+  function checklistColorBlank() {
+    return { setup: false, ok: false, ng: false };
+  }
+
+  function syncChecklistColorLocalFromFlags(flags) {
+    const list = Array.isArray(flags) ? flags : [];
+    for (let i = 1; i <= 9; i++) {
+      const key = String(i);
+      const prev = checklistColorLocal[key] || checklistColorBlank();
+      if (list[i - 1]) {
+        checklistColorLocal[key] = { setup: true, ok: true, ng: false };
+      } else if (!checklistColorLocal[key]) {
+        checklistColorLocal[key] = checklistColorBlank();
+      } else if (prev.ok) {
+        checklistColorLocal[key] = {
+          setup: !!prev.setup,
+          ok: false,
+          ng: !!prev.ng,
+        };
+      }
+    }
+  }
+
+  function checklistColorOkCount() {
+    let n = 0;
+    for (let i = 1; i <= 9; i++) {
+      if ((checklistColorLocal[String(i)] || {}).ok) n += 1;
+    }
+    return n;
+  }
+
+  function selectedChecklistColor(root) {
+    const checked = (root || document).querySelector(
+      'input[name="checkColorSelect"]:checked'
+    );
+    const n = checked ? Number(checked.value) : 0;
+    return n >= 1 && n <= 9 ? String(n) : "";
+  }
+
+  function paintChecklistColorCard(root, id) {
+    const el = (root || document).querySelector(
+      '[data-check-color-ok="' + id + '"]'
+    );
+    if (!el) return;
+    const st = checklistColorLocal[id] || checklistColorBlank();
+    el.classList.toggle("is-ok", !!st.ok);
+    el.classList.toggle("is-ng", !st.ok && !!st.ng);
+    el.classList.toggle("is-setup", !st.ok && !st.ng && !!st.setup);
+    if (st.ok) el.textContent = "OK";
+    else if (st.ng) el.textContent = "NG";
+    else if (st.setup) el.textContent = "Setup";
+    else el.textContent = "Pendiente";
+    const card = el.closest(".checklist-color-card");
+    if (card) card.classList.toggle("is-ok", !!st.ok);
+  }
+
+  function renderChecklistColorPanel(ch, meta) {
+    const wrap = document.createElement("div");
+    wrap.className = "checklist-colors cal-color-panel";
+    wrap.id = "checklistColorPanel";
+    const labels =
+      (meta && meta.color_labels) ||
+      Array.from({ length: 9 }, function (_v, i) {
+        return "Color " + (i + 1);
+      });
+    const flags = Array.isArray(ch && ch.colores_ok) ? ch.colores_ok : [];
+    syncChecklistColorLocalFromFlags(flags);
+
+    const actions = document.createElement("div");
+    actions.className = "checklist-colors__actions";
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "btn btn-config";
+    trigger.id = "checkColorTriggerBtn";
+    trigger.textContent = "Trigger";
+    const calibrate = document.createElement("button");
+    calibrate.type = "button";
+    calibrate.className = "btn btn-manual";
+    calibrate.id = "checkColorCalibrateBtn";
+    calibrate.textContent = "Calibrar";
+    actions.appendChild(trigger);
+    actions.appendChild(calibrate);
+
+    const status = document.createElement("p");
+    status.className = "checklist-colors__status";
+    status.id = "checkColorStatus";
+    status.setAttribute("aria-live", "polite");
+    status.textContent =
+      "Selecciona un color y pulsa Trigger. (" +
+      checklistColorOkCount() +
+      "/9 validados)";
+
+    const grid = document.createElement("div");
+    grid.className = "checklist-colors__grid";
+    grid.setAttribute("role", "radiogroup");
+    grid.setAttribute("aria-label", "Colores");
+    for (let i = 0; i < 9; i++) {
+      const id = String(i + 1);
+      const card = document.createElement("label");
+      card.className = "checklist-color-card";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "checkColorSelect";
+      input.value = id;
+      if (i === 0) input.checked = true;
+      const swatch = document.createElement("span");
+      swatch.className = "checklist-color-card__swatch";
+      swatch.style.setProperty(
+        "--cal-swatch",
+        CHECKLIST_COLOR_SWATCHES[i] || "#64748b"
+      );
+      swatch.setAttribute("aria-hidden", "true");
+      const name = document.createElement("span");
+      name.className = "checklist-color-card__name";
+      name.textContent = labels[i] || "Color " + id;
+      const select = document.createElement("span");
+      select.className = "checklist-color-card__select";
+      select.textContent = "Seleccionar color";
+      const ok = document.createElement("span");
+      ok.className = "checklist-color-card__ok";
+      ok.setAttribute("data-check-color-ok", id);
+      ok.setAttribute("aria-label", "Resultado color " + id);
+      card.appendChild(input);
+      card.appendChild(swatch);
+      card.appendChild(name);
+      card.appendChild(select);
+      card.appendChild(ok);
+      grid.appendChild(card);
+      paintChecklistColorCard(wrap, id);
+    }
+
+    wrap.appendChild(actions);
+    wrap.appendChild(status);
+    wrap.appendChild(grid);
+    return wrap;
+  }
+
+  function wireChecklistColorPanel(ch, contBtn) {
+    const root = document.getElementById("checklistColorPanel");
+    if (!root) return;
+    const status = document.getElementById("checkColorStatus");
+    const trigger = document.getElementById("checkColorTriggerBtn");
+    const calibrate = document.getElementById("checkColorCalibrateBtn");
+
+    function setStatus(text) {
+      if (status) status.textContent = text || "";
+    }
+
+    function refreshCards() {
+      for (let i = 1; i <= 9; i++) paintChecklistColorCard(root, String(i));
+      const ready = checklistColorOkCount() === 9;
+      if (contBtn) {
+        contBtn.disabled = !ready;
+        contBtn.classList.toggle("btn-start", ready);
+        contBtn.classList.toggle("btn-config", !ready);
+        contBtn.classList.toggle("is-ready", ready);
+      }
+    }
+
+    if (trigger) {
+      trigger.addEventListener("click", function () {
+        flashButton(trigger);
+        const id = selectedChecklistColor(root);
+        if (!id) {
+          setStatus("Selecciona un color primero.");
+          return;
+        }
+        const st = checklistColorLocal[id] || checklistColorBlank();
+        if (st.setup || st.ok) {
+          st.ok = true;
+          st.ng = false;
+          st.setup = true;
+          checklistColorLocal[id] = st;
+          refreshCards();
+          setStatus(
+            "Color " + id + " validado (Good). " + checklistColorOkCount() + "/9."
+          );
+          sendAction("checklist", "checklist_color_confirmar", {
+            color: id,
+          });
+          return;
+        }
+        st.ok = false;
+        st.ng = true;
+        checklistColorLocal[id] = st;
+        refreshCards();
+        setStatus("Color " + id + " NG. Coloca la muestra y pulsa Calibrar.");
+      });
+    }
+
+    if (calibrate) {
+      calibrate.addEventListener("click", function () {
+        flashButton(calibrate);
+        const id = selectedChecklistColor(root);
+        if (!id) {
+          setStatus("Selecciona un color primero.");
+          return;
+        }
+        checklistColorLocal[id] = {
+          setup: true,
+          ok: false,
+          ng: false,
+        };
+        refreshCards();
+        setStatus(
+          "Color " + id + ": rangos ajustados (Setup). Vuelve a pulsar Trigger."
+        );
+      });
+    }
+
+    refreshCards();
   }
 
   function syncChecklistHolguraIndicators(status) {
@@ -4705,6 +5659,16 @@
       "Detectado",
       "Sin detección"
     );
+    const btn = document.querySelector(
+      '#checklistBody [data-check="checklist_holgura"]'
+    );
+    if (!btn) return;
+    const busyLocked = btn.getAttribute("data-busy") === "1";
+    const ready = checklistHolguraReady(st) && !busyLocked;
+    btn.disabled = !ready;
+    btn.classList.toggle("btn-start", ready);
+    btn.classList.toggle("btn-config", !ready);
+    btn.classList.toggle("is-ready", ready);
   }
 
   function renderChecklistLmPanel(ch) {
@@ -4797,6 +5761,7 @@
     if (!els.checklistModal || els.checklistModal.hidden || !els.checklistBody) return;
     const view = state;
     const ch = view.checklist || {};
+    const meta = view.checklist_meta || {};
     const logLen = Array.isArray(view.checklist_log) ? view.checklist_log.length : 0;
     const title = document.getElementById("checklistModalTitle");
     if (title) title.textContent = "Revisión de arranque";
@@ -4818,36 +5783,54 @@
           outs.fault_encoder,
         ].join(",")
       : "";
+    const coloresKey = Array.isArray(ch.colores_ok)
+      ? ch.colores_ok.map(function (x) {
+          return x ? "1" : "0";
+        }).join("")
+      : "";
+    const comKey = JSON.stringify(ch.com_results || {});
+    const actState = (view.actuators && view.actuators.state) || "";
+    const actStage = (view.actuators && view.actuators.stage) || "";
     const key = [
       ch.ok,
       view.checklist_bypass,
       ch.paso,
       ch.empleado,
-      ch.eje_ok,
-      ch.recorrido_ok,
-      ch.alimentador_ok,
-      ch.purga_ok,
+      ch.com_ok,
+      ch.hw_init_ok,
+      ch.aire_ok,
+      ch.actuadores_deposit_ok,
+      ch.actuadores_mm_l,
+      ch.actuadores_mm_r,
+      coloresKey,
       ch.piezas_cortadas,
+      ch.mm_l,
+      ch.mm_r,
       view.ciclos_mant_r,
       view.ciclos_mant_l,
       logLen,
       view.rutina,
       view.mensaje || "",
+      comKey,
+      actState,
+      actStage,
       airKey,
       outsKey,
     ].join("|");
     const live = document.getElementById("checklistLive");
     const airPanel = document.getElementById("checklistAirIndicators");
     const holgPanel = document.getElementById("checklistHolguraIndicators");
-    const lmPanel = document.getElementById("checklistLmIndicators");
-    const laserPanel = document.getElementById("checklistLaserIndicators");
-    const pasoNow = ch.ok || view.checklist_bypass ? 0 : ch.paso || 1;
+    const actPanel = document.getElementById("checklistActuadoresIndicators");
+    const initPanel = document.getElementById("checklistInitStages");
+    const comPanel = document.getElementById("checklistComResults");
+    const pasoNow = ch.ok ? 0 : ch.paso || 1;
     if (key === checklistViewKey && live) {
-      live.textContent = view.mensaje || "";
+      live.textContent = checklistLiveText(view);
       if (airPanel) syncChecklistAirIndicators(view);
       if (holgPanel) syncChecklistHolguraIndicators(lastPrefeederStatus);
-      if (lmPanel) syncChecklistLmIndicators(lastMotionSnap, ch);
-      if (laserPanel) syncChecklistLaserIndicators(lastMotionSnap.encoder);
+      if (actPanel) syncChecklistActuadoresIndicators(ch);
+      if (initPanel) syncChecklistInitStages(view.actuators, ch);
+      if (comPanel) syncChecklistComPrefeederSides(lastPrefeederStatus);
       syncChecklistStepPolls(pasoNow);
       return;
     }
@@ -4856,13 +5839,19 @@
     const prevBase = checklistViewKey
       ? checklistViewKey.split("|").slice(0, -2).join("|")
       : "";
-    if ((airPanel || holgPanel || lmPanel || laserPanel) && live && baseKey && baseKey === prevBase) {
+    if (
+      (airPanel || holgPanel || actPanel || initPanel || comPanel) &&
+      live &&
+      baseKey &&
+      baseKey === prevBase
+    ) {
       checklistViewKey = key;
-      live.textContent = view.mensaje || "";
+      live.textContent = checklistLiveText(view);
       if (airPanel) syncChecklistAirIndicators(view);
       if (holgPanel) syncChecklistHolguraIndicators(lastPrefeederStatus);
-      if (lmPanel) syncChecklistLmIndicators(lastMotionSnap, ch);
-      if (laserPanel) syncChecklistLaserIndicators(lastMotionSnap.encoder);
+      if (actPanel) syncChecklistActuadoresIndicators(ch);
+      if (initPanel) syncChecklistInitStages(view.actuators, ch);
+      if (comPanel) syncChecklistComPrefeederSides(lastPrefeederStatus);
       syncChecklistStepPolls(pasoNow);
       return;
     }
@@ -4875,21 +5864,35 @@
     const liveLine = document.createElement("p");
     liveLine.id = "checklistLive";
     liveLine.className = "modal__hint";
-    liveLine.textContent = view.mensaje || "";
+    liveLine.textContent = checklistLiveText(view);
     const actions = document.createElement("div");
     actions.className = "checklist-actions";
     const step = checklistSection("Paso actual");
+    const actuatorsBusy =
+      !!(view.actuators && view.actuators.state === "initializing");
+    const busy = !!view.rutina || actuatorsBusy;
+    if (title) title.textContent = "Revisión de arranque";
 
-    if (ch.ok || view.checklist_bypass) {
+    if (ch.ok) {
       syncChecklistStepPolls(0);
-      hint.textContent = view.checklist_bypass
-        ? "Resultado: bypass activo. El ciclo puede iniciar sin completar esta revisión."
-        : ch.empleado
-          ? "Resultado: revisión completa. Empleado " + ch.empleado + "."
-          : "Resultado: revisión completa.";
+      step.classList.add("checklist-section--done");
+      hint.className = "modal__hint checklist-done__line";
+      hint.textContent = ch.empleado
+        ? "Revisión completa. Empleado " + ch.empleado + "."
+        : "Revisión completa.";
+      liveLine.className = "modal__hint checklist-done__line";
+      liveLine.textContent = "";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "btn btn-start checklist-done__back";
+      back.textContent = "Volver pantalla inicial";
+      back.addEventListener("click", function () {
+        closeChecklist();
+      });
       step.appendChild(hint);
-      step.appendChild(liveLine);
+      step.appendChild(back);
       body.appendChild(step);
+      body.appendChild(renderChecklistLog(view));
       return;
     }
 
@@ -4898,15 +5901,16 @@
     if (paso === 1) {
       const ciclosR = Number(view.ciclos_mant_r) || 0;
       const ciclosL = Number(view.ciclos_mant_l) || 0;
-      const blocked = ciclosR >= 10000 || ciclosL >= 10000;
-      body.appendChild(renderChecklistLog(view));
-      const revision = renderChecklistSideCounts(view);
-      hint.textContent =
-        "Paso 1 de 6. Ciclos desde mantenimiento — R: " +
-        ciclosR +
-        ", L: " +
-        ciclosL +
-        ". El tope es 10 000 por lado.";
+      const mantBlocked = ciclosR >= 10000 || ciclosL >= 10000;
+      hint.textContent = "Paso 1 de 7. Ingresa el número de empleado (5 dígitos).";
+      if (mantBlocked) {
+        hint.textContent +=
+          " Contador en tope (R: " +
+          ciclosR +
+          ", L: " +
+          ciclosL +
+          "). Resetea en Mantenimiento.";
+      }
       const field = document.createElement("label");
       field.className = "modal-field";
       field.textContent = "Empleado (5 dígitos)";
@@ -4915,95 +5919,256 @@
       input.maxLength = 5;
       input.inputMode = "numeric";
       input.autocomplete = "off";
+      const cont = checkButton("Continuar", "checklist_empezar", true);
+      cont.classList.add("checklist-continue");
+      function syncEmpleadoContinue() {
+        const raw = String(input.value || "").trim();
+        const okEmp = /^\d{5}$/.test(raw);
+        const ready = okEmp && !mantBlocked;
+        cont.disabled = !ready;
+        cont.classList.toggle("btn-start", ready);
+        cont.classList.toggle("btn-config", !ready);
+        cont.classList.toggle("is-ready", ready);
+      }
+      input.addEventListener("input", function () {
+        input.value = String(input.value || "").replace(/\D/g, "").slice(0, 5);
+        syncEmpleadoContinue();
+      });
+      input.addEventListener("change", syncEmpleadoContinue);
       field.appendChild(input);
-      actions.appendChild(
-        checkButton("Continuar", "checklist_empezar", blocked)
-      );
-      revision.appendChild(hint);
-      revision.appendChild(field);
-      revision.appendChild(liveLine);
-      revision.appendChild(actions);
-      body.appendChild(revision);
+      actions.appendChild(cont);
+      step.appendChild(hint);
+      step.appendChild(field);
+      step.appendChild(liveLine);
+      step.appendChild(actions);
+      body.appendChild(step);
+      syncEmpleadoContinue();
       return;
     }
     if (paso === 2) {
-      hint.textContent =
-        "Paso 2 de 6. Prueba de aire: se accionan holder y encoder y se leen las fallas del PLC.";
+      const comReady = checklistComReady(ch);
+      hint.textContent = ch.hw_init_ok
+        ? "Paso 2 de 7. Pulsa Continuar."
+        : comReady
+          ? "Paso 2 de 7. Inicia los servos y el homing."
+          : "Paso 2 de 7. Prueba la conexión. Si falta enlace R/L, corrige y vuelve a probar.";
+      step.appendChild(hint);
+      step.appendChild(renderChecklistComPanel(ch));
+      // Tras un fallo debe poder reintentarse; no bloquear por comReady.
+      actions.appendChild(
+        checkButton("Probar conexión", "checklist_com_probar", busy)
+      );
+      actions.appendChild(
+        checkButton(
+          "Iniciar servos y realizar homing",
+          "checklist_com_init",
+          busy || !comReady || !!ch.hw_init_ok
+        )
+      );
+      const paso2Ready = !!(comReady && ch.hw_init_ok) && !busy;
+      const contPaso2 = checkButton(
+        "Continuar",
+        "checklist_com_continuar",
+        !paso2Ready
+      );
+      contPaso2.classList.add("checklist-continue");
+      contPaso2.classList.toggle("btn-start", paso2Ready);
+      contPaso2.classList.toggle("btn-config", !paso2Ready);
+      contPaso2.classList.toggle("is-ready", paso2Ready);
+      actions.appendChild(contPaso2);
+      step.appendChild(liveLine);
+      step.appendChild(actions);
+      body.appendChild(step);
+      syncChecklistComPrefeederSides(lastPrefeederStatus);
+      return;
+    }
+    if (paso === 3) {
+      hint.textContent = ch.aire_ok
+        ? "Paso 3 de 7. Pulsa Continuar."
+        : "Paso 3 de 7. Pulsa Probar aire. Se hará una prueba de 2 segundos; espera el resultado.";
       step.appendChild(hint);
       step.appendChild(renderChecklistAirIndicators(view));
-      actions.appendChild(checkButton("Probar aire", "checklist_aire"));
+      if (ch.aire_ok && !busy) {
+        const contAire = checkButton(
+          "Continuar",
+          "checklist_aire_continuar",
+          false
+        );
+        contAire.classList.add("checklist-continue", "btn-start", "is-ready");
+        contAire.classList.remove("btn-config");
+        actions.appendChild(contAire);
+      } else {
+        const aireBtn = checkButton("Probar aire", "checklist_aire", busy);
+        aireBtn.classList.add("checklist-aire-run");
+        actions.appendChild(aireBtn);
+      }
       step.appendChild(liveLine);
       step.appendChild(actions);
       body.appendChild(step);
       syncChecklistAirIndicators(view);
       return;
-    } else if (paso === 3) {
+    }
+    if (paso === 4) {
       hint.textContent =
-        "Paso 3 de 6. Revisa la holgura en ambos lados. Usa Prealimentar R/L si hace falta ajustar material.";
+        "Paso 4 de 7. Confirma la holgura en R y L (máx. " +
+        ((meta && meta.holgura_limit_cm) || 17) +
+        " cm). Prealimenta si hace falta.";
       step.appendChild(hint);
-      step.appendChild(renderChecklistHolguraPanel());
-      actions.appendChild(checkButton("Confirmo holgura", "checklist_holgura"));
+      step.appendChild(renderChecklistHolguraPanel(meta));
+      const contHolg = checkButton("Confirmo holgura", "checklist_holgura", true);
+      contHolg.classList.add("checklist-continue");
+      if (busy) contHolg.setAttribute("data-busy", "1");
+      actions.appendChild(contHolg);
       step.appendChild(liveLine);
       step.appendChild(actions);
       body.appendChild(step);
       syncChecklistHolguraIndicators(lastPrefeederStatus);
       return;
-    } else if (paso === 4) {
-      hint.textContent =
-        "Paso 4 de 6. Primero la referencia mecánica del eje. Después el recorrido y la confirmación de que regresó.";
-      step.appendChild(hint);
-      step.appendChild(renderChecklistLmPanel(ch));
-      actions.appendChild(checkButton("Llevar a referencia", "checklist_home", !!view.rutina));
-      actions.appendChild(checkButton("Hacer recorrido", "checklist_recorrido", !ch.eje_ok || !!view.rutina));
-      actions.appendChild(checkButton("Regresó bien", "checklist_eje_listo", !ch.eje_ok || !ch.recorrido_ok));
-      step.appendChild(liveLine);
-      step.appendChild(actions);
-      body.appendChild(step);
-      syncChecklistLmIndicators(lastMotionSnap, ch);
-      return;
-    } else if (paso === 5) {
-      hint.textContent =
-        "Paso 5 de 6. Prepara los alimentadores CAN y, si hay COM del PreAlimentador, estabilízalo. Luego la purga. Alimentar, Continuar y Terminar quedan en el banner.";
-      step.appendChild(hint);
-      step.appendChild(renderChecklistLaserPanel());
-      actions.appendChild(checkButton("Preparar alimentador", "checklist_preparar", !!view.rutina));
-      actions.appendChild(checkButton("Hacer purga", "checklist_purga", !ch.alimentador_ok || !!view.rutina));
-      actions.appendChild(checkButton("Purga lista", "checklist_purga_hecha", !ch.purga_ok));
-      step.appendChild(liveLine);
-      step.appendChild(actions);
-      body.appendChild(step);
-      syncChecklistLaserIndicators(lastMotionSnap.encoder);
-      return;
-    } else {
-      hint.textContent = "Paso 6 de 6. Corta dos piezas del modelo cargado. Cada lado debe medir la longitud del modelo (±3 mm de referencia visual). La LM Guide recorre esa longitud menos 55 mm.";
-      if (!ch.piezas_cortadas) {
-        actions.appendChild(checkButton("Cortar 2 piezas", "checklist_piezas", !!view.rutina));
-      } else {
-        const left = document.createElement("label");
-        left.className = "modal-field";
-        left.textContent = "Longitud medida izquierda (mm)";
-        const inL = document.createElement("input");
-        inL.id = "checkMmL";
-        inL.inputMode = "decimal";
-        left.appendChild(inL);
-        const right = document.createElement("label");
-        right.className = "modal-field";
-        right.textContent = "Longitud medida derecha (mm)";
-        const inR = document.createElement("input");
-        inR.id = "checkMmR";
-        inR.inputMode = "decimal";
-        right.appendChild(inR);
-        step.appendChild(hint);
-        step.appendChild(left);
-        step.appendChild(right);
-        step.appendChild(liveLine);
-        actions.appendChild(checkButton("Guardar medición", "checklist_medicion"));
-        step.appendChild(actions);
-        body.appendChild(step);
-        return;
-      }
     }
+    if (paso === 5) {
+      const flags = Array.isArray(ch.colores_ok) ? ch.colores_ok : [];
+      const done = flags.filter(Boolean).length;
+      hint.textContent =
+        done >= 9
+          ? "Paso 5 de 7. Pulsa Continuar."
+          : "Paso 5 de 7. Selecciona un color y pulsa Trigger. Si sale NG, calibrar y repetir. Puedes saltar este paso.";
+      step.appendChild(hint);
+      step.appendChild(renderChecklistColorPanel(ch, meta));
+      const contColor = checkButton(
+        "Continuar",
+        "checklist_color_continuar",
+        done < 9 || busy
+      );
+      contColor.classList.add("checklist-continue");
+      const readyColors = done >= 9 && !busy;
+      contColor.classList.toggle("btn-start", readyColors);
+      contColor.classList.toggle("btn-config", !readyColors);
+      contColor.classList.toggle("is-ready", readyColors);
+      actions.appendChild(contColor);
+      actions.appendChild(
+        checkButton("Saltar colores", "checklist_color_saltar", busy)
+      );
+      step.appendChild(liveLine);
+      step.appendChild(actions);
+      body.appendChild(step);
+      wireChecklistColorPanel(ch, contColor);
+      return;
+    }
+    if (paso === 6) {
+      const expectMm = Number(view.longitud_modelo_mm);
+      const expectTxt = Number.isFinite(expectMm) && expectMm > 0
+        ? expectMm.toFixed(1) + " mm (±3)"
+        : "la longitud del modelo (±3 mm)";
+      const cutDone = !!ch.piezas_cortadas;
+      hint.textContent = cutDone
+        ? "Paso 6 de 7. Anota la medida de cada lado (" + expectTxt + ")."
+        : "Paso 6 de 7. Corta 2 piezas (1 por lado).";
+      const measures = document.createElement("div");
+      measures.className = "checklist-actuadores__measures";
+      const left = document.createElement("label");
+      left.className = "modal-field";
+      left.textContent = "Medida L (mm)";
+      const inL = document.createElement("input");
+      inL.id = "checkMmL";
+      inL.inputMode = "decimal";
+      inL.disabled = !cutDone || busy;
+      inL.placeholder = Number.isFinite(expectMm) && expectMm > 0
+        ? expectMm.toFixed(1) + " ± 3"
+        : "mm";
+      if (cutDone && ch.mm_l != null && Number.isFinite(Number(ch.mm_l))) {
+        inL.value = Number(ch.mm_l).toFixed(1);
+      }
+      left.appendChild(inL);
+      const right = document.createElement("label");
+      right.className = "modal-field";
+      right.textContent = "Medida R (mm)";
+      const inR = document.createElement("input");
+      inR.id = "checkMmR";
+      inR.inputMode = "decimal";
+      inR.disabled = !cutDone || busy;
+      inR.placeholder = Number.isFinite(expectMm) && expectMm > 0
+        ? expectMm.toFixed(1) + " ± 3"
+        : "mm";
+      if (cutDone && ch.mm_r != null && Number.isFinite(Number(ch.mm_r))) {
+        inR.value = Number(ch.mm_r).toFixed(1);
+      }
+      right.appendChild(inR);
+      measures.appendChild(left);
+      measures.appendChild(right);
+      step.appendChild(hint);
+      step.appendChild(measures);
+      actions.appendChild(
+        checkButton(
+          cutDone ? "Piezas cortadas" : "Cortar 2 piezas",
+          "checklist_piezas",
+          cutDone || busy
+        )
+      );
+      const saveBtn = checkButton(
+        "Guardar medición",
+        "checklist_medicion",
+        true
+      );
+      saveBtn.classList.add("checklist-continue");
+      function pieceMmOk(raw) {
+        const mm = Number(String(raw || "").trim());
+        if (!Number.isFinite(mm) || !Number.isFinite(expectMm) || expectMm <= 0) {
+          return false;
+        }
+        return Math.abs(mm - expectMm) <= 3 + 1e-9;
+      }
+      function syncPiezasSave() {
+        const ready =
+          cutDone &&
+          !busy &&
+          pieceMmOk(inL.value) &&
+          pieceMmOk(inR.value);
+        saveBtn.disabled = !ready;
+        saveBtn.classList.toggle("btn-start", ready);
+        saveBtn.classList.toggle("btn-config", !ready);
+        saveBtn.classList.toggle("is-ready", ready);
+      }
+      [inL, inR].forEach(function (input) {
+        input.addEventListener("input", syncPiezasSave);
+        input.addEventListener("change", function () {
+          const raw = String(input.value || "").trim();
+          const mm = Number(raw);
+          if (raw !== "" && Number.isFinite(mm)) {
+            input.value = (Math.round(mm * 10) / 10).toFixed(1);
+          }
+          syncPiezasSave();
+        });
+      });
+      actions.appendChild(saveBtn);
+      step.appendChild(liveLine);
+      step.appendChild(actions);
+      body.appendChild(step);
+      syncPiezasSave();
+      return;
+    }
+    // Paso 7 — ciclos
+    const maxCiclos =
+      meta && meta.max_cycles != null ? Number(meta.max_cycles) : 10000;
+    const ciclosR = Number(view.ciclos_mant_r) || 0;
+    const ciclosL = Number(view.ciclos_mant_l) || 0;
+    const mantBlocked =
+      ciclosR >= maxCiclos || ciclosL >= maxCiclos;
+    hint.textContent = mantBlocked
+      ? "Paso 7 de 7. Contador en tope. Resetea en Mantenimiento para completar."
+      : "Paso 7 de 7. Revisa los contadores R/L y confirma.";
     step.appendChild(hint);
+    step.appendChild(renderChecklistSideCounts(view));
+    const contCiclos = checkButton(
+      "Confirmar y completar",
+      "checklist_ciclos_confirmar",
+      busy || mantBlocked
+    );
+    contCiclos.classList.add("checklist-continue");
+    const readyCiclos = !busy && !mantBlocked;
+    contCiclos.classList.toggle("btn-start", readyCiclos);
+    contCiclos.classList.toggle("btn-config", !readyCiclos);
+    contCiclos.classList.toggle("is-ready", readyCiclos);
+    actions.appendChild(contCiclos);
     step.appendChild(liveLine);
     step.appendChild(actions);
     body.appendChild(step);
@@ -5282,6 +6447,13 @@
     });
   });
 
+  document.querySelectorAll("[data-andon-mute-buzzer]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      flashButton(btn);
+      sendAction("andon", "mute_buzzer");
+    });
+  });
+
   document.querySelectorAll("[data-pf-hold]").forEach(function (btn) {
     const side = btn.getAttribute("data-pf-hold");
     if (side !== "L" && side !== "R") return;
@@ -5340,6 +6512,16 @@
         if (block === "configuracion" && action === "mantenimiento") {
           openMantenimiento();
           closeSettings();
+          return;
+        }
+        if (block === "configuracion" && action === "sim_material") {
+          const side = String(btn.getAttribute("data-side") || "L").toUpperCase();
+          closeSettings();
+          recoveryWantOpen = true;
+          sendAction(block, action, { side: side }).then(function () {
+            openRecoveryModal();
+            fetchState();
+          });
           return;
         }
         sendAction(block, action);

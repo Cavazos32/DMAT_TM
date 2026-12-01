@@ -20,7 +20,7 @@
   "feed_sides": "LR",
   "holder_before_cut": true,
   "encoder_before_cut": false,
-  "cantidad": 100,
+  "cantidad": 4,
   "numero_modelo": "030-6670-TUBE-M",
   "longitud_modelo_mm": 410.0,
   "modelo_desc": "WIP, 7113-500009 (.410)"

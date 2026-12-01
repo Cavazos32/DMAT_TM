@@ -4,5 +4,126 @@
     "fecha": "2026-11-06 09:18:19",
     "resultado": "ok",
     "ciclos_mant": 0
+  },
+  {
+    "empleado": "12345",
+    "fecha": "2026-12-01 09:39:07",
+    "resultado": "ok",
+    "ciclos_mant": 2407,
+    "ciclos_mant_r": 1472,
+    "ciclos_mant_l": 1545,
+    "modelo_id": "T100",
+    "mm_l": 100.0,
+    "mm_r": 100.0
+  },
+  {
+    "empleado": "12345",
+    "fecha": "2026-12-01 10:28:13",
+    "resultado": "ok",
+    "ciclos_mant": 2407,
+    "ciclos_mant_r": 120,
+    "ciclos_mant_l": 95,
+    "modelo_id": "DEMO",
+    "mm_l": 100.0,
+    "mm_r": 100.1
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 10:54:26",
+    "resultado": "ok",
+    "ciclos_mant": 2409,
+    "ciclos_mant_r": 1472,
+    "ciclos_mant_l": 1545,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:04:27",
+    "resultado": "ok",
+    "ciclos_mant": 2411,
+    "ciclos_mant_r": 1472,
+    "ciclos_mant_l": 1545,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:07:53",
+    "resultado": "ok",
+    "ciclos_mant": 2414,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:34:40",
+    "resultado": "ok",
+    "ciclos_mant": 2415,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:37:26",
+    "resultado": "ok",
+    "ciclos_mant": 2416,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:44:52",
+    "resultado": "ok",
+    "ciclos_mant": 2417,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:47:18",
+    "resultado": "ok",
+    "ciclos_mant": 2418,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:48:52",
+    "resultado": "ok",
+    "ciclos_mant": 2419,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-01 11:50:56",
+    "resultado": "ok",
+    "ciclos_mant": 2420,
+    "ciclos_mant_r": 1474,
+    "ciclos_mant_l": 1547,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
   }
 ]

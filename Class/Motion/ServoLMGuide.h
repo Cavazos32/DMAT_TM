@@ -464,23 +464,39 @@ static bool lmguideStop() {
   return modbusWriteReg16(ASDA_REG_P5_007, 1000);
 }
 
+/* Jog incremental: pos+delta, acotado a [home=0 .. carrera] en PUU de trabajo. */
+static int32_t lmguideClampJogTarget(int32_t pos, int32_t deltaPuu) {
+  int32_t target = pos + deltaPuu;
+  int32_t travelPuu = lmTolPuuFromMm(PARAM_LM_MAX_TRAVEL_MM);
+  int32_t homePuu = 0;
+  int32_t farPuu =
+      (PARAM_LM_WORK_PUU_SIGN < 0) ? -travelPuu : travelPuu;
+  if (farPuu < homePuu) {
+    if (target > homePuu) target = homePuu;
+    if (target < farPuu) target = farPuu;
+  } else {
+    if (target < homePuu) target = homePuu;
+    if (target > farPuu) target = farPuu;
+  }
+  return target;
+}
+
 static bool lmguideJog(int dir) {
-  if (!gLmRt || !gLmRt->lmguideHomed) return false;
+  if (!gLmRt || !gLmRt->lmguideServoOn) return false;
   int32_t pos = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) return false;
-  int32_t target = pos + dir * ASDA_JOG_DELTA_PUU;
-  bool ok = lmguideMove(target, LM_PROFILE_TRAVEL);
-  if (ok) gLmRt->lmguideHomed = false;
-  return ok;
+  int32_t target = lmguideClampJogTarget(pos, (dir >= 0 ? 1 : -1) * ASDA_JOG_DELTA_PUU);
+  if (target == pos) return true;
+  return lmguideMove(target, LM_PROFILE_TRAVEL);
 }
 
 static bool lmguideJogDelta(int32_t deltaPuu) {
-  if (!gLmRt || !gLmRt->lmguideHomed) return false;
+  if (!gLmRt || !gLmRt->lmguideServoOn) return false;
   int32_t pos = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) return false;
-  bool ok = lmguideMove(pos + deltaPuu, LM_PROFILE_TRAVEL);
-  if (ok) gLmRt->lmguideHomed = false;
-  return ok;
+  int32_t target = lmguideClampJogTarget(pos, deltaPuu);
+  if (target == pos) return true;
+  return lmguideMove(target, LM_PROFILE_TRAVEL);
 }
 
 /* Ya en home (HOME+ZSPD, PUU≈0): típico tras reinicio del ESP con LM vivo. */

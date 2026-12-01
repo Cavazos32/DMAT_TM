@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ChangeListManager">
+    <list default="true" id="a2c61506-dcb9-4ca3-9d21-f49e54760664" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/Class/Andon/Andon.ino" beforeDir="false" afterPath="$PROJECT_DIR$/Class/Andon/Andon.ino" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/Class/Motion/Motion.ino" beforeDir="false" afterPath="$PROJECT_DIR$/Class/Motion/Motion.ino" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/Class/Motion/Parameters.h" beforeDir="false" afterPath="$PROJECT_DIR$/Class/Motion/Parameters.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/Class/Motion/ServoLMGuide.h" beforeDir="false" afterPath="$PROJECT_DIR$/Class/Motion/ServoLMGuide.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app.py" beforeDir="false" afterPath="$PROJECT_DIR$/app.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/Motion.json" beforeDir="false" afterPath="$PROJECT_DIR$/data/Motion.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/checklist.json" beforeDir="false" afterPath="$PROJECT_DIR$/data/checklist.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/cycle.json" beforeDir="false" afterPath="$PROJECT_DIR$/data/cycle.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/cycle_production.log" beforeDir="false" afterPath="$PROJECT_DIR$/data/cycle_production.log" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/mantenimiento.json" beforeDir="false" afterPath="$PROJECT_DIR$/data/mantenimiento.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/serial.json" beforeDir="false" afterPath="$PROJECT_DIR$/data/serial.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/static/css/style.css" beforeDir="false" afterPath="$PROJECT_DIR$/static/css/style.css" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/static/js/main.js" beforeDir="false" afterPath="$PROJECT_DIR$/static/js/main.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/templates/index.html" beforeDir="false" afterPath="$PROJECT_DIR$/templates/index.html" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="ProjectColorInfo"><![CDATA[{
+  "customColor": "",
+  "associatedIndex": 7
+}]]></component>
+  <component name="ProjectId" id="3MspzxUHqkaoebQXHFP5HPutgO9" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "git-widget-placeholder": "main"
+  }
+}]]></component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-53e2683a6804-9cdd278e9d02-com.jetbrains.pycharm.community.sharedIndexes.bundled-PC-251.26094.141" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="a2c61506-dcb9-4ca3-9d21-f49e54760664" name="Changes" comment="" />
+      <created>1796149396424</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1796149396424</updated>
+    </task>
+    <servers />
+  </component>
+</project>
