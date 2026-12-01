@@ -1168,19 +1168,43 @@
         const cont = els.recoveryActions
           ? els.recoveryActions.querySelector('[data-recovery="manguera"]')
           : null;
-        // Solo manguera genérica exige ambos Apagado. Retirar material no bloquea.
+        // Solo manguera genérica exige ambos Apagado.
         if (cont) cont.disabled = busy || onR || onL;
-        const purgeBtn = els.recoveryActions
-          ? els.recoveryActions.querySelector('[data-recovery="purge_continue"]')
-          : null;
-        if (purgeBtn) {
-          const healthy = String(
-            els.recoveryModal.dataset.healthySide || ""
-          ).toUpperCase();
-          const healthyOn =
-            healthy === "R" ? onR : healthy === "L" ? onL : false;
-          els.recoveryModal.dataset.canPurge = healthyOn ? "1" : "";
-          purgeBtn.disabled = busy || !healthyOn;
+        if (mode === "material") {
+          const sel = els.recoveryActions
+            ? els.recoveryActions.querySelector("[data-recovery-side-select]")
+            : null;
+          const contMat = els.recoveryActions
+            ? els.recoveryActions.querySelector(
+                '[data-recovery="material_continue"]'
+              )
+            : null;
+          if (sel) {
+            Array.prototype.forEach.call(sel.options, function (opt) {
+              const v = String(opt.value || "").toUpperCase();
+              if (v === "R") opt.disabled = !onR;
+              else if (v === "L") opt.disabled = !onL;
+              else if (v === "LR") opt.disabled = !(onR && onL);
+            });
+            const curOpt = sel.options[sel.selectedIndex];
+            if (curOpt && curOpt.disabled) {
+              const fallback = Array.prototype.find.call(
+                sel.options,
+                function (o) {
+                  return !o.disabled;
+                }
+              );
+              if (fallback) sel.value = fallback.value;
+            }
+          }
+          if (contMat) {
+            const want = sel ? String(sel.value || "").toUpperCase() : "";
+            let okSel = false;
+            if (want === "R") okSel = !!onR;
+            else if (want === "L") okSel = !!onL;
+            else if (want === "LR") okSel = !!(onR && onL);
+            contMat.disabled = busy || !okSel;
+          }
         }
       }
     } catch (e) {
@@ -1216,9 +1240,8 @@
       step === "piezas" ||
       step === "manguera" ||
       step === "purga_error" ||
-      step === "retirar" ||
-      step === "continuar" ||
-      step === "inspeccion"
+      step === "inspeccion" ||
+      step === "seleccionar"
     ) {
       return true;
     }
@@ -1247,39 +1270,33 @@
     return group;
   }
 
-  function appendMaterialHelperButtons(helpers, busy) {
-    if (!helpers) return;
-    const feed = recoveryPrimaryButton(
-      "Alimentar",
-      "btn-secondary recovery-helper-btn",
-      "helper_alimentar"
-    );
-    feed.disabled = !!busy;
-    helpers.appendChild(feed);
-    const liberar = document.createElement("button");
-    liberar.type = "button";
-    liberar.className = "btn btn-secondary recovery-helper-btn";
-    liberar.setAttribute("data-recovery", "helper_liberar");
-    liberar.setAttribute("data-plc-op", "valve");
-    liberar.setAttribute("data-plc-name", "holder_encoder");
-    liberar.setAttribute("data-plc-keep-label", "");
-    liberar.setAttribute("aria-pressed", "false");
-    liberar.textContent = "Cerrar";
-    liberar.disabled = !!busy;
-    helpers.appendChild(liberar);
-    const stop = recoveryPrimaryButton(
-      "Detener",
-      "btn-secondary recovery-helper-btn",
-      "helper_detener"
-    );
-    stop.disabled = !!busy;
-    helpers.appendChild(stop);
-    if (lastPlcOutputs && lastPlcOutputs.known) {
-      setPlcPressed(
-        liberar,
-        lastPlcOutputs.holder === true && lastPlcOutputs.encoder === true
-      );
-    }
+  function renderMaterialSelectActions(busy) {
+    const required = recoveryActionsGroup("required", "Seleccionar lado");
+    const row = document.createElement("div");
+    row.className = "recovery-actions__select-row";
+    const sel = document.createElement("select");
+    sel.id = "recoveryMaterialSideSelect";
+    sel.setAttribute("data-recovery-side-select", "");
+    [
+      ["R", "Derecho"],
+      ["L", "Izquierdo"],
+      ["LR", "Ambos"],
+    ].forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = opt[0];
+      o.textContent = opt[1];
+      sel.appendChild(o);
+    });
+    const pref =
+      (els.recoveryModal && els.recoveryModal.dataset.selectedSides) || "LR";
+    sel.value = pref === "R" || pref === "L" || pref === "LR" ? pref : "LR";
+    sel.disabled = !!busy;
+    row.appendChild(sel);
+    const cont = recoveryPrimaryButton("Continuar", "btn-start", "material_continue");
+    cont.disabled = !!busy;
+    row.appendChild(cont);
+    required.appendChild(row);
+    els.recoveryActions.appendChild(required);
   }
 
   function renderRecoveryActions(step, rutina) {
@@ -1288,8 +1305,9 @@
     syncRecoverySkipLink(step, rutina);
     const kind =
       (els.recoveryModal && els.recoveryModal.dataset.recoveryKind) || "";
-    const canPurge =
-      els.recoveryModal && els.recoveryModal.dataset.canPurge === "1";
+    const busy = !!(
+      els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1"
+    );
     if (step === "error" || step === "liberar") {
       if (kind === "material") {
         els.recoveryActions.appendChild(
@@ -1303,20 +1321,35 @@
       return;
     }
     if (step === "inspeccion") {
-      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
-      const required = recoveryActionsGroup("required", "Inspección");
-      required.appendChild(
-        recoveryPrimaryButton("Good", "btn-start", "inspect_good")
+      const clas =
+        (els.recoveryModal && els.recoveryModal.dataset.classifiable) || "";
+      const inspectR =
+        (els.recoveryModal && els.recoveryModal.dataset.inspectR) || "";
+      const inspectL =
+        (els.recoveryModal && els.recoveryModal.dataset.inspectL) || "";
+      const sides = [];
+      if ((clas === "R" || clas === "RL") && !inspectR) sides.push("R");
+      if ((clas === "L" || clas === "RL") && !inspectL) sides.push("L");
+      const focus = sides[0] || "";
+      const required = recoveryActionsGroup(
+        "required",
+        focus ? "Inspección · lado " + focus : "Inspección"
       );
-      required.appendChild(
-        recoveryPrimaryButton("NG", "btn-secondary", "inspect_ng")
-      );
-      els.recoveryActions.appendChild(required);
-      if (kind === "material") {
-        const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
-        appendMaterialHelperButtons(helpers, busy);
-        els.recoveryActions.appendChild(helpers);
+      const good = recoveryPrimaryButton("Good", "btn-start", "inspect_good");
+      const ng = recoveryPrimaryButton("NG", "btn-secondary", "inspect_ng");
+      if (focus) {
+        good.setAttribute("data-side", focus);
+        ng.setAttribute("data-side", focus);
       }
+      good.disabled = busy || !focus;
+      ng.disabled = busy || !focus;
+      required.appendChild(good);
+      required.appendChild(ng);
+      els.recoveryActions.appendChild(required);
+      return;
+    }
+    if (step === "seleccionar") {
+      renderMaterialSelectActions(busy);
       return;
     }
     if (step === "piezas") {
@@ -1327,58 +1360,7 @@
       els.recoveryActions.appendChild(required);
       return;
     }
-    if (step === "retirar") {
-      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
-      const required = recoveryActionsGroup("required", "Siguiente");
-      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
-      const cont = recoveryPrimaryButton("Confirmar", "btn-start", "retirar");
-      cont.disabled = busy;
-      required.appendChild(cont);
-      if (kind === "material") {
-        appendMaterialHelperButtons(helpers, busy);
-      } else {
-        const safe = recoveryPrimaryButton(
-          busy ? "Zona segura… espera" : "Zona segura",
-          "btn-secondary recovery-helper-btn",
-          "safe_zone"
-        );
-        safe.disabled = busy;
-        helpers.appendChild(safe);
-      }
-      els.recoveryActions.appendChild(required);
-      els.recoveryActions.appendChild(helpers);
-      return;
-    }
-    if (step === "continuar") {
-      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
-      const required = recoveryActionsGroup("required", "Continuar");
-      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
-      const purgeBtn = recoveryPrimaryButton(
-        "Purgar y continuar",
-        "btn-start",
-        "purge_continue"
-      );
-      purgeBtn.disabled = busy || !canPurge;
-      if (!canPurge) {
-        purgeBtn.title = "El lado sano debe detectar material";
-      }
-      required.appendChild(purgeBtn);
-      const homeBtn = recoveryPrimaryButton(
-        "Ir a Home y esperar",
-        "btn-secondary",
-        "go_home"
-      );
-      homeBtn.disabled = busy;
-      required.appendChild(homeBtn);
-      els.recoveryActions.appendChild(required);
-      if (kind === "material") {
-        appendMaterialHelperButtons(helpers, busy);
-        els.recoveryActions.appendChild(helpers);
-      }
-      return;
-    }
     if (step === "manguera") {
-      const busy = !!(els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1");
       const required = recoveryActionsGroup("required", "Siguiente");
       const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
       const cont = recoveryPrimaryButton(
@@ -1417,6 +1399,15 @@
       return;
     }
     if (step === "purga_error") {
+      if (kind === "material") {
+        renderMaterialSelectActions(busy);
+        const meta = recoveryActionsGroup("meta");
+        meta.appendChild(
+          recoveryPrimaryButton("Cancelar", "btn-secondary", "purga_cancel")
+        );
+        els.recoveryActions.appendChild(meta);
+        return;
+      }
       const required = recoveryActionsGroup("required", "Siguiente");
       const meta = recoveryActionsGroup("meta");
       required.appendChild(
@@ -1429,7 +1420,7 @@
       els.recoveryActions.appendChild(meta);
       return;
     }
-    if (step === "listo") {
+    if (step === "listo" && kind !== "material") {
       els.recoveryActions.appendChild(
         recoveryPrimaryButton(
           "Volver a la pantalla principal",
@@ -1527,7 +1518,13 @@
       "|" +
       String(rec.origin || "") +
       "|" +
-      (rec.can_purge_continue ? "p1" : "p0") +
+      String(rec.classifiable || "") +
+      "|" +
+      String(rec.inspect_R || "") +
+      "|" +
+      String(rec.inspect_L || "") +
+      "|" +
+      String(rec.selected_sides || "") +
       "|" +
       (recoveryWantOpen ? "1" : "0") +
       "|" +
@@ -1615,19 +1612,25 @@
         kind === "material" ? "Sensor material izquierdo" : "Sensor láser izquierdo";
     }
 
-    // Material: sensores informativos en retirar/continuar (no bloquean Confirmar).
+    // Material: sensores en Seleccionar lado / error de purga material.
     const showSensors =
       viewStep === "manguera" ||
-      viewStep === "purga_error" ||
-      (kind === "material" && (viewStep === "retirar" || viewStep === "continuar"));
+      (kind !== "material" && viewStep === "purga_error") ||
+      (kind === "material" &&
+        (viewStep === "seleccionar" || viewStep === "purga_error"));
     if (els.recoveryModal) {
       els.recoveryModal.dataset.sensorMode =
         kind === "material" ? "material" : "laser";
       els.recoveryModal.dataset.lmAtPark = rec.lm_at_park ? "1" : "";
       els.recoveryModal.dataset.recoveryBusy = rec.busy ? "1" : "";
       els.recoveryModal.dataset.recoveryKind = kind;
-      els.recoveryModal.dataset.canPurge = rec.can_purge_continue ? "1" : "";
       els.recoveryModal.dataset.healthySide = String(rec.healthy_side || "");
+      els.recoveryModal.dataset.classifiable = String(rec.classifiable || "");
+      els.recoveryModal.dataset.inspectR = String(rec.inspect_R || "");
+      els.recoveryModal.dataset.inspectL = String(rec.inspect_L || "");
+      els.recoveryModal.dataset.selectedSides = String(
+        rec.selected_sides || ""
+      );
     }
     if (els.recoverySensors) {
       els.recoverySensors.hidden = !showSensors;
@@ -1646,16 +1649,6 @@
     } else {
       syncRecoverySkipLink(viewStep, rutina);
       if (showSensors) pollRecoverySensors();
-      // Actualizar habilitación de Purgar si cambió el sensor.
-      if (viewStep === "continuar" && els.recoveryActions) {
-        const purgeBtn = els.recoveryActions.querySelector(
-          '[data-recovery="purge_continue"]'
-        );
-        if (purgeBtn) {
-          const busy = !!rec.busy;
-          purgeBtn.disabled = busy || !rec.can_purge_continue;
-        }
-      }
     }
   }
 
@@ -2574,7 +2567,6 @@
       parametros: "Parámetros",
       mantenimiento: "Mantenimiento",
       checklist: "Checklist",
-      sim_material: "Simular material",
       purga: "Purga",
       purga_alimentar: "Alimentar",
       purga_limpiar: "Expulsar",
@@ -2584,7 +2576,7 @@
       purga_terminar: "Terminar",
       purga_detener: "Detener",
       cal_feeder_revisar: "Revisar piezas",
-      habilitar_lado: "Habilitar lado",
+      habilitar_lado: "Seleccionar lado",
       posicion_inicial: "Posición inicial",
       charola_vacia: "Charola vacía",
       recovery_confirm_piezas: "Piezas bien",
@@ -3364,53 +3356,29 @@
       }
       return;
     }
-    if (op === "helper_alimentar") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "purga_alimentar");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
-      return;
-    }
-    if (op === "helper_detener") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "purga_detener");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
-      return;
-    }
-    if (op === "helper_liberar") {
-      await runPlcButton(btn);
-      return;
-    }
     if (op === "inspect_good" || op === "inspect_ng") {
       if (btn) btn.disabled = true;
+      const side = String(
+        (btn && btn.getAttribute("data-side")) || ""
+      ).toUpperCase();
       await sendAction("operacion_manual", "recovery_material_inspect", {
         result: op === "inspect_good" ? "good" : "ng",
+        side: side,
       });
       recoveryWantOpen = true;
       openRecoveryModal();
       fetchState();
       return;
     }
-    if (op === "retirar") {
-      await sendAction("operacion_manual", "recovery_material_retirar");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      return;
-    }
-    if (op === "purge_continue") {
+    if (op === "material_continue") {
       if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_material_purge");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
-      return;
-    }
-    if (op === "go_home") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_material_home");
+      const sel = els.recoveryActions
+        ? els.recoveryActions.querySelector("[data-recovery-side-select]")
+        : null;
+      const sides = sel ? String(sel.value || "").toUpperCase() : "";
+      await sendAction("operacion_manual", "recovery_material_continue", {
+        sides: sides,
+      });
       recoveryWantOpen = true;
       openRecoveryModal();
       fetchState();
@@ -3920,34 +3888,65 @@
 
   /* Pokayoke colores: lógica local (sin cablear sensor aún).
      Trigger → Good = validado; NG → Calibrar (rangos) → Trigger otra vez.
-     Continuar solo confirma 9/9; no bloquea escala ni alimentadores. */
+     Continuar exige 9/9 en R y 9/9 en L (18). */
   const CAL_COLOR_COUNT = 9;
-  const CAL_COLOR_STORAGE_KEY = "dmat_cal_colors_v1";
-  const calColorState = {};
+  const CAL_COLOR_STORAGE_KEY = "dmat_cal_colors_v2";
+  const CAL_COLOR_STORAGE_KEY_V1 = "dmat_cal_colors_v1";
+  const calColorState = { R: {}, L: {} };
+  let calColorSide = "R";
 
   function calColorBlankEntry() {
     return { setup: false, ok: false, ng: false };
   }
 
-  function loadCalColorState() {
+  function calColorBlankSide() {
+    const side = {};
     for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
-      calColorState[String(i)] = calColorBlankEntry();
+      side[String(i)] = calColorBlankEntry();
     }
+    return side;
+  }
+
+  function calColorNormalizeEntry(src) {
+    if (!src || typeof src !== "object") return calColorBlankEntry();
+    return {
+      setup: !!src.setup,
+      ok: !!src.ok,
+      ng: !!src.ng && !src.ok,
+    };
+  }
+
+  function calColorFillSideFromPlain(parsed) {
+    const side = calColorBlankSide();
+    if (!parsed || typeof parsed !== "object") return side;
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      const key = String(i);
+      side[key] = calColorNormalizeEntry(parsed[key]);
+    }
+    return side;
+  }
+
+  function loadCalColorState() {
+    calColorState.R = calColorBlankSide();
+    calColorState.L = calColorBlankSide();
     try {
-      const raw = sessionStorage.getItem(CAL_COLOR_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return;
-      for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
-        const key = String(i);
-        const src = parsed[key];
-        if (!src || typeof src !== "object") continue;
-        calColorState[key] = {
-          setup: !!src.setup,
-          ok: !!src.ok,
-          ng: !!src.ng && !src.ok,
-        };
+      const rawV2 = sessionStorage.getItem(CAL_COLOR_STORAGE_KEY);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        if (parsed && typeof parsed === "object") {
+          calColorState.R = calColorFillSideFromPlain(parsed.R);
+          calColorState.L = calColorFillSideFromPlain(parsed.L);
+          return;
+        }
       }
+      // Migración v1 plano → R; L vacío.
+      const rawV1 = sessionStorage.getItem(CAL_COLOR_STORAGE_KEY_V1);
+      if (!rawV1) return;
+      const legacy = JSON.parse(rawV1);
+      if (!legacy || typeof legacy !== "object") return;
+      calColorState.R = calColorFillSideFromPlain(legacy);
+      calColorState.L = calColorBlankSide();
+      saveCalColorState();
     } catch (err) {
       /* ignore */
     }
@@ -3955,10 +3954,26 @@
 
   function saveCalColorState() {
     try {
-      sessionStorage.setItem(CAL_COLOR_STORAGE_KEY, JSON.stringify(calColorState));
+      sessionStorage.setItem(
+        CAL_COLOR_STORAGE_KEY,
+        JSON.stringify({ R: calColorState.R, L: calColorState.L })
+      );
     } catch (err) {
       /* ignore */
     }
+  }
+
+  function calColorSideState(side) {
+    const s = side === "L" ? "L" : "R";
+    if (!calColorState[s] || typeof calColorState[s] !== "object") {
+      calColorState[s] = calColorBlankSide();
+    }
+    return calColorState[s];
+  }
+
+  function calColorEntry(side, id) {
+    const map = calColorSideState(side);
+    return map[id] || calColorBlankEntry();
   }
 
   function selectedCalColor() {
@@ -3975,7 +3990,7 @@
   function paintCalColorOk(id) {
     const el = document.querySelector('[data-cal-color-ok="' + id + '"]');
     if (!el) return;
-    const st = calColorState[id] || calColorBlankEntry();
+    const st = calColorEntry(calColorSide, id);
     el.classList.toggle("is-ok", !!st.ok);
     el.classList.toggle("is-ng", !st.ok && !!st.ng);
     el.classList.toggle("is-setup", !st.ok && !st.ng && !!st.setup);
@@ -3985,19 +4000,46 @@
     else el.textContent = "Pendiente";
   }
 
-  function calColorsAllOk() {
+  function calColorsOkCountSide(side) {
+    const map = calColorSideState(side);
+    let n = 0;
     for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
-      if (!(calColorState[String(i)] || {}).ok) return false;
+      if ((map[String(i)] || {}).ok) n += 1;
     }
-    return true;
+    return n;
+  }
+
+  function calColorsSideAllOk(side) {
+    return calColorsOkCountSide(side) >= CAL_COLOR_COUNT;
+  }
+
+  function calColorsAllOk() {
+    return calColorsSideAllOk("R") && calColorsSideAllOk("L");
   }
 
   function calColorsOkCount() {
-    let n = 0;
-    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
-      if ((calColorState[String(i)] || {}).ok) n += 1;
-    }
-    return n;
+    return calColorsOkCountSide("R") + calColorsOkCountSide("L");
+  }
+
+  function calColorsProgressLabel() {
+    return (
+      "R " +
+      calColorsOkCountSide("R") +
+      "/9 · L " +
+      calColorsOkCountSide("L") +
+      "/9"
+    );
+  }
+
+  function syncCalColorSideSwitch() {
+    const switchEl = document.getElementById("calColorSideSwitch");
+    if (!switchEl) return;
+    switchEl.querySelectorAll("[data-cal-color-side]").forEach(function (btn) {
+      const side = String(btn.getAttribute("data-cal-color-side") || "").toUpperCase();
+      const active = side === calColorSide;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
   }
 
   function syncCalColorContinuar() {
@@ -4009,55 +4051,93 @@
     cont.title = done
       ? "Colores completados"
       : ready
-        ? "Confirmar 9/9 validados"
-        : "Requiere los 9 colores validados (" + calColorsOkCount() + "/9)";
+        ? "Confirmar 9/9 en R y 9/9 en L"
+        : "Requiere 9 en R y 9 en L (" + calColorsProgressLabel() + ")";
   }
 
   function renderCalColors() {
+    syncCalColorSideSwitch();
     for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
       paintCalColorOk(String(i));
     }
     syncCalColorContinuar();
   }
 
+  function setCalColorSide(side) {
+    const next = side === "L" ? "L" : "R";
+    if (next === calColorSide) return;
+    calColorSide = next;
+    renderCalColors();
+    setCalColorStatus(
+      window.__calColorsDone
+        ? "Colores completados (" + calColorsProgressLabel() + ")."
+        : "Lado " +
+            calColorSide +
+            ". Selecciona un color y pulsa Trigger. (" +
+            calColorsProgressLabel() +
+            ")"
+    );
+  }
+
   function stubCalColorTrigger(id) {
     /* Sin sensor: si ya hubo Setup/Calibrar → Good; si no → NG. */
-    const st = calColorState[id] || calColorBlankEntry();
+    const map = calColorSideState(calColorSide);
+    const st = calColorEntry(calColorSide, id);
     if (st.setup || st.ok) {
       st.ok = true;
       st.ng = false;
       st.setup = true;
-      calColorState[id] = st;
+      map[id] = st;
       return { good: true };
     }
     st.ok = false;
     st.ng = true;
-    calColorState[id] = st;
+    map[id] = st;
     return { good: false };
   }
 
   function stubCalColorCalibrate(id) {
     /* Sin sensor: marca rangos listos para ese color. */
-    const st = calColorState[id] || calColorBlankEntry();
+    const map = calColorSideState(calColorSide);
+    const st = calColorEntry(calColorSide, id);
     st.setup = true;
     st.ng = false;
     st.ok = false;
-    calColorState[id] = st;
+    map[id] = st;
     return true;
   }
 
   loadCalColorState();
   try {
-    window.__calColorsDone = sessionStorage.getItem("dmat_cal_colors_done") === "1";
+    window.__calColorsDone =
+      sessionStorage.getItem("dmat_cal_colors_done") === "1" && calColorsAllOk();
+    if (!window.__calColorsDone) {
+      sessionStorage.removeItem("dmat_cal_colors_done");
+    }
   } catch (err) {
     window.__calColorsDone = false;
   }
   renderCalColors();
   setCalColorStatus(
     window.__calColorsDone
-      ? "Colores completados (" + calColorsOkCount() + "/9)."
-      : "Selecciona un color y pulsa Trigger. (" + calColorsOkCount() + "/9 validados)"
+      ? "Colores completados (" + calColorsProgressLabel() + ")."
+      : "Lado " +
+          calColorSide +
+          ". Selecciona un color y pulsa Trigger. (" +
+          calColorsProgressLabel() +
+          ")"
   );
+
+  const calColorSideSwitch = document.getElementById("calColorSideSwitch");
+  if (calColorSideSwitch) {
+    calColorSideSwitch.addEventListener("click", function (e) {
+      const btn = e.target.closest("[data-cal-color-side]");
+      if (!btn || !calColorSideSwitch.contains(btn)) return;
+      const side = String(btn.getAttribute("data-cal-color-side") || "").toUpperCase();
+      if (side !== "R" && side !== "L") return;
+      setCalColorSide(side);
+    });
+  }
 
   const calColorTriggerBtn = document.getElementById("calColorTriggerBtn");
   if (calColorTriggerBtn) {
@@ -4073,11 +4153,21 @@
       renderCalColors();
       if (result.good) {
         setCalColorStatus(
-          "Color " + id + " validado (Good). " + calColorsOkCount() + "/9."
+          "Lado " +
+            calColorSide +
+            " · Color " +
+            id +
+            " validado (Good). " +
+            calColorsProgressLabel() +
+            "."
         );
       } else {
         setCalColorStatus(
-          "Color " + id + " NG. Coloca la muestra y pulsa Calibrar."
+          "Lado " +
+            calColorSide +
+            " · Color " +
+            id +
+            " NG. Coloca la muestra y pulsa Calibrar."
         );
       }
     });
@@ -4096,7 +4186,11 @@
       saveCalColorState();
       renderCalColors();
       setCalColorStatus(
-        "Color " + id + ": rangos ajustados (Setup). Vuelve a pulsar Trigger."
+        "Lado " +
+          calColorSide +
+          " · Color " +
+          id +
+          ": rangos ajustados (Setup). Vuelve a pulsar Trigger."
       );
     });
   }
@@ -4106,7 +4200,7 @@
     calColorContinuarBtn.addEventListener("click", function () {
       if (!calColorsAllOk()) {
         setCalColorStatus(
-          "Faltan colores: " + calColorsOkCount() + "/9 validados."
+          "Faltan colores: " + calColorsProgressLabel() + " validados."
         );
         return;
       }
@@ -4118,8 +4212,8 @@
         /* ignore */
       }
       renderCalColors();
-      setCalColorStatus("Colores completados (9/9).");
-      pushLocalEvent("Pokayoke colores: 9/9 validados.");
+      setCalColorStatus("Colores completados (" + calColorsProgressLabel() + ").");
+      pushLocalEvent("Pokayoke colores: R 9/9 y L 9/9 validados.");
     });
   }
 
@@ -6512,16 +6606,6 @@
         if (block === "configuracion" && action === "mantenimiento") {
           openMantenimiento();
           closeSettings();
-          return;
-        }
-        if (block === "configuracion" && action === "sim_material") {
-          const side = String(btn.getAttribute("data-side") || "L").toUpperCase();
-          closeSettings();
-          recoveryWantOpen = true;
-          sendAction(block, action, { side: side }).then(function () {
-            openRecoveryModal();
-            fetchState();
-          });
           return;
         }
         sendAction(block, action);

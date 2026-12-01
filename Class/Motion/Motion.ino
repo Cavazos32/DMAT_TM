@@ -396,7 +396,7 @@ static void canRxService() {
 static bool feedStageHealthyDone(MotionSide side) {
   if (side == MOTION_SIDE_R && !gFeedReq.useR) return false;
   if (side == MOTION_SIDE_L && !gFeedReq.useL) return false;
-  if (gFeedSideWarn[side] != FEED_WARN_NONE) return false;
+  // Warn de material es informativo: si el láser llegó, el lado cuenta como hecho.
   return gFeedSideValidated[side] && gFeedOut.side[side].laserOn;
 }
 
@@ -555,25 +555,12 @@ static bool feedStageStopForLaser(MotionSide side) {
   return true;
 }
 
-/** Detiene un lado por warn (material) y lo marca como cerrado (sin timeout de láser). */
+/** Latch de warn de material: no detiene el feeder; el lazo de láser intenta completar. */
 static void feedStageWarnSide(MotionSide side, FeedStageSideWarn warn) {
   int i = (int)side;
   if (gFeedSideWarn[i] != FEED_WARN_NONE) return;
   gFeedSideWarn[i] = warn;
   gFeedOut.side[i].warn = warn;
-  feederVelPendService(gFeedVelSdo, MOTION_SIDE_COUNT);
-  feedVelSdoClear(side);
-  if (side == MOTION_SIDE_L) gFeedStartLPending = false;
-  if (!gFeedSideStopped[i]) {
-    gFeedSideStopped[i] = true;
-    feederStop(side);
-    canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, 0);
-  } else {
-    gFeedSideStopped[i] = true;
-  }
-  gFeedSideValidated[i] = true;
-  if (side == MOTION_SIDE_R) gFeedRunR = false;
-  else gFeedRunL = false;
 }
 
 static void feedStageFinish() {
@@ -687,7 +674,7 @@ static bool feedStageBegin(FeedStageRequest req) {
     feedStageWarnSide(MOTION_SIDE_L, FEED_WARN_MATERIAL);
   }
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
-    if (!positioned[i] || gFeedSideWarn[i] != FEED_WARN_NONE) continue;
+    if (!positioned[i]) continue;
     gFeedOut.side[i].laserOn = true;
     gFeedSideValidated[i] = true;
   }
@@ -721,8 +708,9 @@ static bool feedStageBegin(FeedStageRequest req) {
     }
   }
   // Misma lógica normal/paralelo: V1 al arrancar (no creep/V2).
-  const bool fireR = gFeedRunR && gFeedSideWarn[MOTION_SIDE_R] == FEED_WARN_NONE;
-  const bool fireL = gFeedRunL && gFeedSideWarn[MOTION_SIDE_L] == FEED_WARN_NONE;
+  // Warn de material no impide intentar llegar al láser.
+  const bool fireR = gFeedRunR;
+  const bool fireL = gFeedRunL;
   if (gFeedFail == FEED_STAGE_OK && (fireR || fireL)) {
     if (gLmAbortRequested || gFeedAbortRequested) {
       gFeedFail = FEED_STAGE_ERR_STOP;
@@ -774,7 +762,6 @@ static bool feedStageBegin(FeedStageRequest req) {
 
 static bool feedStageStartSideNow(MotionSide side) {
   int i = (int)side;
-  if (gFeedSideWarn[i] != FEED_WARN_NONE) return true;
   // Referencia de movimiento justo antes de V1 (rawCount; setZero de medición no la pisa).
   gEncoders.update();
   gFeedMotionRefRaw[i] = feedEncoderRaw(side);

@@ -63,7 +63,7 @@
           <button type="button" class="btn btn-resume" data-action="purga_continuar">Continuar</button>
           <button type="button" class="btn btn-stop" data-action="purga_detener">Detener</button>
           <button type="button" class="btn btn-start" data-action="charola_vacia" hidden>Charola vacía</button>
-          <button type="button" class="btn btn-manual" data-action="habilitar_lado_open" hidden>Habilitar lado</button>
+          <button type="button" class="btn btn-manual" data-action="habilitar_lado_open" hidden>Seleccionar lado</button>
           <label class="status-banner__habilitar" data-banner-group="habilitar" hidden>
             <span class="status-banner__actions-label">Lados</span>
             <select id="habilitarLadoSelect" data-habilitar-lado-select>
@@ -252,15 +252,6 @@
 
         <div class="settings-divider" role="separator"></div>
 
-        <p class="modal__hint">Simular material terminado (secuencia de recuperación en HMI).</p>
-        <div class="btn-grid">
-          <button type="button" class="btn btn-config" data-action="sim_material" data-side="L">Simular L · pin 36 · E054</button>
-          <button type="button" class="btn btn-config" data-action="sim_material" data-side="R">Simular R · pin 39 · E053</button>
-          <button type="button" class="btn btn-config" data-action="sim_material" data-side="RL">Simular ambos · E055</button>
-        </div>
-
-        <div class="settings-divider" role="separator"></div>
-
         <label class="settings-toggle">
           <input type="checkbox" id="toggleEventsPanel">
           <span class="settings-toggle__switch" aria-hidden="true"></span>
@@ -398,17 +389,41 @@
             <div class="cal-split">
               <aside class="cal-split__help" aria-label="Instrucciones de color">
                 <ol class="cal-split__steps">
+                  <li>Elige el lado R o L.</li>
                   <li>Selecciona el color.</li>
                   <li>Trigger: si es Good, queda validado.</li>
                   <li>Si es NG, Calibrar con la muestra y vuelve a Trigger.</li>
-                  <li>Con los 9 en verde, Continuar.</li>
+                  <li>9 en R y 9 en L; Continuar con ambos completos.</li>
                 </ol>
               </aside>
               <div class="cal-split__params cal-color-panel">
+                <div
+                  class="cal-color-side-switch"
+                  id="calColorSideSwitch"
+                  role="tablist"
+                  aria-label="Lado de calibración de colores"
+                >
+                  <button
+                    type="button"
+                    class="cal-color-side-switch__btn is-active"
+                    role="tab"
+                    id="calColorSideR"
+                    data-cal-color-side="R"
+                    aria-selected="true"
+                  >R</button>
+                  <button
+                    type="button"
+                    class="cal-color-side-switch__btn"
+                    role="tab"
+                    id="calColorSideL"
+                    data-cal-color-side="L"
+                    aria-selected="false"
+                  >L</button>
+                </div>
                 <div class="cal-color-actions" role="group" aria-label="Acciones de color">
                   <button type="button" class="btn btn-config" id="calColorTriggerBtn">Trigger</button>
                   <button type="button" class="btn btn-manual" id="calColorCalibrateBtn">Calibrar</button>
-                  <button type="button" class="btn btn-config" id="calColorContinuarBtn" disabled title="Confirmar 9/9 validados">Continuar</button>
+                  <button type="button" class="btn btn-config" id="calColorContinuarBtn" disabled title="Confirmar 9/9 en R y 9/9 en L">Continuar</button>
                 </div>
                 <p class="cal-color-status" id="calColorStatus" aria-live="polite">Selecciona un color y pulsa Trigger.</p>
                 <div class="cal-color-grid" role="radiogroup" aria-label="Colores">
