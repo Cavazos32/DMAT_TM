@@ -125,6 +125,9 @@ _ANDON_NONE_TOKEN = "__none__"
 _serial_lock = threading.Lock()
 _motion_write_lock = threading.Lock()
 _motion_serial = None
+# Tras Monitor Serial / Access denied: forzar cierre y reabrir en el próximo envío.
+_MOTION_NEED_REOPEN = False
+_MOTION_LAST_SEND_REASON = ""
 _serial_cfg_lock = threading.Lock()
 _serial_cfg = {
     "motion": "",
@@ -1969,7 +1972,7 @@ def _serial_port(which: str) -> str:
 
 
 def _close_motion_serial() -> None:
-    global _motion_serial
+    global _motion_serial, _MOTION_NEED_REOPEN
     with _serial_lock:
         if _motion_serial is not None:
             try:
@@ -1977,9 +1980,97 @@ def _close_motion_serial() -> None:
             except Exception:
                 pass
             _motion_serial = None
+        _MOTION_NEED_REOPEN = True
     _MOTION_CFG["ok"] = False
     _MOTION_CFG["tune_fp"] = ""
     _MOTION_CFG["data_fp"] = ""
+
+
+def _motion_settle_after_open(ser, budget_s: float = 2.0) -> None:
+    """Tras open: si el CP210x reinició el ESP, espera boot; si no, sale pronto.
+
+    Si el MCU está en bucle Guru Meditation, falla con mensaje claro (unplug USB).
+    """
+    deadline = time.time() + max(0.3, float(budget_s))
+    idle_deadline = time.time() + 0.2
+    saw_boot = False
+    panic_hits = 0
+    carry = bytearray()
+    while time.time() < deadline:
+        line = _read_serial_line(ser, 0.05, carry)
+        if not line:
+            if saw_boot and time.time() >= idle_deadline:
+                break
+            if not saw_boot and time.time() >= idle_deadline:
+                # Sin ruido de boot: el MCU ya estaba arriba (open sin reset).
+                break
+            continue
+        idle_deadline = time.time() + 0.2
+        low = line.lower()
+        if "guru meditation" in low or "storeprohibited" in low:
+            panic_hits += 1
+            if panic_hits >= 2:
+                raise OSError(
+                    "Motion en bucle de pánico (Guru Meditation). "
+                    "Desconecta y vuelve a conectar el USB de Motion."
+                )
+            continue
+        if '"op":"boot"' in line or (
+            '"op":"status"' in line and ("motion" in line or "feeder_r_ready" in line)
+        ):
+            saw_boot = True
+    _serial_rx_flush(ser)
+
+
+def _open_motion_serial_unlocked(port: str):
+    """Abre el COM de Motion. Caller debe tener _serial_lock.
+
+    Tras Monitor Serial / otro proceso, Windows puede negar el open al instante.
+    DTR/RTS se mantienen en False: True reinicia el ESP y puede dejar WDT en boot.
+    """
+    import serial
+
+    global _motion_serial
+    last_exc: Exception | None = None
+    baud = int(os.environ.get("MOTION_SERIAL_BAUD", "115200"))
+    for attempt in range(5):
+        _invalidate_serial_handle(_motion_serial)
+        _motion_serial = None
+        # Liberación del handle en Windows (Access denied si se reabre al instante).
+        time.sleep(0.2 + 0.25 * attempt)
+        ser = None
+        try:
+            ser = serial.Serial()
+            ser.port = port
+            ser.baudrate = baud
+            ser.timeout = 0.05
+            ser.write_timeout = 2
+            ser.dtr = False
+            ser.rts = False
+            try:
+                ser.exclusive = True
+            except Exception:
+                pass
+            ser.open()
+            # CP210x en Windows puede pulsar líneas al abrir; reafirmar bajo.
+            try:
+                ser.dtr = False
+                ser.rts = False
+            except Exception:
+                pass
+            _motion_settle_after_open(ser, budget_s=2.2 if attempt == 0 else 3.0)
+            _motion_serial = ser
+            return ser
+        except Exception as exc:
+            last_exc = exc
+            _invalidate_serial_handle(ser)
+            _motion_serial = None
+            # Pánico del MCU: reabrir el COM no lo cura.
+            if "Guru Meditation" in str(exc):
+                break
+    if last_exc is not None:
+        raise last_exc
+    raise OSError(f"No se pudo abrir {port}")
 
 def _plc_mirror_invalidate() -> None:
     with _PLC_MIRROR_LOCK:
@@ -3336,7 +3427,12 @@ def _sides_block_next_piece() -> bool:
 
 def _valve_allowed_for_ready_sides(valve: str) -> str | None:
     """None = omitir. Puede reducir cutters al lado listo."""
-    ready = _sides_ready_mask()
+    # Checklist piezas: misma regla que _run_sides (LR forzado) — no omitir corte
+    # por candado SIDE_READY/both_empty_lock heredado de producción.
+    if _MACHINE_STATE.get("rutina") == "checklist":
+        ready = "LR"
+    else:
+        ready = _sides_ready_mask()
     valve = str(valve or "")
     if ready == "":
         return None
@@ -3351,9 +3447,9 @@ def _valve_allowed_for_ready_sides(valve: str) -> str | None:
         if len(out) == 2:
             return "cutters"
         return out[0]
-    if valve == "cutter_r" and not _side_ready("R"):
+    if valve == "cutter_r" and ready not in ("R", "LR"):
         return None
-    if valve == "cutter_l" and not _side_ready("L"):
+    if valve == "cutter_l" and ready not in ("L", "LR"):
         return None
     return valve
 
@@ -3924,28 +4020,33 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
     """Un solo evento al entrar en error; el primer código queda congelado hasta Reset."""
     with _STATE_LOCK:
         in_error = _MACHINE_STATE.get("estado") == "error"
-        had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
         existing_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
         existing_msg = str(_MACHINE_STATE.get("mensaje") or "")
+        had_code = bool(existing_code)
         if en_curso is None:
             en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
-    if in_error or had_code:
-        if not _recovery_get().get("active"):
+        if in_error or had_code:
+            need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
+            if not in_error:
+                _MACHINE_STATE["estado"] = "error"
+                _MACHINE_STATE["estado_label"] = "Error"
+            is_new = False
+        else:
+            need_recovery = True
+            _MACHINE_STATE["post_error_purga"] = True
+            _MACHINE_STATE["estado"] = "error"
+            _MACHINE_STATE["estado_label"] = "Error"
+            _MACHINE_STATE["mensaje"] = msg
+            _MACHINE_STATE["ciclo_error"] = primary
+            _MACHINE_STATE["ciclo_en_curso"] = bool(en_curso)
+            is_new = True
+    _andon_publish_from_state()
+    if not is_new:
+        if need_recovery:
             _recovery_begin(existing_code or primary, existing_msg or msg)
-        if not in_error:
-            _set_machine_ui(estado="error", estado_label="Error")
         return
     _push_event(msg, "error")
-    with _STATE_LOCK:
-        _MACHINE_STATE["post_error_purga"] = True
     _recovery_begin(primary, msg)
-    _set_machine_ui(
-        estado="error",
-        estado_label="Error",
-        mensaje=msg,
-        ciclo_error=primary,
-        en_curso=en_curso,
-    )
 
 
 def _prefeeder_maybe_clear_idle_error() -> None:
@@ -3958,11 +4059,22 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
         return
     primary, msg = _machine_fault_message(sig)
     with _STATE_LOCK:
+        existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        in_error = _MACHINE_STATE.get("estado") == "error"
+        # Ya enclavado: no re-disparar el mismo evento.
+        if existing or in_error:
+            if not in_error and existing:
+                _MACHINE_STATE["estado"] = "error"
+                _MACHINE_STATE["estado_label"] = "Error"
+            return
         active = (
             bool(_MACHINE_STATE.get("ciclo_en_curso"))
             or _MACHINE_STATE.get("estado") == "running"
             or bool(_MACHINE_STATE.get("rutina"))
         )
+    # Bloquear alimentación al fallar (también en idle).
+    if _prefeeder_required():
+        _prefeeder_stop_now()
     if active:
         _cycle_fail(primary, mensaje=msg)
         return
@@ -4016,6 +4128,8 @@ def _prefeeder_watch_once() -> None:
     sig = _prefeeder_fault_sig(st)
     with _STATE_LOCK:
         in_error = _MACHINE_STATE.get("estado") == "error"
+        had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
+        rec_active = bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
     if sig != _pf_last_fault_sig:
         if sig:
             _PF_ERROR_LATCH = True
@@ -4025,7 +4139,8 @@ def _prefeeder_watch_once() -> None:
             if in_error:
                 _prefeeder_maybe_clear_idle_error()
         _pf_last_fault_sig = sig
-    elif sig and not in_error:
+    elif sig and not in_error and not had_code and not rec_active:
+        # Fault vigente sin error de máquina (p. ej. limpiaron UI a mano).
         _PF_ERROR_LATCH = True
         _prefeeder_raise_fault(sig)
 
@@ -4375,11 +4490,26 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
             return False, missing_port
         # Ciclo/arranque: hasta 90 s (init CAN). Probar en UI: timeout corto.
         motion_timeout = 90.0 if status_timeout_s is None else float(status_timeout_s)
-        sent = _send_motion_serial(
-            ['{"op":"status"}'],
-            line_timeout_s=motion_timeout,
-            reply_until_op="status",
-        )
+        if status_timeout_s is not None:
+            # status es inmediato si el MCU vive. Handle zombie: intento corto + reapertura.
+            sent = _send_motion_serial(
+                ['{"op":"status"}'],
+                line_timeout_s=min(2.5, motion_timeout),
+                reply_until_op="status",
+            )
+            if _status_module(sent.get("replies")) != "motion":
+                sent = _send_motion_serial(
+                    ['{"op":"status"}'],
+                    line_timeout_s=min(5.0, motion_timeout),
+                    reply_until_op="status",
+                    force_reopen=True,
+                )
+        else:
+            sent = _send_motion_serial(
+                ['{"op":"status"}'],
+                line_timeout_s=motion_timeout,
+                reply_until_op="status",
+            )
     elif which == "plc":
         missing_port, wrong, silent = "E017", "E018", "E019"
         if not _serial_port("plc"):
@@ -4564,6 +4694,8 @@ def _send_motion_serial(
     nonblocking: bool = False,
     inject=None,
     on_line=None,
+    *,
+    force_reopen: bool = False,
 ):
     port = _serial_port("motion")
     if not port:
@@ -4573,7 +4705,7 @@ def _send_motion_serial(
             "replies": [],
         }
     try:
-        import serial
+        import serial  # noqa: F401
     except ImportError:
         return {
             "sent": False,
@@ -4582,33 +4714,25 @@ def _send_motion_serial(
         }
 
     replies = []
-    global _motion_serial
+    global _motion_serial, _MOTION_NEED_REOPEN, _MOTION_LAST_SEND_REASON
+    _MOTION_LAST_SEND_REASON = ""
     acquired = _serial_lock.acquire(blocking=not nonblocking)
     if not acquired:
+        _MOTION_LAST_SEND_REASON = "Motion ocupado."
         return {"sent": False, "reason": "Motion ocupado.", "replies": [], "busy": True}
     try:
-        if (
-            _motion_serial is None
+        need_open = (
+            force_reopen
+            or _MOTION_NEED_REOPEN
+            or _motion_serial is None
             or not _motion_serial.is_open
             or getattr(_motion_serial, "port", None) != port
-        ):
-            if _motion_serial is not None:
-                try:
-                    _motion_serial.close()
-                except Exception:
-                    pass
-            ser = serial.Serial()
-            ser.port = port
-            ser.baudrate = int(os.environ.get("MOTION_SERIAL_BAUD", "115200"))
-            ser.timeout = 0.05
-            ser.write_timeout = 2
-            ser.dtr = False
-            ser.rts = False
-            ser.open()
-            time.sleep(0.05)
-            _serial_rx_flush(ser)
-            _motion_serial = ser
-        ser = _motion_serial
+        )
+        if need_open:
+            ser = _open_motion_serial_unlocked(port)
+            _MOTION_NEED_REOPEN = False
+        else:
+            ser = _motion_serial
         for index, line in enumerate(lines):
             trace_motion = '"op":"status"' not in line
             if trace_motion:
@@ -4624,16 +4748,21 @@ def _send_motion_serial(
                 expected_op = reply_until_op
             wait_s = line_timeout_s if line_timeout_s is not None else _reply_wait_s(line)
             if expected_op:
-                replies.extend(
-                    _read_lines_until_op(
-                        ser,
-                        expected_op,
-                        wait_s,
-                        trace_prefix="[Motion RX]" if trace_motion else None,
-                        inject=inject if index == len(lines) - 1 else None,
-                        on_line=on_line if index == len(lines) - 1 else None,
-                    )
+                got = _read_lines_until_op(
+                    ser,
+                    expected_op,
+                    wait_s,
+                    trace_prefix="[Motion RX]" if trace_motion else None,
+                    inject=inject if index == len(lines) - 1 else None,
+                    on_line=on_line if index == len(lines) - 1 else None,
                 )
+                replies.extend(got)
+                # status mudo ⇒ handle zombie (Monitor Serial / USB). No marcar
+                # reopen en timeouts largos del ciclo (feed/LM) con reply de error.
+                if expected_op == "status" and _status_module(got) != "motion":
+                    _MOTION_NEED_REOPEN = True
+                    _invalidate_serial_handle(_motion_serial)
+                    _motion_serial = None
             else:
                 reply = _read_serial_line(ser, wait_s)
                 if reply:
@@ -4647,6 +4776,8 @@ def _send_motion_serial(
         except Exception:
             pass
         _motion_serial = None
+        _MOTION_NEED_REOPEN = True
+        _MOTION_LAST_SEND_REASON = str(exc)
         return {"sent": False, "reason": str(exc), "replies": replies}
     finally:
         if _serial_lock.locked():
@@ -4664,7 +4795,7 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
             "replies": [],
         }
     try:
-        import serial
+        import serial  # noqa: F401
     except ImportError:
         return {
             "sent": False,
@@ -4672,33 +4803,22 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
             "replies": [],
         }
     replies: list[str] = []
-    global _motion_serial
+    global _motion_serial, _MOTION_NEED_REOPEN
     acquired = _serial_lock.acquire(blocking=not nonblocking)
     if not acquired:
         return {"sent": False, "reason": "Motion ocupado.", "replies": [], "busy": True}
     try:
-        if (
-            _motion_serial is None
+        need_open = (
+            _MOTION_NEED_REOPEN
+            or _motion_serial is None
             or not _motion_serial.is_open
             or getattr(_motion_serial, "port", None) != port
-        ):
-            if _motion_serial is not None:
-                try:
-                    _motion_serial.close()
-                except Exception:
-                    pass
-            ser = serial.Serial()
-            ser.port = port
-            ser.baudrate = int(os.environ.get("MOTION_SERIAL_BAUD", "115200"))
-            ser.timeout = 0.05
-            ser.write_timeout = 2
-            ser.dtr = False
-            ser.rts = False
-            ser.open()
-            time.sleep(0.05)
-            _serial_rx_flush(ser)
-            _motion_serial = ser
-        ser = _motion_serial
+        )
+        if need_open:
+            ser = _open_motion_serial_unlocked(port)
+            _MOTION_NEED_REOPEN = False
+        else:
+            ser = _motion_serial
         for line in lines:
             print(f"[Motion TX] {line}", flush=True)
             with _motion_write_lock:
@@ -4728,6 +4848,7 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
         except Exception:
             pass
         _motion_serial = None
+        _MOTION_NEED_REOPEN = True
         return {"sent": False, "reason": str(exc), "replies": replies}
     finally:
         if _serial_lock.locked():
@@ -5691,49 +5812,47 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
     msg = mensaje if mensaje is not None else error_codes.format_message(code, **fmt)
     with _STATE_LOCK:
         in_error = _MACHINE_STATE.get("estado") == "error"
-        had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
+        existing_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        had_code = bool(existing_code)
         was_en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
-    # Error ya latched: no re-disparar eventos ni pisar el código (aunque el UI
-    # se haya movido a running por un hilo huérfano).
+        need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
+        # Error ya latched: no re-disparar (protege contra hilos concurrentes).
+        if had_code:
+            if not in_error:
+                _MACHINE_STATE["estado"] = "error"
+                _MACHINE_STATE["estado_label"] = "Error"
+                _MACHINE_STATE["ciclo_en_curso"] = True
+            keep_existing = existing_code
+        else:
+            keep_lot = bool(_LOT.get("active") or _LOT.get("tray_wait") or was_en_curso)
+            freeze_s = None
+            if keep_lot and _PIECE_TICK0 is not None:
+                freeze_s = round(max(0.0, time.time() - _PIECE_TICK0), 1)
+            _MACHINE_STATE["post_error_purga"] = True
+            _MACHINE_STATE["estado"] = "error"
+            _MACHINE_STATE["estado_label"] = "Error"
+            _MACHINE_STATE["mensaje"] = msg
+            _MACHINE_STATE["ciclo_en_curso"] = True if keep_lot else was_en_curso
+            _MACHINE_STATE["ciclo_error"] = code
+            if freeze_s is not None:
+                _MACHINE_STATE["tiempo_corriendo_s"] = freeze_s
+            keep_existing = ""
+    _andon_publish_from_state()
     if had_code:
-        if not in_error:
-            _set_machine_ui(
-                estado="error",
-                estado_label="Error",
-                en_curso=True,
-            )
-        # Si el error quedó sin popup de recuperación, abrirlo.
-        if not _recovery_get().get("active"):
-            existing = str(_MACHINE_STATE.get("ciclo_error") or code or "").strip()
+        if need_recovery:
             fixed = msg
             try:
-                if existing:
-                    fixed = error_codes.format_message(existing)
+                if keep_existing:
+                    fixed = error_codes.format_message(keep_existing)
             except Exception:
                 fixed = msg
-            _recovery_begin(existing, fixed)
+            _recovery_begin(keep_existing or code, fixed)
         return
     if not in_error:
         _push_event(msg, "error")
     _cadence_mark_interrupted()
-    # Lote / ciclo en curso no se borran por error: solo Stop (o fin normal) lo hace.
-    keep_lot = bool(_LOT.get("active") or _LOT.get("tray_wait") or was_en_curso)
-    freeze_s = None
-    if keep_lot and _PIECE_TICK0 is not None:
-        freeze_s = round(max(0.0, time.time() - _PIECE_TICK0), 1)
-    with _STATE_LOCK:
-        _MACHINE_STATE["post_error_purga"] = True
     _feed_prime_clear()
     _recovery_begin(code, msg)
-    # Banner y caja: solo el error. Instrucciones van en recovery.guide.
-    _set_machine_ui(
-        estado="error",
-        estado_label="Error",
-        mensaje=msg,
-        en_curso=True if keep_lot else was_en_curso,
-        ciclo_error=code,
-        tiempo_corriendo_s=freeze_s,
-    )
     if _MACHINE_STATE.get("ciclo_en_curso") or _cycle_thread_alive():
         try:
             _prod_log_error(code, msg)
@@ -6189,10 +6308,18 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
     if step_id == "3":
         sides = _run_sides()
         if not sides:
+            if _SIDE_READY.get("both_empty_lock") or (
+                not _SIDE_READY.get("R") and not _SIDE_READY.get("L")
+            ):
+                msg = (
+                    "Lados inhabilitados. Usa «Habilitar lado» con material presente."
+                )
+            else:
+                msg = "Se requiere material en ambos lados"
             _set_machine_ui(
                 estado="paused",
                 estado_label="Sin material",
-                mensaje="Se requiere material en ambos lados",
+                mensaje=msg,
                 en_curso=bool(_LOT.get("active")),
             )
             return False
@@ -6367,7 +6494,9 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 "warn",
             )
             if not plan.get("sequential"):
-                return finish_after_cutters_off(pulsed=False)
+                # Sin ningún lado listo no se cierra la pieza como OK.
+                _cycle_fail("E038", detail="cut_no_ready_side")
+                return False
 
         # Segundo lado: su compensación es obligatoria. Puede omitirse el corte
         # si el lado no está listo; el movimiento a su posición no se “salta”.
@@ -6411,7 +6540,10 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 f"Segundo corte omitido (lado no listo): {plan['second_label']}.",
                 "warn",
             )
-            return finish_after_cutters_off(pulsed=False)
+            if not first_valve:
+                _cycle_fail("E038", detail="cut_no_ready_side")
+                return False
+            return finish_after_cutters_off(pulsed=bool(first_valve))
         if not pulse_cutter(second_valve, str(plan["second_label"])):
             return False
         return finish_after_cutters_off(pulsed=True)
@@ -7779,19 +7911,32 @@ def _cycle_start(*, step_mode: bool = False, confirm_single_side: str = "") -> t
                 False,
                 f"CONFIRM_SIDE:{mat_on}",
             )
-        # Operador confirmó un solo lado.
+        # Operador confirmó un solo lado (sensor 39/36 ON = material presente).
         sides = mat_on
         _SIDE_READY[mat_on] = True
+        _SIDE_READY["need_purge_" + mat_on] = False
+        _SIDE_READY["purge_ok_" + mat_on] = False
         other = "L" if mat_on == "R" else "R"
         _SIDE_READY[other] = False
+        _SIDE_READY["both_empty_lock"] = False
     elif mat_on == "LR":
-        # Ambos ON: continuar con R y L según pedido (sin confirmación).
+        # Ambos ON: habilitar R/L del pedido. Sensor ON sustituye el candado
+        # need_purge/both_empty_lock (misma prueba que «Habilitar lado»).
         if sides not in ("R", "L", "LR"):
             sides = "LR"
-        if not _SIDE_READY.get("need_purge_R"):
-            _SIDE_READY["R"] = True
-        if not _SIDE_READY.get("need_purge_L"):
-            _SIDE_READY["L"] = True
+        for s in ("R", "L"):
+            _SIDE_READY[s] = True
+            _SIDE_READY["need_purge_" + s] = False
+            _SIDE_READY["purge_ok_" + s] = False
+        _SIDE_READY["both_empty_lock"] = False
+    # No arrancar si el candado de lados sigue vacío (evita fallar en STEP 03).
+    if not _sides_ready_mask():
+        _set_machine_ui(
+            estado="paused" if (_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso")) else "idle",
+            estado_label="Sin material",
+            mensaje="Lados inhabilitados. Usa «Habilitar lado» con material presente.",
+        )
+        return False, "Lados inhabilitados. Usa «Habilitar lado» con material presente."
     if step_mode:
         # Una sola pieza: con ambos lados basta cantidad 2 para validar el pedido.
         qty = 2 if sides == "LR" else 1
@@ -10516,6 +10661,13 @@ def _checklist_piezas_run() -> None:
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
         _set_machine_ui(ciclo_error="", feed={"R": None, "L": None})
+        # _run_sides() fuerza LR en checklist, pero el corte usa SIDE_READY.
+        # Sin esto se alimenta/mueve y se omiten ambos cortadores (lado no listo).
+        for s in ("R", "L"):
+            _SIDE_READY[s] = True
+            _SIDE_READY["need_purge_" + s] = False
+            _SIDE_READY["purge_ok_" + s] = False
+        _SIDE_READY["both_empty_lock"] = False
         # _run_sides() fuerza LR con rutina=checklist → 1 pieza R + 1 pieza L.
         _cycle_worker(0)
         if _MACHINE_STATE.get("ciclo_error") or _MACHINE_STATE.get("estado") != "idle":
@@ -12206,8 +12358,8 @@ def prefeeder_status():
     force = request.args.get("force") == "1"
     status = None
     if port_ok and (force or _prefeeder_comm_active()):
+        # Solo refrescar espejo; el watcher de fallas corre en su hilo (evita doble raise).
         status = _prefeeder_refresh_cache()
-        _prefeeder_watch_once()
     elif _PF_CACHED_STATUS:
         status = _PF_CACHED_STATUS
     return jsonify(
@@ -12366,6 +12518,11 @@ def serial_module_test():
             if side_codes:
                 code = side_codes[0]
                 err = error_codes.format_messages(side_codes)
+        elif which == "motion" and "Guru Meditation" in _MOTION_LAST_SEND_REASON:
+            err = (
+                "Motion en bucle de pánico (Guru Meditation). "
+                "Desconecta y vuelve a conectar el USB de Motion; no hace falta desconectar los demás."
+            )
         try:
             _set_module_online(which, ok=False, message=err)
         except OSError:

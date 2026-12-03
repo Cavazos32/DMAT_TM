@@ -169,7 +169,8 @@ static bool sideOnline(const SideLive& s, uint32_t now) {
 
 static void appendSide(String& j, const char* name, const SideLive& s, uint32_t now) {
   const bool on = sideOnline(s, now);
-  const uint8_t faultCode = sideReportedFault(s);
+  // Offline: no exponer fault de campo stale (el host usa E094/E097).
+  const uint8_t faultCode = on ? sideReportedFault(s) : (uint8_t)FAULT_NONE;
   const SystemFault fault = (SystemFault)faultCode;
   j += "\"";
   j += name;

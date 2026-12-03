@@ -109,16 +109,23 @@ static SensorSnapshot gSnap;
 static uint32_t holgHighMs = 0;
 static uint32_t holgLowMs = 0;
 static bool holguraStableOn = false;
-static uint32_t tensHighMs = 0;
-static uint32_t tensLowMs = 0;
-static bool tensionStableOn = false;
 static bool sensorsReady = false;
+// Flanco de tensión (ISR) vs nivel actual (poll). El evento no se limpia en tryClearFault.
+static volatile bool gTensionRiseEvt = false;
+
+static void IRAM_ATTR onTensionRise() {
+  gTensionRiseEvt = true;
+}
 
 static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
   if (!sensorsReady) {
     pinMode(PIN_CYLINDER, INPUT_PULLDOWN);
     pinMode(PIN_HOLGURA, INPUT_PULLUP);
     pinMode(PIN_TENSION, INPUT_PULLUP);
+    // Entrada ya activa al arrancar: RISING no dispara; sembrar el evento.
+    if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL)
+      gTensionRiseEvt = true;
+    attachInterrupt(digitalPinToInterrupt(PIN_TENSION), onTensionRise, RISING);
     sensorsReady = true;
   }
 
@@ -139,17 +146,8 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
   }
   gSnap.holguraOn = holguraStableOn;
 
-  // Misma lógica de filtro que holgura; debounce simétrico 50 ms.
-  if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL) {
-    tensHighMs += dt;
-    tensLowMs = 0;
-    if (tensHighMs >= TENSION_STABLE_MS) tensionStableOn = true;
-  } else {
-    tensLowMs += dt;
-    tensHighMs = 0;
-    if (tensLowMs >= TENSION_STABLE_MS) tensionStableOn = false;
-  }
-  gSnap.tensionOn = tensionStableOn;
+  // Nivel físico actual (clear / status). La activación por pulso corto va por ISR.
+  gSnap.tensionOn = digitalRead(PIN_TENSION) == TENSION_ON_LEVEL;
   return gSnap;
 }
 
@@ -215,6 +213,7 @@ static void enterFault(SystemFault f) {
 }
 
 // Solo limpia si la condición física ya no está activa. Si sigue mal, el fault permanece.
+// FAULT_TENSION: usa el nivel del pin; no consume ni descarta gTensionRiseEvt.
 static void tryClearFault(const SensorSnapshot& s) {
   if (fault == FAULT_NONE) return;
   if (fault == FAULT_CYLINDER && !s.cylinderOpen) fault = FAULT_NONE;
@@ -333,6 +332,7 @@ static void FeedingMode(uint32_t nowMs) {
   }
 
   // Reset HMI: limpia fault si ya no aplica; también reintenta empty-idle.
+  // tryClearFault mira el nivel del pin, no el flanco latcheado.
   if (gClearFaultReq) {
     gClearFaultReq = false;
     tryClearFault(s);
@@ -340,6 +340,15 @@ static void FeedingMode(uint32_t nowMs) {
     holguraOffSinceMs = 0;
     holguraOffStoppedSinceMs = 0;
   }
+
+  // Consumir flanco tras tryClearFault para no perder un pulso que coincida con Reset.
+  bool tensionRise = false;
+  noInterrupts();
+  if (gTensionRiseEvt) {
+    gTensionRiseEvt = false;
+    tensionRise = true;
+  }
+  interrupts();
 
   // Iniciar (feed_lock off): reintenta alimentación tras empty-idle.
   if (gFeedLockPrev && !gFeedLock) {
@@ -352,8 +361,8 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
   }
-  // Límite de tensión: al activarse (tras debounce) falla al instante.
-  if (fault == FAULT_NONE && s.tensionOn) {
+  // Límite de tensión: flanco ISR (pulso corto) o nivel ya activo (arranque / sostenido).
+  if (fault == FAULT_NONE && (tensionRise || s.tensionOn)) {
     enterFault(FAULT_TENSION);
   }
 

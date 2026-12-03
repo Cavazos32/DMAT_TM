@@ -3427,8 +3427,9 @@
     if (button) button.disabled = true;
     setLinkStatus(statusEl, "Probando…", null);
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    // Backend Motion: intento corto (~2.5 s) + reapertura (~5 s). Margen de red.
     const timer = controller
-      ? setTimeout(function () { controller.abort(); }, 12000)
+      ? setTimeout(function () { controller.abort(); }, 16000)
       : null;
     try {
       const res = await fetch("/api/serial/test", {
@@ -4455,8 +4456,9 @@
       el.textContent = sideData ? "Sin enlace" : "—";
       return;
     }
-    if (sideData.state === "error") {
-      el.textContent = "—";
+    if (sideData.state === "error" || Number(sideData.fault || 0) > 0) {
+      const name = String(sideData.error || "").trim();
+      el.textContent = name || "Error";
       return;
     }
     if (sideData.state === "busy") {

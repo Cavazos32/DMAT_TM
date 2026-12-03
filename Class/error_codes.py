@@ -331,12 +331,17 @@ def plc_fault_messages(status: dict | None) -> list[str]:
 
 
 def prefeeder_fault_codes(status: dict | None) -> list[str]:
+    """Fallas de campo vigentes. Solo lados online (evita fault enclavado/stale offline)."""
     if not status:
         return []
     out: list[str] = []
+    seen: set[str] = set()
     for side in ("L", "R"):
         block = status.get(side)
         if not isinstance(block, dict):
+            continue
+        # Sin enlace: E094/E097; no reutilizar el último fault de campo.
+        if not block.get("online"):
             continue
         try:
             fault = int(block.get("fault") or 0)
@@ -345,7 +350,8 @@ def prefeeder_fault_codes(status: dict | None) -> list[str]:
         if not fault:
             continue
         code = PFEEDER_FAULT_MAP.get((side, fault))
-        if code:
+        if code and code not in seen:
+            seen.add(code)
             out.append(code)
     return out
 

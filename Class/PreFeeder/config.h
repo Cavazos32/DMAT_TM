@@ -59,7 +59,7 @@ constexpr float PULLER_RPM = 60.0f;
 // SensorMonitor
 constexpr uint32_t HOLGURA_ON_STABLE_MS = 50;
 constexpr uint32_t HOLGURA_OFF_STABLE_MS = 100;
-constexpr uint32_t TENSION_STABLE_MS = 50;  // debounce ON/OFF
+// Tensión: flanco por ISR en PreFeeder.ino (sin debounce de activación).
 // FeedingMode. Valores hasta que el maestro manda los suyos.
 constexpr uint16_t HOLGURA_SETTLE_MS = 150;
 constexpr uint16_t HOLGURA_SETTLE_MS_MIN = 10;
