@@ -20,23 +20,6 @@ struct SideLive {
   bool tension = false;
   bool forceFeed = false;
   bool clearFault = false;  // pulso one-shot hacia el lado (Reset HMI)
-  // ColorApi: pedido pendiente hasta que el lado reporte done==seq.
-  uint16_t colorSeq = 0;
-  uint8_t colorOp = 0;   // 1=select 2=calibrate 3=trigger
-  uint8_t colorId = 1;
-  bool colorConnected = false;
-  uint8_t colorActive = 1;
-  uint16_t colorCal = 0;
-  uint16_t colorDone = 0;
-  uint8_t colorLastOp = 0;
-  bool colorOk = false;
-  bool colorGood = false;
-  bool colorLastValid = false;
-  float colorR = 0, colorG = 0, colorB = 0;
-  float colorClear = 0, colorTransp = 0;
-  bool colorRefValid = false;
-  float colorRefR = 0, colorRefG = 0, colorRefB = 0;
-  float colorRefClear = 0, colorRefTransp = 0;
 };
 
 static WebServer server(80);
@@ -153,15 +136,6 @@ static String slaveConfigJson(SideLive& live) {
   j += live.clearFault ? "true" : "false";
   // One-shot: se entrega en este GET y se apaga.
   if (live.clearFault) live.clearFault = false;
-  // Color: reenviar hasta ack (done == seq).
-  if (live.colorOp != 0 && live.colorDone != live.colorSeq) {
-    j += ",\"color_seq\":";
-    j += String(live.colorSeq);
-    j += ",\"color_op\":";
-    j += String(live.colorOp);
-    j += ",\"color_id\":";
-    j += String(live.colorId);
-  }
   j += "}";
   return j;
 }
@@ -213,44 +187,6 @@ static void appendSide(String& j, const char* name, const SideLive& s, uint32_t 
   j += s.holgura ? "true" : "false";
   j += ",\"tension\":";
   j += s.tension ? "true" : "false";
-  j += "},\"color\":{\"connected\":";
-  j += s.colorConnected ? "true" : "false";
-  j += ",\"active\":";
-  j += String(s.colorActive);
-  j += ",\"cal\":";
-  j += String(s.colorCal);
-  j += ",\"done\":";
-  j += String(s.colorDone);
-  j += ",\"op\":";
-  j += String(s.colorLastOp);
-  j += ",\"ok\":";
-  j += s.colorOk ? "true" : "false";
-  j += ",\"good\":";
-  j += s.colorGood ? "true" : "false";
-  j += ",\"last\":";
-  j += s.colorLastValid ? "true" : "false";
-  j += ",\"r\":";
-  appendFloat(j, s.colorR, 1);
-  j += ",\"g\":";
-  appendFloat(j, s.colorG, 1);
-  j += ",\"b\":";
-  appendFloat(j, s.colorB, 1);
-  j += ",\"clear\":";
-  appendFloat(j, s.colorClear, 1);
-  j += ",\"transp\":";
-  appendFloat(j, s.colorTransp, 1);
-  j += ",\"ref\":";
-  j += s.colorRefValid ? "true" : "false";
-  j += ",\"ref_r\":";
-  appendFloat(j, s.colorRefR, 1);
-  j += ",\"ref_g\":";
-  appendFloat(j, s.colorRefG, 1);
-  j += ",\"ref_b\":";
-  appendFloat(j, s.colorRefB, 1);
-  j += ",\"ref_clear\":";
-  appendFloat(j, s.colorRefClear, 1);
-  j += ",\"ref_transp\":";
-  appendFloat(j, s.colorRefTransp, 1);
   j += "},";
   appendCfg(j, s.cfg);
   j += ",\"force_feed\":";
@@ -382,31 +318,6 @@ static void handleStatusPost() {
     if (jsonBool(body, "holgura", bit)) live->holgura = bit;
     if (jsonBool(body, "tension", bit)) live->tension = bit;
   }
-  const int ci = body.indexOf("\"color\":");
-  if (ci >= 0) {
-    const String col = body.substring(ci);
-    if (jsonBool(col, "connected", bit)) live->colorConnected = bit;
-    float n = 0;
-    if (jsonNum(col, "active", n)) live->colorActive = (uint8_t)n;
-    if (jsonNum(col, "cal", n)) live->colorCal = (uint16_t)n;
-    if (jsonNum(col, "done", n)) live->colorDone = (uint16_t)n;
-    if (jsonNum(col, "op", n)) live->colorLastOp = (uint8_t)n;
-    if (jsonBool(col, "ok", bit)) live->colorOk = bit;
-    if (jsonBool(col, "good", bit)) live->colorGood = bit;
-    if (jsonBool(col, "last", bit)) live->colorLastValid = bit;
-    if (jsonNum(col, "r", n)) live->colorR = n;
-    if (jsonNum(col, "g", n)) live->colorG = n;
-    if (jsonNum(col, "b", n)) live->colorB = n;
-    if (jsonNum(col, "clear", n)) live->colorClear = n;
-    if (jsonNum(col, "transp", n)) live->colorTransp = n;
-    if (jsonBool(col, "ref", bit)) live->colorRefValid = bit;
-    if (jsonNum(col, "ref_r", n)) live->colorRefR = n;
-    if (jsonNum(col, "ref_g", n)) live->colorRefG = n;
-    if (jsonNum(col, "ref_b", n)) live->colorRefB = n;
-    if (jsonNum(col, "ref_clear", n)) live->colorRefClear = n;
-    if (jsonNum(col, "ref_transp", n)) live->colorRefTransp = n;
-    if (live->colorOp != 0 && live->colorDone == live->colorSeq) live->colorOp = 0;
-  }
   const int st = body.indexOf("\"state\":\"");
   if (st >= 0) {
     const String name = body.substring(st + 9, body.indexOf('"', st + 9));
@@ -485,51 +396,6 @@ static void replyClearFaultSerial() {
   Serial.println(F("{\"op\":\"clear_fault\",\"ok\":true}"));
 }
 
-static uint8_t parseColorAction(const String& body) {
-  if (body.indexOf("\"action\":\"select\"") >= 0) return 1;
-  if (body.indexOf("\"action\":\"calibrate\"") >= 0) return 2;
-  if (body.indexOf("\"action\":\"trigger\"") >= 0) return 3;
-  return 0;
-}
-
-static void replyColorCmdSerial(const String& body) {
-  char side = 0;
-  if (!jsonSide(body, side)) {
-    Serial.println(F("{\"op\":\"color_cmd\",\"ok\":false,\"error\":\"side\"}"));
-    return;
-  }
-  SideLive* live = sideLive(side);
-  if (!live) {
-    Serial.println(F("{\"op\":\"color_cmd\",\"ok\":false,\"error\":\"side\"}"));
-    return;
-  }
-  const uint8_t op = parseColorAction(body);
-  if (!op) {
-    Serial.println(F("{\"op\":\"color_cmd\",\"ok\":false,\"error\":\"action\"}"));
-    return;
-  }
-  float idN = 1;
-  jsonNum(body, "id", idN);
-  uint8_t id = (uint8_t)idN;
-  if (id < 1 || id > 10) {
-    Serial.println(F("{\"op\":\"color_cmd\",\"ok\":false,\"error\":\"id\"}"));
-    return;
-  }
-  live->colorSeq = (uint16_t)(live->colorSeq + 1);
-  if (live->colorSeq == 0) live->colorSeq = 1;
-  live->colorOp = op;
-  live->colorId = id;
-  Serial.print(F("{\"op\":\"color_cmd\",\"ok\":true,\"side\":\""));
-  Serial.print(side);
-  Serial.print(F("\",\"action\":\""));
-  Serial.print(op == 1 ? "select" : (op == 2 ? "calibrate" : "trigger"));
-  Serial.print(F("\",\"id\":"));
-  Serial.print(id);
-  Serial.print(F(",\"seq\":"));
-  Serial.print(live->colorSeq);
-  Serial.println(F("}"));
-}
-
 // --- Serial hacia el orquestador (JSON por línea, como Motion/PLC/Andon) ---
 
 static char gSerialLine[768];
@@ -596,10 +462,6 @@ static void handleSerialLine(char* line) {
   }
   if (strstr(line, "\"op\":\"clear_fault\"")) {
     replyClearFaultSerial();
-    return;
-  }
-  if (strstr(line, "\"op\":\"color_cmd\"")) {
-    replyColorCmdSerial(String(line));
     return;
   }
 

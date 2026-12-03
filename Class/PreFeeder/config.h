@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 // Lado: comentar la línea siguiente para L, descomentar para R (misma base de firmware).
-#define PF_SIDE_RIGHT
+//#define PF_SIDE_RIGHT
 
 #ifndef PF_CONFIG_SIDE
 #if defined(PF_SIDE_RIGHT)
@@ -52,11 +52,6 @@ constexpr uint8_t TENSION_ON_LEVEL = HIGH;
 constexpr uint8_t PIN_JOG = 23;
 constexpr uint8_t JOG_ACTIVE_LEVEL = HIGH;
 constexpr uint32_t JOG_STABLE_MS = 20;
-// TCS34725 (ColorApi): SDA4, SCL5, flash/LED13.
-constexpr int PIN_COLOR_SDA = 4;
-constexpr int PIN_COLOR_SCL = 5;
-constexpr int PIN_COLOR_LED = 13;
-constexpr bool COLOR_LED_ACTIVE_LOW = false;
 constexpr float PULLER_GEAR_RATIO = 10.0f;
 constexpr float FEEDER_GEAR_RATIO = 1.0f;
 constexpr float FEED_RPM = 60.0f;

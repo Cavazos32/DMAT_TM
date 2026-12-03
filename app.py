@@ -63,19 +63,6 @@ LMGUIDE_TRAVEL_WARN_MARGIN_MM = 30.0
 CHECKLIST_MAX_CYCLES = 10000
 # Carrera máxima operativa aprobada para la prueba de actuadores del checklist.
 CHECKLIST_MAX_TRAVEL_MM = LMGUIDE_MAX_TRAVEL_MM
-CHECKLIST_COLOR_LABELS = (
-    "Rojo",
-    "Azul celeste",
-    "Negro",
-    "Azul oscuro",
-    "Blanco / cafe",
-    "Blanco / blanco",
-    "Verde",
-    "Amarillo",
-    "Gris / cafe",
-    "Gris / blanco",
-)
-CHECKLIST_COLOR_COUNT = len(CHECKLIST_COLOR_LABELS)  # 10; alineado a ColorApi
 CHECKLIST_HOLGURA_REF = "img/checklist-holgura.jpg"  # foto real Prefeeder R/L
 CHECKLIST_HOLGURA_LIMIT_CM = 17
 CHECKLIST_AIRE_HOLD_MS = 2000  # holder/encoder sostenidos en firmware antes de validar
@@ -858,7 +845,6 @@ _MACHINE_STATE = {
         "actuadores_max_pending": False,
         "actuadores_mm_l": None,
         "actuadores_mm_r": None,
-        "colores_ok": [False] * CHECKLIST_COLOR_COUNT,
         "piezas_cortadas": False,
         "mm_l": None,
         "mm_r": None,
@@ -2938,133 +2924,6 @@ def _prefeeder_set_force(side: str, on: bool) -> bool:
         _prefeeder_cmd({"op": "set_force_feed", "side": side, "on": bool(on)}),
         "set_force_feed",
     )
-
-
-_PF_COLOR_ACTIONS = frozenset({"select", "calibrate", "trigger"})
-_PF_COLOR_TIMEOUT_S = 20.0  # calibrar ≈ 20×400 ms (+ LED); trigger es corto
-
-
-def _prefeeder_color_block(status: dict | None, side: str) -> dict:
-    if not isinstance(status, dict):
-        return {}
-    block = status.get(str(side or "").upper())
-    if not isinstance(block, dict):
-        return {}
-    color = block.get("color")
-    return color if isinstance(color, dict) else {}
-
-
-def _prefeeder_color_reading(color: dict | None) -> dict:
-    """Extrae RGB/Clear/transp de status.color para la HMI de calibración."""
-    if not isinstance(color, dict):
-        return {}
-
-    def _f(key: str):
-        try:
-            return float(color.get(key))
-        except (TypeError, ValueError):
-            return None
-
-    out = {
-        "last": bool(color.get("last")),
-        "r": _f("r"),
-        "g": _f("g"),
-        "b": _f("b"),
-        "clear": _f("clear"),
-        "transp": _f("transp"),
-        "ref": bool(color.get("ref")),
-        "ref_r": _f("ref_r"),
-        "ref_g": _f("ref_g"),
-        "ref_b": _f("ref_b"),
-        "ref_clear": _f("ref_clear"),
-        "ref_transp": _f("ref_transp"),
-    }
-    return {k: v for k, v in out.items() if v is not None or k in ("last", "ref")}
-
-
-def _prefeeder_color_cmd(side: str, action: str, color_id: int) -> dict:
-    """Encola color_cmd en el maestro y espera el ack del esclavo (status.color.done)."""
-    side_u = str(side or "").strip().upper()
-    action_s = str(action or "").strip().lower()
-    try:
-        cid = int(color_id)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "ID de color no válido."}
-    if side_u not in ("L", "R"):
-        return {"ok": False, "error": "Lado no reconocido."}
-    if action_s not in _PF_COLOR_ACTIONS:
-        return {"ok": False, "error": "Acción de color no reconocida."}
-    if cid < 1 or cid > 10:
-        return {"ok": False, "error": "ID de color fuera de rango (1..10)."}
-    if not _prefeeder_required():
-        return {"ok": False, "error": "Sin COM del PreAlimentador."}
-
-    sent = _prefeeder_cmd(
-        {"op": "color_cmd", "side": side_u, "action": action_s, "id": cid}
-    )
-    if not sent.get("sent"):
-        return {"ok": False, "error": "Sin respuesta del maestro PreAlimentador."}
-    seq = 0
-    accepted = False
-    for raw in reversed(sent.get("replies") or []):
-        try:
-            msg = json.loads(raw)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if msg.get("op") != "color_cmd":
-            continue
-        if not bool(msg.get("ok", False)):
-            return {
-                "ok": False,
-                "error": str(msg.get("error") or "color_cmd rechazado"),
-            }
-        try:
-            seq = int(msg.get("seq") or 0)
-        except (TypeError, ValueError):
-            seq = 0
-        accepted = seq > 0
-        break
-    if not accepted:
-        return {"ok": False, "error": "El maestro no aceptó color_cmd."}
-
-    deadline = time.time() + _PF_COLOR_TIMEOUT_S
-    last = {}
-    while time.time() < deadline:
-        st = _prefeeder_refresh_cache()
-        last = _prefeeder_color_block(st, side_u)
-        try:
-            done = int(last.get("done") or 0)
-        except (TypeError, ValueError):
-            done = 0
-        if done == seq:
-            out = {
-                "ok": bool(last.get("ok")),
-                "good": bool(last.get("good")),
-                "side": side_u,
-                "action": action_s,
-                "id": cid,
-                "seq": seq,
-                "connected": bool(last.get("connected")),
-                "cal": int(last.get("cal") or 0),
-                "active": int(last.get("active") or cid),
-                "color": last,
-            }
-            out.update(_prefeeder_color_reading(last))
-            return out
-        time.sleep(0.12)
-    out = {
-        "ok": False,
-        "error": "Timeout esperando resultado de color.",
-        "side": side_u,
-        "action": action_s,
-        "id": cid,
-        "seq": seq,
-        "connected": bool(last.get("connected")),
-        "cal": int(last.get("cal") or 0),
-        "color": last,
-    }
-    out.update(_prefeeder_color_reading(last))
-    return out
 
 
 def _prefeeder_side_idle_ok(block: dict | None) -> bool:
@@ -5396,7 +5255,6 @@ def _public_machine_state() -> dict:
         }
     state["checklist_log"] = _checklist_log_read()
     state["checklist_meta"] = {
-        "color_labels": list(CHECKLIST_COLOR_LABELS),
         "holgura_ref": CHECKLIST_HOLGURA_REF,
         "holgura_limit_cm": CHECKLIST_HOLGURA_LIMIT_CM,
         "max_travel_mm": _checklist_max_travel_mm(),
@@ -5405,12 +5263,6 @@ def _public_machine_state() -> dict:
         "max_cycles": CHECKLIST_MAX_CYCLES,
         "pasos": 7,
     }
-    # Normaliza flags de color para la HMI.
-    ch_pub = state.get("checklist")
-    if isinstance(ch_pub, dict):
-        ch_pub = dict(ch_pub)
-        ch_pub["colores_ok"] = _checklist_color_flags(ch_pub.get("colores_ok"))
-        state["checklist"] = ch_pub
     state["mantenimiento_log"] = _mant_log_read()
     state["prefeeder"] = _prefeeder_public_summary()
     state["plc_outputs"] = _plc_mirror_public()
@@ -8568,7 +8420,6 @@ def _checklist_blank() -> dict:
         "actuadores_max_pending": False,
         "actuadores_mm_l": None,
         "actuadores_mm_r": None,
-        "colores_ok": [False] * CHECKLIST_COLOR_COUNT,
         "piezas_cortadas": False,
         "mm_l": None,
         "mm_r": None,
@@ -8579,14 +8430,6 @@ def _checklist_blank() -> dict:
         "recorrido_ok": False,
         "alimentador_ok": False,
     }
-
-
-def _checklist_color_flags(raw=None) -> list:
-    src = raw if isinstance(raw, (list, tuple)) else []
-    out = []
-    for i in range(CHECKLIST_COLOR_COUNT):
-        out.append(bool(src[i]) if i < len(src) else False)
-    return out
 
 
 def _checklist_max_travel_mm() -> float | None:
@@ -10424,11 +10267,6 @@ def _checklist_holgura(_data=None) -> tuple[bool, str]:
     return True, "Holgura confirmada."
 
 
-def _checklist_color_saltar(_data=None) -> tuple[bool, str]:
-    """Legado: colores ya no forman parte del checklist."""
-    return False, "Los colores ya no forman parte del checklist. Usa Calibración."
-
-
 def _checklist_actuadores_reset_progress() -> None:
     _checklist_update(
         actuadores_deposit_ok=False,
@@ -10568,16 +10406,6 @@ def _checklist_actuadores_continuar(data=None) -> tuple[bool, str]:
         paso=6,
     )
     return True, "Medidas validadas."
-
-
-def _checklist_color_confirmar(data=None) -> tuple[bool, str]:
-    """Legado: colores ya no forman parte del checklist."""
-    return False, "Los colores ya no forman parte del checklist. Usa Calibración."
-
-
-def _checklist_color_continuar(_data=None) -> tuple[bool, str]:
-    """Legado: colores ya no forman parte del checklist."""
-    return False, "Los colores ya no forman parte del checklist. Usa Calibración."
 
 
 def _checklist_home_run() -> None:
@@ -11686,9 +11514,6 @@ _ROUTINE_ACTIONS = {
     "checklist_aire": _checklist_aire,
     "checklist_aire_continuar": _checklist_aire_continuar,
     "checklist_holgura": _checklist_holgura,
-    "checklist_color_confirmar": _checklist_color_confirmar,
-    "checklist_color_continuar": _checklist_color_continuar,
-    "checklist_color_saltar": _checklist_color_saltar,
     "checklist_home": _checklist_home,
     "checklist_recorrido": _checklist_recorrido,
     "checklist_eje_listo": _checklist_eje_listo,
@@ -12420,18 +12245,6 @@ def prefeeder_cmd():
                 if not in_cycle and not running and not rutina:
                     _prefeeder_set_feed_lock(True)
         return jsonify({"ok": ok, "op": op, "side": side, "on": on})
-    if op == "color_cmd":
-        action = str(body.get("action") or "").strip().lower()
-        side = str(body.get("side") or "").upper()
-        try:
-            color_id = int(body.get("id") or 0)
-        except (TypeError, ValueError):
-            color_id = 0
-        result = _prefeeder_color_cmd(side, action, color_id)
-        # 400 solo si la petición es inválida o no hay COM; NG de trigger va con ok/good.
-        if result.get("error") and not result.get("seq"):
-            return jsonify(result), 400
-        return jsonify(result)
     return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
 
 
