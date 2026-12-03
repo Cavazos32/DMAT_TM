@@ -191,5 +191,49 @@
     "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-03 13:41:18",
+    "resultado": "ok",
+    "ciclos_mant": 2439,
+    "ciclos_mant_r": 1479,
+    "ciclos_mant_l": 1558,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 410.0,
+    "mm_r": 410.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-03 13:58:35",
+    "resultado": "ok",
+    "ciclos_mant": 2451,
+    "ciclos_mant_r": 1490,
+    "ciclos_mant_l": 1569,
+    "modelo_id": "030-2780-1-A-T-TUBE-M",
+    "mm_l": 603.0,
+    "mm_r": 603.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-03 14:04:44",
+    "resultado": "ok",
+    "ciclos_mant": 2454,
+    "ciclos_mant_r": 1492,
+    "ciclos_mant_l": 1571,
+    "modelo_id": "030-2780-1-A-T-TUBE-M",
+    "mm_l": 603.0,
+    "mm_r": 603.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-03 15:20:26",
+    "resultado": "ok",
+    "ciclos_mant": 2534,
+    "ciclos_mant_r": 1526,
+    "ciclos_mant_l": 1650,
+    "modelo_id": "trial",
+    "mm_l": 710.0,
+    "mm_r": 710.0
   }
 ]

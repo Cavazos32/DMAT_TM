@@ -413,7 +413,12 @@ static void replyOk(const char* op, bool ok) {
 
 static void replyValveDone(bool ok) {
   bool grace = (uint32_t)(millis() - gBootMs) < PLC_BOOT_GRACE_MS;
-  uint8_t faults = grace ? 0 : reportableFaults();
+  /* Si el raw aún cambió (rebote al conmutar holder/encoder), no reportar
+   * fallas en este ack: evita E023 falso por flanco de la prueba temporal. */
+  uint8_t faults = 0;
+  if (!grace && gStableValid && readSensorsRaw() == gStable) {
+    faults = reportableFaults();
+  }
 
   Serial.print(F("{\"op\":\"valve\",\"ok\":"));
   printBool(ok);

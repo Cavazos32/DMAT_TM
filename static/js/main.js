@@ -1169,36 +1169,15 @@
             : !!(enc.L && enc.L.laser === true);
         setRecoverySensorEl(els.recoverySensorR, onR, mode);
         setRecoverySensorEl(els.recoverySensorL, onL, mode);
-        const cont = els.recoveryActions
-          ? els.recoveryActions.querySelector('[data-recovery="manguera"]')
-          : null;
-        const purgaBtn = els.recoveryActions
-          ? els.recoveryActions.querySelector('[data-recovery="purga_start"]')
+        const piezasBtn = els.recoveryActions
+          ? els.recoveryActions.querySelector('[data-recovery="piezas"]')
           : null;
         const lasersClear = !onR && !onL;
-        const confirmed =
-          !!els.recoveryModal &&
-          els.recoveryModal.dataset.sensorsConfirmed === "1";
-        // Confirmar sensores: ambos Apagado. Purgar: solo tras confirmar.
-        if (cont) cont.disabled = busy || !lasersClear || confirmed;
-        if (purgaBtn) {
-          purgaBtn.disabled = busy || !confirmed || !lasersClear;
-        }
-        if (confirmed && !lasersClear && els.recoveryModal) {
-          els.recoveryModal.dataset.sensorsConfirmed = "";
-          if (purgaBtn) purgaBtn.disabled = true;
-          if (cont) cont.disabled = busy || !lasersClear;
-          // Silencioso: no saturar el log de eventos.
-          fetch("/api/action", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              block: "operacion_manual",
-              action: "recovery_invalidate_sensors",
-            }),
-          }).catch(function () {
-            /* ignore */
-          });
+        const enError =
+          !!els.recoveryModal && els.recoveryModal.dataset.enError === "1";
+        // Paso 2: Confirmar solo con ambos láseres Apagado (arranca purga).
+        if (piezasBtn) {
+          piezasBtn.disabled = busy || !!enError || !lasersClear;
         }
         if (mode === "material") {
           const sel = els.recoveryActions
@@ -1332,8 +1311,8 @@
         ]
       : [
           ["error", "Reset"],
-          ["piezas", "Confirmar"],
-          ["manguera", "Sensores y purga"],
+          ["piezas", "Confirmar sensores"],
+          ["manguera", "Confirmar sensores"],
           ["purga", "Purga"],
           ["purga_error", "Error de purga"],
           ["listo", "Listo"],
@@ -1347,6 +1326,7 @@
     }
     if (idx < 0) return "";
     // error y liberar comparten el paso 1 en material.
+    // Común: piezas/manguera = 2; purga/purga_error = 3; listo = 4.
     const num =
       material && (step === "error" || step === "liberar")
         ? 1
@@ -1360,8 +1340,16 @@
                 : step === "listo"
                   ? 5
                   : idx + 1
-          : idx + 1;
-    const total = material ? 5 : 5;
+          : step === "error"
+            ? 1
+            : step === "piezas" || step === "manguera"
+              ? 2
+              : step === "purga" || step === "purga_error"
+                ? 3
+                : step === "listo"
+                  ? 4
+                  : idx + 1;
+    const total = material ? 5 : 4;
     return "Paso " + num + " de " + total;
   }
 
@@ -1503,9 +1491,6 @@
     const grippersOpened = !!(
       els.recoveryModal && els.recoveryModal.dataset.grippersOpened === "1"
     );
-    const sensorsConfirmed = !!(
-      els.recoveryModal && els.recoveryModal.dataset.sensorsConfirmed === "1"
-    );
     const enError =
       els.recoveryModal && els.recoveryModal.dataset.enError === "1";
     if (step === "error" || step === "liberar") {
@@ -1570,31 +1555,20 @@
       renderMaterialSelectActions(busy);
       return;
     }
-    if (step === "piezas") {
+    if (step === "piezas" || step === "manguera") {
       const required = recoveryActionsGroup("required", "Recuperación");
+      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
       const resetBtn = recoveryPrimaryButton("Reset", "btn-reset", "reset");
       resetBtn.disabled = true;
       required.appendChild(resetBtn);
-      const conf = recoveryPrimaryButton("Confirmar", "btn-start", "piezas");
-      conf.disabled = !!busy || !!enError;
-      required.appendChild(conf);
-      els.recoveryActions.appendChild(required);
-      return;
-    }
-    if (step === "manguera") {
-      const required = recoveryActionsGroup("required", "Retirar material");
-      const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
-      const cont = recoveryPrimaryButton(
+      const conf = recoveryPrimaryButton(
         "Confirmar sensores apagados",
         "btn-start",
-        "manguera"
+        "piezas"
       );
-      // Confirmar solo cuando el poll confirme láseres Apagado.
-      cont.disabled = true;
-      const purgaBtn = recoveryPrimaryButton("Purgar", "btn-start", "purga_start");
-      purgaBtn.disabled = !!busy || !sensorsConfirmed;
-      required.appendChild(cont);
-      required.appendChild(purgaBtn);
+      // Habilita el poll cuando ambos láseres estén Apagado; arranca purga.
+      conf.disabled = true;
+      required.appendChild(conf);
       const safe = recoveryPrimaryButton(
         busy ? "Zona segura… espera" : "Zona segura",
         "btn-secondary recovery-helper-btn",
@@ -1627,7 +1601,11 @@
       }
       const required = recoveryActionsGroup("required", "Reintentar");
       required.appendChild(
-        recoveryPrimaryButton("Reintentar sensores", "btn-start", "purga_retry")
+        recoveryPrimaryButton(
+          "Volver a confirmar sensores",
+          "btn-start",
+          "purga_retry"
+        )
       );
       els.recoveryActions.appendChild(required);
       return;
@@ -1771,11 +1749,13 @@
     const kind = String(rec.kind || "");
     const sensorGuide =
       "1. Retira el material hasta apagar ambos sensores láser. " +
-      "2. Pulsa Confirmar sensores apagados. " +
-      "3. Luego pulsa Purgar.";
+      "2. Pulsa Confirmar. " +
+      "3. No introduzcas las manos: la purga arranca sola.";
     const stepGuideRaw = String(rec.guide || "").trim();
     const stepGuide =
-      viewStep === "piezas" && kind !== "material" ? sensorGuide : stepGuideRaw;
+      (viewStep === "piezas" || viewStep === "manguera") && kind !== "material"
+        ? sensorGuide
+        : stepGuideRaw;
     const stepMeta = recoveryStepMeta(kind, viewStep);
     if (els.recoveryStepLabel) {
       if (stepMeta && viewStep !== "purga") {
@@ -1854,8 +1834,8 @@
       kind === "holgura" && (viewStep === "error" || viewStep === "liberar");
     const showSensors =
       !showHolguraGuide &&
-      (viewStep === "manguera" ||
-        (viewStep === "piezas" && kind !== "material") ||
+      (((viewStep === "piezas" || viewStep === "manguera") &&
+        kind !== "material") ||
         (kind === "material" &&
           (viewStep === "seleccionar" || viewStep === "purga_error")));
     if (els.recoveryModal) {
@@ -2834,7 +2814,7 @@
       habilitar_lado: "Seleccionar lado",
       posicion_inicial: "Posición inicial",
       charola_vacia: "Charola vacía",
-      recovery_confirm_piezas: "Confirmar recuperación",
+      recovery_confirm_piezas: "Confirmar sensores apagados",
       recovery_confirm_manguera: "Confirmar sensores apagados",
       recovery_invalidate_sensors: "Invalidar sensores",
       recovery_purga_start: "Purgar",
@@ -2864,7 +2844,8 @@
         name;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
-      btn.textContent = base + (on ? " · Encendido" : " · Apagado");
+      if (!on) btn.classList.remove("is-vivid");
+      btn.textContent = base;
       btn.title = on
         ? "Clic para apagar llamada " + base
         : "Clic para encender llamada " + base;
@@ -2873,6 +2854,7 @@
     document.querySelectorAll("[data-andon-mute-buzzer]").forEach(function (btn) {
       btn.classList.toggle("is-active", muted);
       btn.setAttribute("aria-pressed", muted ? "true" : "false");
+      if (!muted) btn.classList.remove("is-vivid");
       btn.textContent = muted ? "Unmute Buzzer" : "Mute Buzzer";
     });
   }
@@ -3207,13 +3189,7 @@
   function fillOnePortSelect(mod) {
     const select = mod.select();
     if (!select) return;
-    let current = serialUi.assign[mod.key] || "";
-    // COM ausente → Sin puerto (sin opciones fantasma).
-    if (current && !portIsPresent(current)) {
-      current = "";
-      serialUi.assign[mod.key] = "";
-      if (serialUi.online[mod.key]) delete serialUi.online[mod.key];
-    }
+    const current = serialUi.assign[mod.key] || "";
     select.innerHTML = "";
     const none = document.createElement("option");
     none.value = "";
@@ -3225,6 +3201,13 @@
       opt.textContent = port.label;
       select.appendChild(opt);
     });
+    // COM asignado pero temporalmente ausente: conservar y etiquetar.
+    if (current && !portIsPresent(current)) {
+      const ghost = document.createElement("option");
+      ghost.value = current;
+      ghost.textContent = current + " — ausente";
+      select.appendChild(ghost);
+    }
     select.value = current;
     if (select.value !== current) select.value = "";
   }
@@ -3253,11 +3236,7 @@
       return;
     }
     const assign = serialUi.assign[mod.key] || "";
-    if (!assign || !portIsPresent(assign)) {
-      if (assign) {
-        serialUi.assign[mod.key] = "";
-        if (serialUi.online[mod.key]) delete serialUi.online[mod.key];
-      }
+    if (!assign) {
       if (mod.required) {
         setModuleLinkState(
           mod,
@@ -3267,6 +3246,16 @@
       } else {
         setModuleLinkState(mod, "offline", "Offline · sin puerto (opcional).");
       }
+      return;
+    }
+    // Asignación conservada con COM temporalmente ausente.
+    if (!portIsPresent(assign)) {
+      const online = serialUi.online[mod.key];
+      const extra =
+        online && online.port === assign && online.message
+          ? " — " + online.message
+          : " — COM ausente";
+      setModuleLinkState(mod, "error", "Error · " + assign + extra);
       return;
     }
     const online = serialUi.online[mod.key];
@@ -3417,6 +3406,10 @@
   if (els.selectAndonPort) els.selectAndonPort.addEventListener("change", saveSerialPorts);
   if (els.selectPrefeederPort) els.selectPrefeederPort.addEventListener("change", saveSerialPorts);
 
+  // Alineado con app._MOTION_DIAG_TEST_TIMEOUT_MS (candado + status + reapertura).
+  const MOTION_COM_TEST_MS = 22000;
+  const DEFAULT_COM_TEST_MS = 16000;
+
   async function testModuleCom(moduleName) {
     const mod = SERIAL_MODULES.find(function (item) { return item.key === moduleName; });
     if (!mod) return;
@@ -3427,9 +3420,10 @@
     if (button) button.disabled = true;
     setLinkStatus(statusEl, "Probando…", null);
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    // Backend Motion: intento corto (~2.5 s) + reapertura (~5 s). Margen de red.
+    const timeoutMs =
+      moduleName === "motion" ? MOTION_COM_TEST_MS : DEFAULT_COM_TEST_MS;
     const timer = controller
-      ? setTimeout(function () { controller.abort(); }, 16000)
+      ? setTimeout(function () { controller.abort(); }, timeoutMs)
       : null;
     try {
       const res = await fetch("/api/serial/test", {
@@ -3450,12 +3444,26 @@
         paintAllModuleStatus();
         fetchState();
       } else {
+        const errMsg =
+          data.error ||
+          data.detail ||
+          (data.diag === "absent"
+            ? "COM ausente."
+            : data.diag === "busy"
+              ? "Puerto ocupado."
+              : data.diag === "open_error"
+                ? "Error al abrir el puerto."
+                : data.diag === "wrong_mcu"
+                  ? "MCU incorrecto."
+                  : data.diag === "timeout"
+                    ? "Timeout de respuesta."
+                    : "Sin respuesta.");
         serialUi.online[moduleName] = {
           port: serialUi.assign[moduleName] || "",
           ok: false,
-          message: data.error || "Sin respuesta.",
+          message: errMsg,
         };
-        showComErrorInBanner(data.error || "El puerto no respondió.");
+        showComErrorInBanner(errMsg);
         paintAllModuleStatus();
       }
     } catch (err) {

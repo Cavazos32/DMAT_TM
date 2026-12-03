@@ -11,7 +11,7 @@
  *   error / tecnico = LED rojo + buzzer
  *   falta_material / materialista = LED amarillo
  *   jefe            = buzzer
- *   terminado       = LED verde parpadeando + buzzer
+ *   terminado       = LED verde parpadeando + buzzer (~10 s)
  *   presostato HIGH = LED rojo + buzzer (prioridad)
  *   mute_buzzer     = silencia solo el buzzer (LEDs siguen)
  */
@@ -21,6 +21,7 @@
 
 static const uint32_t PARAM_SERIAL_BAUD = 115200;
 static const uint32_t PARAM_BLINK_MS = 500;
+static const uint32_t PARAM_TERMINADO_BUZZ_MS = 10000;
 
 static const int PIN_LED_GREEN = 16;
 static const int PIN_LED_YELLOW = 17;
@@ -50,6 +51,7 @@ static const uint8_t kStateCount = sizeof(kStateName) / sizeof(kStateName[0]);
 
 static uint8_t gState = ANDON_SIMPLE;
 static bool gBuzzerMuted = false;
+static uint32_t gTerminadoSinceMs = 0;
 static char gSerialLine[96];
 static size_t gSerialLineLen = 0;
 
@@ -111,7 +113,7 @@ static void applyIndicators() {
     buzz = true;
   } else if (gState == ANDON_TERMINADO) {
     blink_green = true;
-    buzz = true;
+    buzz = (millis() - gTerminadoSinceMs) < PARAM_TERMINADO_BUZZ_MS;
   } else if (
       gState == ANDON_FALTA_MATERIAL || gState == ANDON_MATERIALISTA) {
     yellow = true;
@@ -157,6 +159,9 @@ static void handleSerialLine(char* line) {
     if ((uint8_t)next != gState) {
       /* Nueva condición: el buzzer vuelve a poder sonar hasta un mute nuevo. */
       gBuzzerMuted = false;
+      if ((uint8_t)next == ANDON_TERMINADO) {
+        gTerminadoSinceMs = millis();
+      }
     }
     gState = (uint8_t)next;
     if (gState == ANDON_SIMPLE) gBuzzerMuted = false;

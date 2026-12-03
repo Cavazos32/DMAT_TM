@@ -1,7 +1,7 @@
 {
   "ms_holder_enc_stable": 50,
   "ms_after_feed": 100,
-  "ms_lm_at_cut": 150,
+  "ms_lm_at_cut": 100,
   "ms_lm_at_discharge": 20,
   "ms_cutter_on": 120,
   "ms_after_cutter": 50,
@@ -21,7 +21,7 @@
   "holder_before_cut": true,
   "encoder_before_cut": false,
   "cantidad": 2,
-  "numero_modelo": "030-6670-TUBE-M",
-  "longitud_modelo_mm": 410.0,
-  "modelo_desc": "WIP, 7113-500009 (.410)"
+  "numero_modelo": "030-2780-1-A-T-TUBE-M",
+  "longitud_modelo_mm": 603.0,
+  "modelo_desc": "WIP, 7113-500009 (.603)"
 }

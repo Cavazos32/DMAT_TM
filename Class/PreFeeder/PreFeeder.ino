@@ -331,6 +331,11 @@ static void FeedingMode(uint32_t nowMs) {
     }
   }
 
+  // Cilindro = interlock de nivel: cerrado → suelta fault sin esperar Reset HMI.
+  // Holgura/tensión siguen enclavadas hasta clear_fault (Reset).
+  if (fault == FAULT_CYLINDER && !s.cylinderOpen)
+    fault = FAULT_NONE;
+
   // Reset HMI: limpia fault si ya no aplica; también reintenta empty-idle.
   // tryClearFault mira el nivel del pin, no el flanco latcheado.
   if (gClearFaultReq) {

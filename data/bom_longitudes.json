@@ -898,5 +898,10 @@
     "item": "030-1740-1-A-T-TUBE1-M",
     "desc": "WIP, 7113-500009 (.050)",
     "longitud": 50
+  },
+  {
+    "item": "trial",
+    "desc": "trial",
+    "longitud": 710
   }
 ]

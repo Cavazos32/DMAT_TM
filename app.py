@@ -128,6 +128,14 @@ _motion_serial = None
 # Tras Monitor Serial / Access denied: forzar cierre y reabrir en el próximo envío.
 _MOTION_NEED_REOPEN = False
 _MOTION_LAST_SEND_REASON = ""
+# Último diagnóstico de _check_module_link (Probar / checklist COM).
+_LAST_MODULE_LINK_DIAG: dict = {"module": "", "diag": "", "detail": ""}
+# Presupuesto de prueba Motion (diagnóstico): candado + status + reapertura.
+# La HMI debe usar el mismo valor (+ margen de red) al abortar fetch.
+_MOTION_DIAG_LOCK_WAIT_S = 2.0
+_MOTION_DIAG_STATUS_S = 2.5
+_MOTION_DIAG_REOPEN_STATUS_S = 5.0
+_MOTION_DIAG_TEST_TIMEOUT_MS = 22000
 _serial_cfg_lock = threading.Lock()
 _serial_cfg = {
     "motion": "",
@@ -1989,12 +1997,14 @@ def _close_motion_serial() -> None:
 def _motion_settle_after_open(ser, budget_s: float = 2.0) -> None:
     """Tras open: si el CP210x reinició el ESP, espera boot; si no, sale pronto.
 
-    Si el MCU está en bucle Guru Meditation, falla con mensaje claro (unplug USB).
+    Si el MCU está en bucle Guru Meditation o flash vacía/corrupta
+    (invalid header 0xffffffff), falla con mensaje claro.
     """
     deadline = time.time() + max(0.3, float(budget_s))
     idle_deadline = time.time() + 0.2
     saw_boot = False
     panic_hits = 0
+    bad_flash_hits = 0
     carry = bytearray()
     while time.time() < deadline:
         line = _read_serial_line(ser, 0.05, carry)
@@ -2013,6 +2023,15 @@ def _motion_settle_after_open(ser, budget_s: float = 2.0) -> None:
                 raise OSError(
                     "Motion en bucle de pánico (Guru Meditation). "
                     "Desconecta y vuelve a conectar el USB de Motion."
+                )
+            continue
+        # Flash vacía/corrupta: el bootloader repite invalid header y nunca arranca app.
+        if "invalid header" in low or "0xffffffff" in low:
+            bad_flash_hits += 1
+            if bad_flash_hits >= 4:
+                raise OSError(
+                    "Motion sin firmware válido (flash vacía o corrupta). "
+                    "Reflashea el MCU Motion por USB; Probar no lo recupera."
                 )
             continue
         if '"op":"boot"' in line or (
@@ -2247,7 +2266,7 @@ def _match_listed_port(value: str, ports: list[dict]) -> str:
 
 
 def _online_snapshot(listed: list[dict] | None = None) -> dict:
-    """Estado online en memoria. Si se pasa la lista COM, quita ok de puertos ausentes."""
+    """Estado online en memoria. COM ausente: conserva asignación y marca ok=False."""
     present = None
     if listed is not None:
         present = {_port_compare_key(p["device"]) for p in listed if p.get("device")}
@@ -2260,10 +2279,22 @@ def _online_snapshot(listed: list[dict] | None = None) -> dict:
                     raw.pop(which, None)
                     changed = True
                     continue
-                port_key = _port_compare_key(str(item.get("port") or ""))
-                if not port_key or port_key not in present:
+                port = str(item.get("port") or "").strip()
+                port_key = _port_compare_key(port)
+                if not port_key:
                     raw.pop(which, None)
                     changed = True
+                    continue
+                if port_key not in present:
+                    # Conservar entrada; solo indicar ausencia.
+                    msg = f"{port} ausente."
+                    if item.get("ok") or str(item.get("message") or "") != msg:
+                        raw[which] = {
+                            "port": port,
+                            "ok": False,
+                            "message": msg,
+                        }
+                        changed = True
             if changed:
                 _serial_cfg["online"] = raw
         return {k: dict(v) for k, v in raw.items() if isinstance(v, dict)}
@@ -2310,48 +2341,51 @@ def _set_module_online(which: str, *, ok: bool, message: str) -> None:
 
 
 def _ports_for_ui() -> list[dict]:
-    """Solo COM detectados ahora. Si no aparece, el módulo queda en Sin puerto."""
+    """COM detectados ahora. Las asignaciones ausentes se conservan aparte."""
     return _list_com_ports()
 
 
 def _accept_assigned_port(raw: str, listed: list[dict], previous: str = "") -> str:
-    """Acepta únicamente un COM presente en la lista actual."""
-    del previous  # ya no se conservan asignaciones fantasma
+    """Acepta COM listado; si desapareció temporalmente, conserva la asignación previa."""
     text = str(raw or "").strip()
     if not text:
         return ""
-    return _match_listed_port(text, listed)
+    matched = _match_listed_port(text, listed)
+    if matched:
+        return matched
+    prev = str(previous or "").strip()
+    # Mismo COM ya asignado pero ausente de la lista → conservar.
+    if prev and _port_compare_key(prev) == _port_compare_key(text):
+        return prev
+    return ""
 
 
 def _prune_missing_serial_assignments(listed: list[dict]) -> bool:
-    """Si un COM guardado ya no está detectado, lo limpia a Sin puerto."""
-    motion = _serial_port("motion")
-    plc = _serial_port("plc")
-    andon = _serial_port("andon")
-    prefeeder = _serial_port("prefeeder")
-    next_motion = _accept_assigned_port(motion, listed)
-    next_plc = _accept_assigned_port(plc, listed)
-    next_andon = _accept_assigned_port(andon, listed)
-    next_prefeeder = _accept_assigned_port(prefeeder, listed)
-    if (
-        next_motion == motion
-        and next_plc == plc
-        and next_andon == andon
-        and next_prefeeder == prefeeder
-    ):
-        return False
-    with _serial_cfg_lock:
-        andon_disabled = bool(_serial_cfg.get("andon_disabled"))
-        checklist_bypass = bool(_serial_cfg.get("checklist_bypass"))
-    _save_serial_cfg(
-        next_motion,
-        next_plc,
-        next_andon,
-        andon_disabled,
-        checklist_bypass,
-        next_prefeeder,
-    )
-    return True
+    """Si un COM asignado no está detectado, marca ausente sin borrar la asignación."""
+    changed = False
+    for which in ("motion", "plc", "andon", "prefeeder"):
+        port = _serial_port(which)
+        if not port:
+            continue
+        if _match_listed_port(port, listed):
+            continue
+        msg = f"{port} ausente."
+        with _serial_cfg_lock:
+            online = dict(_serial_cfg.get("online") or {})
+            cur = online.get(which) if isinstance(online.get(which), dict) else {}
+            need = (
+                bool(cur.get("ok"))
+                or str(cur.get("port") or "") != port
+                or str(cur.get("message") or "") != msg
+            )
+        if not need:
+            continue
+        try:
+            _set_module_online(which, ok=False, message=msg)
+            changed = True
+        except OSError:
+            pass
+    return changed
 
 
 def _save_serial_cfg(
@@ -2560,6 +2594,8 @@ _PF_SERIAL_REPLY_S = 6.0
 _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
 # Fallas de campo: en Reset basta clear físico. Estabilizar es de Iniciar/Reanudar.
 _PF_FIELD_FAULTS = frozenset({"E093", "E095", "E096", "E098", "E099", "E100"})
+_PF_CYLINDER_CODES = frozenset({"E093", "E096"})
+_PF_WATCH_LOCK = threading.Lock()
 _RECOVERY_LINK_SOFT_RESET = frozenset({
     "E017", "E018", "E019",
     "E041", "E042", "E043",
@@ -4050,13 +4086,48 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
 
 
 def _prefeeder_maybe_clear_idle_error() -> None:
-    """Ya no limpia sola: tras cualquier error el operador debe Reset y luego purga."""
-    return
+    """Cilindro en idle: si ya cerró, quita el error de máquina (sin Reset/purga)."""
+    global _PF_ERROR_LATCH
+    with _STATE_LOCK:
+        if (
+            _MACHINE_STATE.get("ciclo_en_curso")
+            or _MACHINE_STATE.get("estado") == "running"
+            or bool(_MACHINE_STATE.get("rutina"))
+            or _LOT.get("active")
+            or _LOT.get("tray_wait")
+        ):
+            return
+        code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        rec = dict(_MACHINE_STATE.get("recovery") or {})
+        rec_code = str(rec.get("code") or "").strip()
+        in_error = _MACHINE_STATE.get("estado") == "error"
+        if not in_error and not code and not (rec.get("active") and rec_code):
+            return
+        probe = code or rec_code
+        codes = set(error_codes.codes_from_text(probe) or [])
+        if not codes and probe:
+            codes.add(probe.upper())
+        # Solo auto-limpia fallas de cilindro; holgura/tensión siguen Reset.
+        if not codes or not codes <= _PF_CYLINDER_CODES:
+            return
+        _MACHINE_STATE["ciclo_error"] = ""
+        _MACHINE_STATE["post_error_purga"] = False
+        _MACHINE_STATE["estado"] = "idle"
+        _MACHINE_STATE["estado_label"] = "En espera"
+        _MACHINE_STATE["mensaje"] = ""
+        _MACHINE_STATE["recovery"] = _recovery_blank()
+    _PF_ERROR_LATCH = False
+    _andon_publish_from_state()
 
 
 def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
     if not sig:
         return
+    # Relleno manual (force_feed): no enclavar HMI por cilindro abierto a propósito.
+    if set(sig) <= _PF_CYLINDER_CODES:
+        with _PF_MANUAL_HOLD_LOCK:
+            if _PF_MANUAL_HOLD["L"] or _PF_MANUAL_HOLD["R"]:
+                return
     primary, msg = _machine_fault_message(sig)
     with _STATE_LOCK:
         existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
@@ -4117,32 +4188,47 @@ def _prefeeder_drain_pf_fault_lines() -> None:
 
 def _prefeeder_watch_once() -> None:
     global _pf_last_fault_sig, _PF_ERROR_LATCH
-    if not _serial_port("prefeeder"):
-        _pf_last_fault_sig = ()
-        _PF_ERROR_LATCH = False
+    # Un solo hilo a la vez: evita doble evento (watch loop + /api/state).
+    if not _PF_WATCH_LOCK.acquire(blocking=False):
         return
-    st = _prefeeder_refresh_cache()
-    _prefeeder_drain_pf_fault_lines()
-    if not st:
-        return
-    sig = _prefeeder_fault_sig(st)
-    with _STATE_LOCK:
-        in_error = _MACHINE_STATE.get("estado") == "error"
-        had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
-        rec_active = bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
-    if sig != _pf_last_fault_sig:
-        if sig:
+    try:
+        if not _serial_port("prefeeder"):
+            _pf_last_fault_sig = ()
+            _PF_ERROR_LATCH = False
+            return
+        st = _prefeeder_refresh_cache()
+        _prefeeder_drain_pf_fault_lines()
+        if not st:
+            return
+        sig = _prefeeder_fault_sig(st)
+        with _STATE_LOCK:
+            in_error = _MACHINE_STATE.get("estado") == "error"
+            had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
+            rec_active = bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
+            rec_code = str(
+                ((_MACHINE_STATE.get("recovery") or {}).get("code") or "")
+            ).strip()
+        if sig != _pf_last_fault_sig:
+            if sig:
+                _PF_ERROR_LATCH = True
+                _prefeeder_raise_fault(sig)
+            else:
+                _PF_ERROR_LATCH = False
+                if in_error or had_code or rec_active:
+                    _prefeeder_maybe_clear_idle_error()
+            _pf_last_fault_sig = sig
+        elif sig and not in_error and not had_code and not rec_active:
+            # Fault vigente sin error de máquina (p. ej. limpiaron UI a mano).
             _PF_ERROR_LATCH = True
             _prefeeder_raise_fault(sig)
-        else:
-            _PF_ERROR_LATCH = False
-            if in_error:
-                _prefeeder_maybe_clear_idle_error()
-        _pf_last_fault_sig = sig
-    elif sig and not in_error and not had_code and not rec_active:
-        # Fault vigente sin error de máquina (p. ej. limpiaron UI a mano).
-        _PF_ERROR_LATCH = True
-        _prefeeder_raise_fault(sig)
+        elif (
+            not sig
+            and (in_error or had_code or (rec_active and rec_code))
+        ):
+            # Falla física ya no reportada: limpia idle (cilindro) si aplica.
+            _prefeeder_maybe_clear_idle_error()
+    finally:
+        _PF_WATCH_LOCK.release()
 
 
 def _prefeeder_watch_loop() -> None:
@@ -4354,7 +4440,7 @@ def _prefeeder_public_summary() -> dict:
 
 
 def _prefeeder_maybe_refresh_ui() -> None:
-    """Refuerzo en /api/state si el hilo de vigilancia va retrasado."""
+    """Refuerzo de espejo en /api/state. Las fallas las levanta el watch loop."""
     global _PF_UI_REFRESH_AT
     if not _prefeeder_required():
         return
@@ -4362,7 +4448,7 @@ def _prefeeder_maybe_refresh_ui() -> None:
     if now - _PF_UI_REFRESH_AT < 0.6:
         return
     _PF_UI_REFRESH_AT = now
-    _prefeeder_watch_once()
+    _prefeeder_refresh_cache()
 
 
 def _prefeeder_boot_lock() -> None:
@@ -4482,67 +4568,234 @@ def _status_module(replies) -> str:
 
 
 
+def _motion_replies_look_like_bad_flash(replies) -> bool:
+    """True si el RX es bucle de bootloader (flash vacía), no app Motion."""
+    hits = 0
+    for raw in replies or []:
+        low = str(raw or "").lower()
+        if "invalid header" in low or "0xffffffff" in low:
+            hits += 1
+            if hits >= 3:
+                return True
+        if "spifast_flash_boot" in low.replace(" ", "") or "spi_fast_flash_boot" in low:
+            hits += 1
+            if hits >= 3:
+                return True
+    return False
+
+
+def _motion_link_classify_open_fail(reason: str) -> str:
+    """Clasifica fallo de apertura/envío Motion para el diagnóstico de Probar."""
+    low = str(reason or "").lower()
+    if "guru meditation" in low or "storeprohibited" in low:
+        return "open_error"
+    if "flash" in low or "invalid header" in low or "0xffffffff" in low or "reflashea" in low:
+        return "open_error"
+    if "ocupado" in low or "busy" in low:
+        return "busy"
+    if (
+        "access is denied" in low
+        or "permission" in low
+        or "could not open port" in low
+        or "file not found" in low
+        or "no such file" in low
+        or "cannot find the file" in low
+        or "el sistema no puede encontrar" in low
+    ):
+        if "file not found" in low or "no such file" in low or "cannot find" in low:
+            return "absent"
+        return "open_error"
+    if not str(reason or "").strip():
+        return "timeout"
+    return "open_error"
+
+
 def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> tuple[bool, str]:
-    """True si el COM elegido responde y es el módulo pedido."""
+    """True si el COM elegido responde y es el módulo pedido.
+
+    Con status_timeout_s (Probar/checklist): diagnóstico acotado, sin colgarse en
+    ciclo activo; un reintento con reapertura solo si la máquina está inactiva.
+    Sin status_timeout_s (arranque de ciclo): una sola consulta larga; sin reintentos.
+    """
+    global _LAST_MODULE_LINK_DIAG
+    _LAST_MODULE_LINK_DIAG = {"module": which, "diag": "", "detail": ""}
+
     if which == "motion":
         missing_port, wrong, silent = "E041", "E042", "E043"
-        if not _serial_port("motion"):
+        port = _serial_port("motion")
+        if not port:
+            _LAST_MODULE_LINK_DIAG.update(
+                diag="missing_port",
+                detail="No hay puerto seleccionado.",
+            )
             return False, missing_port
-        # Ciclo/arranque: hasta 90 s (init CAN). Probar en UI: timeout corto.
-        motion_timeout = 90.0 if status_timeout_s is None else float(status_timeout_s)
-        if status_timeout_s is not None:
-            # status es inmediato si el MCU vive. Handle zombie: intento corto + reapertura.
+        listed = _list_com_ports()
+        if not _match_listed_port(port, listed):
+            _LAST_MODULE_LINK_DIAG.update(
+                diag="absent",
+                detail=f"{port} ausente. Se conserva la asignación; reconecta el USB.",
+            )
+            return False, silent
+
+        # Ciclo/arranque: hasta 90 s (init CAN). Probar en UI: presupuesto corto.
+        if status_timeout_s is None:
             sent = _send_motion_serial(
                 ['{"op":"status"}'],
-                line_timeout_s=min(2.5, motion_timeout),
+                line_timeout_s=90.0,
                 reply_until_op="status",
             )
-            if _status_module(sent.get("replies")) != "motion":
-                sent = _send_motion_serial(
-                    ['{"op":"status"}'],
-                    line_timeout_s=min(5.0, motion_timeout),
-                    reply_until_op="status",
-                    force_reopen=True,
-                )
         else:
-            sent = _send_motion_serial(
-                ['{"op":"status"}'],
-                line_timeout_s=motion_timeout,
-                reply_until_op="status",
+            budget = max(1.0, float(status_timeout_s))
+            owner = _motion_owner_busy()
+            # Diagnóstico de solo lectura: terminar si hay ciclo/rutina (no cancelarlo).
+            if owner:
+                _LAST_MODULE_LINK_DIAG.update(diag="busy", detail=owner)
+                return False, silent
+
+            def _diag_status(*, force_reopen: bool, wait_s: float) -> dict:
+                return _send_motion_serial(
+                    ['{"op":"status"}'],
+                    line_timeout_s=min(wait_s, budget),
+                    reply_until_op="status",
+                    force_reopen=force_reopen,
+                    lock_timeout_s=_MOTION_DIAG_LOCK_WAIT_S,
+                )
+
+            sent = _diag_status(force_reopen=False, wait_s=_MOTION_DIAG_STATUS_S)
+            if sent.get("busy"):
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag="busy",
+                    detail=str(sent.get("reason") or "Motion ocupado."),
+                )
+                return False, silent
+
+            found = _status_module(sent.get("replies"))
+            if found == "motion":
+                _LAST_MODULE_LINK_DIAG.update(diag="ok", detail="")
+                return True, ""
+            if found:
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag="wrong_mcu",
+                    detail=f"El puerto respondió como {found}.",
+                )
+                return False, wrong
+
+            # Abrió/candado libre pero sin status válido: un reintento con reapertura
+            # solo con máquina inactiva (ya comprobado arriba).
+            if not sent.get("sent"):
+                reason = str(sent.get("reason") or _MOTION_LAST_SEND_REASON or "")
+                diag = _motion_link_classify_open_fail(reason)
+                # Ausente/ocupado duro: no reabrir.
+                if diag in ("absent", "busy"):
+                    _LAST_MODULE_LINK_DIAG.update(
+                        diag=diag,
+                        detail=reason or "No se pudo usar el puerto de Motion.",
+                    )
+                    return False, silent
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag=diag,
+                    detail=reason or "Error al abrir el puerto de Motion.",
+                )
+
+            sent = _diag_status(force_reopen=True, wait_s=_MOTION_DIAG_REOPEN_STATUS_S)
+            if sent.get("busy"):
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag="busy",
+                    detail=str(sent.get("reason") or "Motion ocupado."),
+                )
+                return False, silent
+            if not sent.get("sent"):
+                reason = str(sent.get("reason") or _MOTION_LAST_SEND_REASON or "")
+                diag = _motion_link_classify_open_fail(reason)
+                if "Guru Meditation" in reason:
+                    _LAST_MODULE_LINK_DIAG.update(diag="open_error", detail=reason)
+                else:
+                    _LAST_MODULE_LINK_DIAG.update(
+                        diag=diag,
+                        detail=reason or "Error al reabrir el puerto de Motion.",
+                    )
+                return False, silent
+
+            found = _status_module(sent.get("replies"))
+            if found == "motion":
+                _LAST_MODULE_LINK_DIAG.update(diag="ok", detail="")
+                return True, ""
+            if found:
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag="wrong_mcu",
+                    detail=f"El puerto respondió como {found}.",
+                )
+                return False, wrong
+            if _motion_replies_look_like_bad_flash(sent.get("replies")):
+                _LAST_MODULE_LINK_DIAG.update(
+                    diag="open_error",
+                    detail=(
+                        "Motion sin firmware válido (flash vacía o corrupta). "
+                        "Reflashea el MCU Motion por USB; Probar no lo recupera."
+                    ),
+                )
+                return False, silent
+            _LAST_MODULE_LINK_DIAG.update(
+                diag="timeout",
+                detail="El puerto abrió pero no llegó un status válido de Motion.",
             )
+            return False, silent
+
     elif which == "plc":
         missing_port, wrong, silent = "E017", "E018", "E019"
         if not _serial_port("plc"):
+            _LAST_MODULE_LINK_DIAG.update(diag="missing_port", detail="")
             return False, missing_port
         sent = _send_plc_serial(['{"op":"status"}'])
     elif which == "andon":
         missing_port, wrong, silent = "E070", "E071", "E072"
         if not _serial_port("andon"):
+            _LAST_MODULE_LINK_DIAG.update(diag="missing_port", detail="")
             return False, missing_port
         sent = _send_andon_serial(['{"op":"status"}'])
     elif which == "prefeeder":
         missing_port, wrong, silent = "E090", "E091", "E092"
         if not _serial_port("prefeeder"):
+            _LAST_MODULE_LINK_DIAG.update(diag="missing_port", detail="")
             return False, missing_port
         # Maestro por COM + lados activos por WiFi. Probar Online ≠ solo serial.
         st = _prefeeder_refresh_cache()
         if not st:
+            _LAST_MODULE_LINK_DIAG.update(diag="timeout", detail="")
             return False, silent
         if st.get("mcu") != "prefeeder":
+            _LAST_MODULE_LINK_DIAG.update(diag="wrong_mcu", detail="")
             return False, wrong
         side_codes = _prefeeder_side_link_codes(st)
         if side_codes:
+            _LAST_MODULE_LINK_DIAG.update(diag="timeout", detail="")
             return False, side_codes[0]
+        _LAST_MODULE_LINK_DIAG.update(diag="ok", detail="")
         return True, ""
     else:
         return False, "E070"
+
     if not sent.get("sent"):
+        if which == "motion" and "Guru Meditation" in _MOTION_LAST_SEND_REASON:
+            _LAST_MODULE_LINK_DIAG.update(
+                diag="open_error",
+                detail=_MOTION_LAST_SEND_REASON,
+            )
+        elif not _LAST_MODULE_LINK_DIAG.get("diag"):
+            _LAST_MODULE_LINK_DIAG.update(diag="timeout", detail=str(sent.get("reason") or ""))
         return False, silent
     found = _status_module(sent.get("replies"))
     if found == which:
+        _LAST_MODULE_LINK_DIAG.update(diag="ok", detail="")
         return True, ""
     if found:
+        _LAST_MODULE_LINK_DIAG.update(
+            diag="wrong_mcu",
+            detail=f"El puerto respondió como {found}.",
+        )
         return False, wrong
+    if not _LAST_MODULE_LINK_DIAG.get("diag"):
+        _LAST_MODULE_LINK_DIAG.update(diag="timeout", detail="")
     return False, silent
 
 def _links_ready_for_cycle() -> tuple[bool, str]:
@@ -4696,6 +4949,7 @@ def _send_motion_serial(
     on_line=None,
     *,
     force_reopen: bool = False,
+    lock_timeout_s: float | None = None,
 ):
     port = _serial_port("motion")
     if not port:
@@ -4716,7 +4970,12 @@ def _send_motion_serial(
     replies = []
     global _motion_serial, _MOTION_NEED_REOPEN, _MOTION_LAST_SEND_REASON
     _MOTION_LAST_SEND_REASON = ""
-    acquired = _serial_lock.acquire(blocking=not nonblocking)
+    if nonblocking:
+        acquired = _serial_lock.acquire(blocking=False)
+    elif lock_timeout_s is not None:
+        acquired = _serial_lock.acquire(timeout=max(0.0, float(lock_timeout_s)))
+    else:
+        acquired = _serial_lock.acquire(blocking=True)
     if not acquired:
         _MOTION_LAST_SEND_REASON = "Motion ocupado."
         return {"sent": False, "reason": "Motion ocupado.", "replies": [], "busy": True}
@@ -5199,6 +5458,7 @@ def _andon_publish_from_state() -> None:
         _andon_attempted = desired
     sent = _send_andon_serial([_compact({"op": "set_state", "state": desired})])
     accepted = False
+    reply_muted = None
     if sent.get("sent"):
         for raw in sent.get("replies") or []:
             try:
@@ -5211,9 +5471,15 @@ def _andon_publish_from_state() -> None:
                 and msg.get("state") == desired
             ):
                 accepted = True
+                # El MCU limpia mute al cambiar de estado; espejar en HMI.
+                if "buzzer_muted" in msg:
+                    reply_muted = bool(msg.get("buzzer_muted"))
                 break
     if accepted:
         _andon_state_sent = desired
+        if reply_muted is not None:
+            with _STATE_LOCK:
+                _MACHINE_STATE["andon_buzzer_muted"] = reply_muted
         return
     _push_event(error_codes.format_message("E072"), "error")
 
@@ -6186,41 +6452,23 @@ def _cycle_set_holder_encoder(
     expected_extra: dict | None = None,
     cycle_fail: bool = True,
 ) -> tuple[bool, str | None]:
-    """Aplica holder/encoder dual (juntos o por separado) y confirma espejo."""
+    """Aplica holder/encoder en una sola orden (mismo patrón que pinzas en paso 4)."""
     expected = {"holder": bool(holder), "encoder": bool(encoder)}
     if expected_extra:
         expected.update(expected_extra)
     settle = max(0, int(settle_ms))
-
-    if holder == encoder:
-        ok_hw, code = _plc_accept_valve(
-            _cycle_plc_send(
-                {
-                    "op": "valve",
-                    "name": "holder_encoder",
-                    "on": bool(holder),
-                    "settle_ms": settle,
-                }
-            ),
-            expected,
-        )
-    else:
-        ok_hw, code = _plc_accept_valve(
-            _cycle_plc_send({"op": "valve", "name": "holder", "on": bool(holder)}),
-            None,
-        )
-        if ok_hw:
-            ok_hw, code = _plc_accept_valve(
-                _cycle_plc_send(
-                    {
-                        "op": "valve",
-                        "name": "encoder",
-                        "on": bool(encoder),
-                        "settle_ms": settle,
-                    }
-                ),
-                expected,
-            )
+    # Una sola trama: evita estado intermedio holder≠encoder (prueba temporal / before_cut).
+    ok_hw, code = _plc_accept_valve(
+        _cycle_plc_send(
+            {
+                "op": "valve",
+                "holder": bool(holder),
+                "encoder": bool(encoder),
+                "settle_ms": settle,
+            }
+        ),
+        expected,
+    )
     if not ok_hw:
         if cycle_fail and code:
             _cycle_fail(code)
@@ -8463,8 +8711,8 @@ def _cycle_reset_error() -> tuple[bool, str]:
                 "mensaje": err_fixed,
                 "guide": (
                     "1. Retira el material hasta apagar ambos sensores láser. "
-                    "2. Pulsa Confirmar sensores apagados. "
-                    "3. Luego pulsa Purgar."
+                    "2. Pulsa Confirmar. "
+                    "3. No introduzcas las manos: la purga arranca sola."
                 ),
             }
         _set_machine_ui(
@@ -10111,9 +10359,24 @@ def _checklist_com_probe_one(which: str) -> dict:
             "port": "",
             "message": msg,
         }
-    ok, code = _check_module_link(which, status_timeout_s=15.0)
+    probe_timeout = (
+        max(1.0, _MOTION_DIAG_TEST_TIMEOUT_MS / 1000.0 - 2.0)
+        if which == "motion"
+        else 15.0
+    )
+    ok, code = _check_module_link(which, status_timeout_s=probe_timeout)
     if not ok:
         err = error_codes.format_message(code)
+        diag = dict(_LAST_MODULE_LINK_DIAG or {})
+        detail = str(diag.get("detail") or "").strip()
+        kind = str(diag.get("diag") or "").strip()
+        if which == "motion" and detail:
+            if kind == "absent":
+                err = detail
+            elif kind == "busy":
+                err = detail
+            elif kind in ("open_error", "timeout", "wrong_mcu"):
+                err = detail if kind != "wrong_mcu" else err
         try:
             _set_module_online(which, ok=False, message=err)
         except OSError:
@@ -10125,6 +10388,7 @@ def _checklist_com_probe_one(which: str) -> dict:
             "port": port,
             "message": err,
             "code": code,
+            "diag": kind,
         }
     msg = f"{which.upper()} en {port} en línea."
     try:
@@ -10818,17 +11082,12 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
         return False, "Todavía hay un error activo. Pulsa Reset."
     if rec.get("step") == "error":
         return False, "Todavía hay un error activo. Pulsa Reset."
-    _recovery_set(step="manguera", lm_at_park=False, sensors_confirmed=False)
-    _recovery_set_guide(
-        "1. Retira el material hasta apagar ambos sensores láser. "
-        "2. Pulsa Confirmar sensores apagados. "
-        "3. Luego pulsa Purgar."
-    )
-    _set_machine_ui(
-        mensaje=_recovery_banner_hint(),
-        estado_label="Recuperación",
-    )
-    return True, "Confirma sensores láser."
+    if not _recovery_lasers_clear_now():
+        _recovery_set(sensors_confirmed=False)
+        return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
+    # Paso 2 confirma láseres OFF y arranca purga; paso 3 = purgando (manos fuera).
+    _recovery_set(lm_at_park=False, sensors_confirmed=True)
+    return _recovery_start_auto_purga()
 
 
 def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
@@ -11180,13 +11439,13 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
     _cycle_plc_send({"op": "all_off"})
     _purga_finish(True)
     if user_cancel:
-        back = "seleccionar" if material else "manguera"
+        back = "seleccionar" if material else "piezas"
         _recovery_set(step=back, busy=False, sensors_confirmed=False)
         _recovery_set_guide(
             "Purga detenida. Revisa la selección y pulsa Continuar."
             if material
             else (
-                "Purga detenida. Confirma sensores apagados y pulsa Purgar para reintentar."
+                "Purga detenida. Retira material hasta Apagado y vuelve a Confirmar."
             )
         )
         _set_machine_ui(
@@ -11306,7 +11565,7 @@ def _recovery_auto_purga_run() -> None:
 
 
 def _recovery_start_auto_purga() -> tuple[bool, str]:
-    """Arranca la purga automática post-error (desde manguera o Retry)."""
+    """Arranca la purga automática post-error (tras confirmar sensores en paso 2)."""
     if _MACHINE_STATE.get("estado") == "error" or _MACHINE_STATE.get("ciclo_error"):
         return False, "Todavía hay un error activo."
     if _MACHINE_STATE.get("rutina") == "purga":
@@ -11314,10 +11573,18 @@ def _recovery_start_auto_purga() -> tuple[bool, str]:
     ready, err = _require_links()
     if not ready:
         return False, err
+    if not _recovery_lasers_clear_now():
+        _recovery_set(step="piezas", busy=False, sensors_confirmed=False)
+        _recovery_set_guide(
+            "1. Retira el material hasta apagar ambos sensores láser. "
+            "2. Pulsa Confirmar. "
+            "3. No introduzcas las manos: la purga arranca sola."
+        )
+        return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
     _enable_feeder_for_purga()
     _ROUTINE.pop("purga_user_cancel", None)
     label, aviso = _purga_continuar_banner()
-    _recovery_set(step="purga", busy=True, sensors_confirmed=False)
+    _recovery_set(step="purga", busy=True, sensors_confirmed=True)
     _set_routine_ui(
         rutina="purga",
         rutina_fase="segura",
@@ -11330,36 +11597,30 @@ def _recovery_start_auto_purga() -> tuple[bool, str]:
     ok, start_err = _start_routine(_recovery_auto_purga_run)
     if not ok:
         _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
-        _recovery_set(step="purga_error", busy=False)
+        _recovery_set(step="piezas", busy=False, sensors_confirmed=False)
         _recovery_set_guide(
-            _purga_error_action_guide(
-                "",
-                fallback="No se pudo iniciar la purga. Revisa y pulsa Retry.",
-            )
+            "1. Retira el material hasta apagar ambos sensores láser. "
+            "2. Pulsa Confirmar. "
+            "3. No introduzcas las manos: la purga arranca sola."
         )
         return False, start_err
     return True, "Purga automática iniciada."
 
 
 def _recovery_confirm_manguera(_data=None) -> tuple[bool, str]:
-    """Confirma láseres OFF. No inicia la purga: habilita Purgar."""
+    """Compat: confirma láseres e inicia purga (mismo efecto que paso 2)."""
     rec = _recovery_get()
     if not rec.get("active"):
         return False, "No hay una recuperación en curso."
     if rec.get("kind") == "material":
         return False, "En recuperación de material usa Seleccionar lado y Continuar."
-    if rec.get("step") != "manguera":
-        return False, "Primero confirma que las piezas están bien."
+    if rec.get("step") not in ("manguera", "piezas"):
+        return False, "Primero limpia el error con Reset."
     if not _recovery_lasers_clear_now():
-        _recovery_set(sensors_confirmed=False)
+        _recovery_set(step="piezas", sensors_confirmed=False)
         return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
     _recovery_set(sensors_confirmed=True)
-    _recovery_set_guide(
-        "Sensores confirmados apagados. Pulsa Purgar para iniciar la limpieza. "
-        "Si algún láser se enciende otra vez, vuelve a confirmar."
-    )
-    _set_machine_ui(mensaje=_recovery_banner_hint(), estado_label="Recuperación")
-    return True, "Sensores confirmados. Pulsa Purgar."
+    return _recovery_start_auto_purga()
 
 
 def _recovery_invalidate_sensors(_data=None) -> tuple[bool, str]:
@@ -11367,37 +11628,36 @@ def _recovery_invalidate_sensors(_data=None) -> tuple[bool, str]:
     rec = _recovery_get()
     if not rec.get("active") or rec.get("kind") == "material":
         return False, "No aplica."
-    if rec.get("step") != "manguera":
+    if rec.get("step") not in ("piezas", "manguera"):
         return False, "No aplica en este paso."
     if not rec.get("sensors_confirmed"):
         return True, ""
-    _recovery_set(sensors_confirmed=False)
+    _recovery_set(step="piezas", sensors_confirmed=False)
     _recovery_set_guide(
-        "1. Retira el material hasta apagar ambos sensores láser. "
-        "2. Pulsa Confirmar sensores apagados. "
-        "3. Luego pulsa Purgar."
+        "Los láseres detectaron material otra vez. "
+        "Retíralo hasta Apagado y vuelve a Confirmar."
     )
     return True, "Confirmación invalidada."
 
 
 def _recovery_purga_start(_data=None) -> tuple[bool, str]:
-    """Arranca la purga automática solo tras confirmar sensores apagados."""
+    """Compat: arranca purga si sensores OK (ruta principal es Confirmar en paso 2)."""
     rec = _recovery_get()
     if not rec.get("active"):
         return False, "No hay una recuperación en curso."
     if rec.get("kind") == "material":
         return False, "En recuperación de material usa Continuar tras seleccionar el lado."
-    if rec.get("step") not in ("manguera", "purga_error"):
+    if rec.get("step") not in ("piezas", "manguera", "purga_error"):
         return False, "Primero confirma los sensores apagados."
-    if rec.get("step") == "manguera" and not rec.get("sensors_confirmed"):
-        return False, "Primero pulsa Confirmar sensores apagados."
     if not _recovery_lasers_clear_now():
-        _recovery_set(sensors_confirmed=False, step="manguera")
+        _recovery_set(sensors_confirmed=False, step="piezas")
         _recovery_set_guide(
-            "Los láseres volvieron a detectar material. "
-            "Retíralo hasta Apagado y vuelve a confirmar."
+            "1. Retira el material hasta apagar ambos sensores láser. "
+            "2. Pulsa Confirmar. "
+            "3. No introduzcas las manos: la purga arranca sola."
         )
         return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
+    _recovery_set(sensors_confirmed=True)
     return _recovery_start_auto_purga()
 
 
@@ -11431,10 +11691,9 @@ def _recovery_safe_zone_run() -> None:
         )
     else:
         _recovery_set_guide(
-            "Zona segura lista. Retira el material hasta Apagado, "
-            "confirma sensores y pulsa Purgar."
+            "Zona segura lista. Retira material hasta Apagado y pulsa Confirmar."
         )
-        _recovery_set(sensors_confirmed=False)
+        _recovery_set(step="piezas", sensors_confirmed=False)
     _set_machine_ui(mensaje=_recovery_banner_hint())
 
 
@@ -11442,7 +11701,7 @@ def _recovery_safe_zone(_data=None) -> tuple[bool, str]:
     rec = _recovery_get()
     if not rec.get("active"):
         return False, "No hay una recuperación en curso."
-    if rec.get("step") != "manguera":
+    if rec.get("step") not in ("piezas", "manguera"):
         return False, "Zona segura aplica en el paso de sensores láser."
     if rec.get("busy"):
         return False, "Espera a que termine Zona segura."
@@ -11451,7 +11710,7 @@ def _recovery_safe_zone(_data=None) -> tuple[bool, str]:
     ready, err = _require_links()
     if not ready:
         return False, err
-    _recovery_set(busy=True)
+    _recovery_set(busy=True, step="piezas")
     ok, start_err = _start_routine(_recovery_safe_zone_run)
     if not ok:
         _recovery_set(busy=False)
@@ -11469,15 +11728,15 @@ def _recovery_retry_purga(_data=None) -> tuple[bool, str]:
         return _recovery_material_continue(_data)
     if rec.get("step") != "purga_error":
         return False, "Retry aplica cuando la purga automática falló."
-    # Vuelve al paso de sensores; no relanza la purga sin confirmar.
-    _recovery_set(step="manguera", busy=False, sensors_confirmed=False)
+    # Error de purga → regresa al paso 2 (sensores + confirmar).
+    _recovery_set(step="piezas", busy=False, sensors_confirmed=False)
     _recovery_set_guide(
         "1. Retira el material hasta apagar ambos sensores láser. "
-        "2. Pulsa Confirmar sensores apagados. "
-        "3. Luego pulsa Purgar."
+        "2. Pulsa Confirmar. "
+        "3. No introduzcas las manos: la purga arranca sola."
     )
     _set_machine_ui(estado_label="Recuperación", mensaje=_recovery_banner_hint())
-    return True, "Confirma sensores y pulsa Purgar."
+    return True, "Vuelve a confirmar sensores."
 
 
 def _recovery_cancel_purga(_data=None) -> tuple[bool, str]:
@@ -11505,11 +11764,13 @@ def _recovery_cancel_purga(_data=None) -> tuple[bool, str]:
             pass
         return True, "Deteniendo purga…"
     _cycle_plc_send({"op": "all_off"})
-    back = "seleccionar" if rec.get("kind") == "material" else "manguera"
+    back = "seleccionar" if rec.get("kind") == "material" else "piezas"
     _recovery_set(step=back, busy=False, sensors_confirmed=False)
-    if back == "manguera":
+    if back == "piezas":
         _recovery_set_guide(
-            "Purga detenida. Confirma sensores apagados y pulsa Purgar para reintentar."
+            "1. Retira el material hasta apagar ambos sensores láser. "
+            "2. Pulsa Confirmar. "
+            "3. No introduzcas las manos: la purga arranca sola."
         )
         _set_machine_ui(
             estado_label="Recuperación",
@@ -12387,7 +12648,6 @@ def prefeeder_cmd():
         if ok:
             with _PF_MANUAL_HOLD_LOCK:
                 _PF_MANUAL_HOLD[side] = on
-                other = "R" if side == "L" else "L"
                 any_hold = _PF_MANUAL_HOLD["L"] or _PF_MANUAL_HOLD["R"]
             if not on and not any_hold:
                 with _STATE_LOCK:
@@ -12396,6 +12656,8 @@ def prefeeder_cmd():
                     rutina = bool(_MACHINE_STATE.get("rutina"))
                 if not in_cycle and not running and not rutina:
                     _prefeeder_set_feed_lock(True)
+                # Al soltar el relleno: si el cilindro sigue abierto, evaluar error.
+                _prefeeder_watch_once()
         return jsonify({"ok": ok, "op": op, "side": side, "on": on})
     return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
 
@@ -12509,7 +12771,17 @@ def serial_module_test():
             }
         )
     # ---
-    ok, code = _check_module_link(which, status_timeout_s=15.0)
+    # Motion: presupuesto acotado (candado + status + 1 reapertura). HMI alineada.
+    probe_timeout = (
+        max(1.0, _MOTION_DIAG_TEST_TIMEOUT_MS / 1000.0 - 2.0)
+        if which == "motion"
+        else 15.0
+    )
+    ok, code = _check_module_link(which, status_timeout_s=probe_timeout)
+    diag = dict(_LAST_MODULE_LINK_DIAG or {})
+    diag_kind = str(diag.get("diag") or "").strip()
+    diag_detail = str(diag.get("detail") or "").strip()
+    timeout_ms = _MOTION_DIAG_TEST_TIMEOUT_MS if which == "motion" else None
     if not ok:
         err = error_codes.format_message(code)
         # PreAlimentador: puede fallar L y R a la vez — mostrar ambos.
@@ -12518,11 +12790,43 @@ def serial_module_test():
             if side_codes:
                 code = side_codes[0]
                 err = error_codes.format_messages(side_codes)
-        elif which == "motion" and "Guru Meditation" in _MOTION_LAST_SEND_REASON:
-            err = (
-                "Motion en bucle de pánico (Guru Meditation). "
-                "Desconecta y vuelve a conectar el USB de Motion; no hace falta desconectar los demás."
-            )
+        elif which == "motion":
+            reason_blob = f"{_MOTION_LAST_SEND_REASON} {diag_detail}"
+            if "Guru Meditation" in reason_blob:
+                err = (
+                    "Motion en bucle de pánico (Guru Meditation). "
+                    "Desconecta y vuelve a conectar el USB de Motion; "
+                    "no hace falta desconectar los demás."
+                )
+                diag_kind = "open_error"
+            elif (
+                "flash" in reason_blob.lower()
+                or "invalid header" in reason_blob.lower()
+                or "reflashea" in reason_blob.lower()
+            ):
+                err = (
+                    diag_detail
+                    if "Reflashea" in diag_detail or "reflashea" in diag_detail.lower()
+                    else (
+                        "Motion sin firmware válido (flash vacía o corrupta). "
+                        "Reflashea el MCU Motion por USB; Probar no lo recupera."
+                    )
+                )
+                diag_kind = "open_error"
+            elif diag_kind == "absent":
+                err = diag_detail or f"{_serial_port(which) or 'COM'} ausente."
+            elif diag_kind == "busy":
+                err = diag_detail or "Motion ocupado (ciclo o rutina en curso)."
+            elif diag_kind == "open_error":
+                err = diag_detail or "No se pudo abrir el puerto de Motion."
+            elif diag_kind == "wrong_mcu":
+                err = error_codes.format_message("E042")
+                if diag_detail:
+                    err = f"{err} {diag_detail}"
+            elif diag_kind == "timeout":
+                err = diag_detail or error_codes.format_message("E043")
+            elif diag_detail:
+                err = diag_detail
         try:
             _set_module_online(which, ok=False, message=err)
         except OSError:
@@ -12532,7 +12836,10 @@ def serial_module_test():
                 "ok": False,
                 "module": which,
                 "code": code,
+                "diag": diag_kind,
+                "detail": diag_detail,
                 "error": err,
+                "timeout_ms": timeout_ms,
                 "online": _online_snapshot(),
             }
         )
@@ -12552,6 +12859,8 @@ def serial_module_test():
             "module": which,
             "port": port,
             "message": msg,
+            "diag": "ok",
+            "timeout_ms": timeout_ms,
             "online": _online_snapshot(),
         }
     )
