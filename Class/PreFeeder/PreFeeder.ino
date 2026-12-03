@@ -3,6 +3,7 @@
 
 #include "config.h"
 #include "ErrorCode.h"
+#include "ColorApi.h"
 #include <HTTPClient.h>
 #include "MotorControl.h"
 #include <WiFi.h>
@@ -11,6 +12,7 @@
 
 struct SensorSnapshot {
   bool holguraOn = false;
+  bool tensionOn = false;   // límite de tensión activo
   bool cylinderOpen = false;
 };
 
@@ -26,6 +28,21 @@ struct StatusPod {
   uint8_t fault = FAULT_NONE;
   uint8_t cylinder = 0;
   uint8_t holgura = 0;
+  uint8_t tension = 0;
+  // ColorApi (pokayoke)
+  uint8_t colorConnected = 0;
+  uint8_t colorActive = 1;
+  uint16_t colorCal = 0;
+  uint16_t colorDone = 0;
+  uint8_t colorOp = 0;      // 1=select 2=calibrate 3=trigger
+  uint8_t colorOk = 0;
+  uint8_t colorGood = 0;
+  uint8_t colorLastValid = 0;
+  float colorR = 0, colorG = 0, colorB = 0;
+  float colorClear = 0, colorTransp = 0;
+  uint8_t colorRefValid = 0;
+  float colorRefR = 0, colorRefG = 0, colorRefB = 0;
+  float colorRefClear = 0, colorRefTransp = 0;
 };
 
 static FeedParams gFeed;
@@ -35,6 +52,11 @@ static volatile bool gCfgPollUrgent = false;
 static volatile bool gClearFaultReq = false;  // pulso desde maestro / Reset HMI
 static bool gForceFeed = false;  // HMI / maestro (set_force_feed)
 static bool gJogBtn = false;     // Botón físico JOG - L / JOG - R
+static ColorApi gColor;
+static uint16_t gColorDoneSeq = 0;
+static uint8_t gColorLastOp = 0;
+static bool gColorLastOk = false;
+static bool gColorLastGood = false;
 
 static FeedParams paramsNow() {
   FeedParams p = gFeed;
@@ -107,12 +129,16 @@ static SensorSnapshot gSnap;
 static uint32_t holgHighMs = 0;
 static uint32_t holgLowMs = 0;
 static bool holguraStableOn = false;
+static uint32_t tensHighMs = 0;
+static uint32_t tensLowMs = 0;
+static bool tensionStableOn = false;
 static bool sensorsReady = false;
 
 static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
   if (!sensorsReady) {
     pinMode(PIN_CYLINDER, INPUT_PULLDOWN);
     pinMode(PIN_HOLGURA, INPUT_PULLUP);
+    pinMode(PIN_TENSION, INPUT_PULLUP);
     sensorsReady = true;
   }
 
@@ -132,6 +158,18 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
     if (holgLowMs >= HOLGURA_OFF_STABLE_MS) holguraStableOn = false;
   }
   gSnap.holguraOn = holguraStableOn;
+
+  // Misma lógica de filtro que holgura; debounce simétrico 50 ms.
+  if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL) {
+    tensHighMs += dt;
+    tensLowMs = 0;
+    if (tensHighMs >= TENSION_STABLE_MS) tensionStableOn = true;
+  } else {
+    tensLowMs += dt;
+    tensHighMs = 0;
+    if (tensLowMs >= TENSION_STABLE_MS) tensionStableOn = false;
+  }
+  gSnap.tensionOn = tensionStableOn;
   return gSnap;
 }
 
@@ -201,6 +239,7 @@ static void tryClearFault(const SensorSnapshot& s) {
   if (fault == FAULT_NONE) return;
   if (fault == FAULT_CYLINDER && !s.cylinderOpen) fault = FAULT_NONE;
   else if (fault == FAULT_HOLGURA && s.holguraOn) fault = FAULT_NONE;
+  else if (fault == FAULT_TENSION && !s.tensionOn) fault = FAULT_NONE;
 }
 
 static void beginHolguraFeed(const SensorSnapshot& s) {
@@ -333,6 +372,10 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
   }
+  // Límite de tensión: al activarse (tras debounce) falla al instante.
+  if (fault == FAULT_NONE && s.tensionOn) {
+    enterFault(FAULT_TENSION);
+  }
 
   // JOG (HMI o botón).
   if (forceFeedActive()) {
@@ -369,16 +412,95 @@ static SemaphoreHandle_t statusMux = nullptr;
 static bool wifiUp = false;
 static uint32_t wifiRetryAt = 0;
 
+static uint16_t colorCalMask() {
+  uint16_t mask = 0;
+  for (int id = 1; id <= ColorApi::NUM_COLORES; id++) {
+    if (gColor.estaCalibrado(id)) mask |= (uint16_t)(1u << (id - 1));
+  }
+  return mask;
+}
+
+static void markStatusDirty() {
+  if (!statusMux) return;
+  if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
+    statusDirty = true;
+    xSemaphoreGive(statusMux);
+  }
+}
+
+// color_op: 1=select 2=calibrate 3=trigger.
+// Calibrar bloquea ~8–10 s (20×400 ms como sensorcolor 2); trigger ~0.3 s.
+static void runColorRequest(uint16_t seq, uint8_t op, uint8_t id) {
+  if (!seq || seq == gColorDoneSeq || op < 1 || op > 3) return;
+  bool ok = false;
+  bool good = false;
+  if (op == 1) {
+    ok = gColor.seleccionar(id);
+  } else if (op == 2) {
+    ok = gColor.calibrar(id);
+  } else {
+    if (!gColor.sensorConectado()) gColor.mantener();
+    if (!gColor.estaCalibrado(id) || !gColor.sensorConectado()) {
+      ok = false;
+      good = false;
+    } else {
+      good = gColor.trigger(id);
+      ok = true;
+    }
+  }
+  gColorDoneSeq = seq;
+  gColorLastOp = op;
+  gColorLastOk = ok;
+  gColorLastGood = good;
+  publishStatus();
+}
+
 static void publishStatus() {
   StatusPod n;
   n.fault = (uint8_t)fault;
   n.state = (uint8_t)pfResolveState(fault, feederDemand);
   n.cylinder = gSnap.cylinderOpen;
   n.holgura = gSnap.holguraOn;
+  n.tension = gSnap.tensionOn;
+  n.colorConnected = gColor.sensorConectado() ? 1 : 0;
+  n.colorActive = (uint8_t)gColor.colorActivo();
+  n.colorCal = colorCalMask();
+  n.colorDone = gColorDoneSeq;
+  n.colorOp = gColorLastOp;
+  n.colorOk = gColorLastOk ? 1 : 0;
+  n.colorGood = gColorLastGood ? 1 : 0;
+  n.colorLastValid = gColor.lastValid() ? 1 : 0;
+  n.colorR = gColor.lastR();
+  n.colorG = gColor.lastG();
+  n.colorB = gColor.lastB();
+  n.colorClear = gColor.lastClear();
+  n.colorTransp = gColor.lastTransp();
+  {
+    float rr = 0, rg = 0, rb = 0, rc = 0, rt = 0;
+    if (gColor.perfil(gColor.colorActivo(), rr, rg, rb, rc, rt)) {
+      n.colorRefValid = 1;
+      n.colorRefR = rr;
+      n.colorRefG = rg;
+      n.colorRefB = rb;
+      n.colorRefClear = rc;
+      n.colorRefTransp = rt;
+    }
+  }
   if (!statusMux) return;
   if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
     if (n.state != gStatus.state || n.fault != gStatus.fault || n.cylinder != gStatus.cylinder
-        || n.holgura != gStatus.holgura) {
+        || n.holgura != gStatus.holgura || n.tension != gStatus.tension
+        || n.colorConnected != gStatus.colorConnected || n.colorActive != gStatus.colorActive
+        || n.colorCal != gStatus.colorCal || n.colorDone != gStatus.colorDone
+        || n.colorOp != gStatus.colorOp || n.colorOk != gStatus.colorOk
+        || n.colorGood != gStatus.colorGood
+        || n.colorLastValid != gStatus.colorLastValid
+        || n.colorR != gStatus.colorR || n.colorG != gStatus.colorG || n.colorB != gStatus.colorB
+        || n.colorClear != gStatus.colorClear || n.colorTransp != gStatus.colorTransp
+        || n.colorRefValid != gStatus.colorRefValid
+        || n.colorRefR != gStatus.colorRefR || n.colorRefG != gStatus.colorRefG
+        || n.colorRefB != gStatus.colorRefB || n.colorRefClear != gStatus.colorRefClear
+        || n.colorRefTransp != gStatus.colorRefTransp) {
       gStatus = n;
       statusDirty = true;
     }
@@ -482,6 +604,12 @@ static void applyConfigJson(const String& body) {
     gClearFaultReq = true;
     gCfgPollUrgent = true;
   }
+  float colorSeqN = 0, colorOpN = 0, colorIdN = 0;
+  if (jsonNum(body, "color_seq", colorSeqN) && jsonNum(body, "color_op", colorOpN)) {
+    uint8_t cid = 1;
+    if (jsonNum(body, "color_id", colorIdN)) cid = (uint8_t)colorIdN;
+    runColorRequest((uint16_t)colorSeqN, (uint8_t)colorOpN, cid);
+  }
   clampFeed(next);
   if (!paramMux) return;
   if (xSemaphoreTake(paramMux, portMAX_DELAY)) {
@@ -498,7 +626,7 @@ static void applyConfigJson(const String& body) {
 static bool httpPostStatus(const StatusPod& pod) {
   const PfRunState state = (PfRunState)pod.state;
   String body;
-  body.reserve(220);
+  body.reserve(520);
   body += "{\"side\":\"";
   body += PF_SIDE_TAG;
   body += "\",\"state\":\"";
@@ -509,6 +637,46 @@ static bool httpPostStatus(const StatusPod& pod) {
   body += pod.cylinder ? "true" : "false";
   body += ",\"holgura\":";
   body += pod.holgura ? "true" : "false";
+  body += ",\"tension\":";
+  body += pod.tension ? "true" : "false";
+  body += "},\"color\":{\"connected\":";
+  body += pod.colorConnected ? "true" : "false";
+  body += ",\"active\":";
+  body += String(pod.colorActive);
+  body += ",\"cal\":";
+  body += String(pod.colorCal);
+  body += ",\"done\":";
+  body += String(pod.colorDone);
+  body += ",\"op\":";
+  body += String(pod.colorOp);
+  body += ",\"ok\":";
+  body += pod.colorOk ? "true" : "false";
+  body += ",\"good\":";
+  body += pod.colorGood ? "true" : "false";
+  body += ",\"last\":";
+  body += pod.colorLastValid ? "true" : "false";
+  body += ",\"r\":";
+  body += String(pod.colorR, 1);
+  body += ",\"g\":";
+  body += String(pod.colorG, 1);
+  body += ",\"b\":";
+  body += String(pod.colorB, 1);
+  body += ",\"clear\":";
+  body += String(pod.colorClear, 1);
+  body += ",\"transp\":";
+  body += String(pod.colorTransp, 1);
+  body += ",\"ref\":";
+  body += pod.colorRefValid ? "true" : "false";
+  body += ",\"ref_r\":";
+  body += String(pod.colorRefR, 1);
+  body += ",\"ref_g\":";
+  body += String(pod.colorRefG, 1);
+  body += ",\"ref_b\":";
+  body += String(pod.colorRefB, 1);
+  body += ",\"ref_clear\":";
+  body += String(pod.colorRefClear, 1);
+  body += ",\"ref_transp\":";
+  body += String(pod.colorRefTransp, 1);
   body += "}}";
 
   HTTPClient http;
@@ -574,6 +742,7 @@ static void netTask(void*) {
         nextCfgMs = now + (quickCfg ? 40u : 80u);
         httpGetConfig();
       }
+      gColor.mantener();
     }
     vTaskDelay(pdMS_TO_TICKS(40));
   }
@@ -582,10 +751,16 @@ static void netTask(void*) {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.printf("\nPF %s -> %s | JOG - %s GPIO %u\n", PF_SIDE_TAG, PF_MASTER_HOST, PF_SIDE_TAG,
-                (unsigned)PIN_JOG);
+  Serial.printf(
+      "\nPF %s -> %s | JOG GPIO %u | Tension GPIO %u | Color SDA%u SCL%u LED%u\n",
+      PF_SIDE_TAG, PF_MASTER_HOST, (unsigned)PIN_JOG, (unsigned)PIN_TENSION,
+      (unsigned)PIN_COLOR_SDA, (unsigned)PIN_COLOR_SCL, (unsigned)PIN_COLOR_LED);
   clampFeed(gFeed);
   motorsBegin();
+  if (!gColor.begin(PIN_COLOR_SDA, PIN_COLOR_SCL, PIN_COLOR_LED, COLOR_LED_ACTIVE_LOW))
+    Serial.println("[PF] ColorApi: sensor no detectado al arranque");
+  else
+    Serial.println("[PF] ColorApi listo");
   paramMux = xSemaphoreCreateMutex();
   statusMux = xSemaphoreCreateMutex();
   wifiStart();

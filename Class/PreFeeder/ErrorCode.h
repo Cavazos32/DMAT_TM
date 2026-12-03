@@ -7,6 +7,7 @@ enum SystemFault : uint8_t {
   FAULT_NONE = 0,
   FAULT_CYLINDER = 3,
   FAULT_HOLGURA = 6,
+  FAULT_TENSION = 7,  // límite de tensión / insuficiencia de holgura
 };
 
 // Estado que ve el maestro. Error gana sobre busy.
@@ -36,6 +37,7 @@ static inline const char* pfFaultName(SystemFault fault) {
   switch (fault) {
     case FAULT_CYLINDER: return "Cilindro";
     case FAULT_HOLGURA: return "Holgura";
+    case FAULT_TENSION: return "Tension";
     default: return "";
   }
 }

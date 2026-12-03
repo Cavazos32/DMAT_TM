@@ -73,6 +73,8 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E096 | PreAlimentador R | Error | Falla de cilindro. | Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo. |
 | E097 | PreAlimentador R | Comunicación | El lado no respondió. | Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión. |
 | E098 | PreAlimentador R | Error | Holgura no confirmada. | Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera. |
+| E099 | PreAlimentador L | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla. |
+| E100 | PreAlimentador R | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla. |
 
 ## 4. Guías por etapa y rutas existentes
 
@@ -91,7 +93,7 @@ Esta sección fija los textos de referencia que ya existen en la recuperación c
 | Purga cancelada | Purga cancelada. Puedes Confirmar para reintentar. | Retorno a sensores según lógica vigente. |
 | Listo | Purga terminada. Vuelve a la pantalla principal y pulsa Reanudar. Esta pieza no suma al contador. / Volver a la pantalla principal | Conservar conteo y estado del lote. |
 
-Skip conserva sus restricciones y registro de empleado. No habilitarlo con error activo ni movimiento de purga. Cerrar una ventana no limpia ni cancela una recuperación pendiente.
+Skip conserva registro de empleado y está disponible desde el error activo (y el resto de pasos de recuperación). No habilitarlo durante movimiento de purga. Cerrar una ventana no limpia ni cancela una recuperación pendiente.
 
 ### Textos Retry existentes
 

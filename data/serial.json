@@ -1,5 +1,5 @@
 {
-  "motion": "COM8",
+  "motion": "COM15",
   "plc": "COM16",
   "andon": "COM9",
   "prefeeder": "COM18",
@@ -7,9 +7,9 @@
   "checklist_bypass": true,
   "online": {
     "motion": {
-      "port": "COM8",
+      "port": "COM15",
       "ok": true,
-      "message": "MOTION en COM8 en l\u00ednea."
+      "message": "MOTION en COM15 en l\u00ednea."
     },
     "plc": {
       "port": "COM16",
@@ -24,7 +24,7 @@
     "prefeeder": {
       "port": "COM18",
       "ok": true,
-      "message": "Maestro en l\u00ednea; lados L/R con enlace."
+      "message": "Maestro en COM18 en l\u00ednea; lados L/R con enlace."
     }
   }
 }

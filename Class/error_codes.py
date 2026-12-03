@@ -68,6 +68,8 @@ CATALOG: dict[str, tuple[str, str]] = {
     "E096": ("PreAlimentador R", "Falla de cilindro."),
     "E097": ("PreAlimentador R", "El lado no respondió."),
     "E098": ("PreAlimentador R", "Holgura no confirmada."),
+    "E099": ("PreAlimentador L", "Insuficiencia de holgura para trabajar."),
+    "E100": ("PreAlimentador R", "Insuficiencia de holgura para trabajar."),
 }
 
 # Error | Comunicación — según ERRORS.md.
@@ -125,6 +127,8 @@ CLASSIFICATION: dict[str, str] = {
     "E096": "Error",
     "E097": "Comunicación",
     "E098": "Error",
+    "E099": "Error",
+    "E100": "Error",
 }
 
 # Acciones de operador: solo apartado de instrucciones (recovery.guide), nunca banner/caja.
@@ -167,9 +171,9 @@ INSTRUCTIONS: dict[str, str] = {
     "E044": "Verifica la posición indicada y el estado del drive; no retires material ni ordenes movimiento hasta validar una posición segura.",
     "E045": "Verifica por qué se detuvo la alimentación y que no exista una orden de paro activa.",
     "E046": "Consulta si existe un código específico activo; si no se identifica la causa, solicita revisión técnica.",
-    "E053": "Verifica el suministro derecho. Abre el aviso: Liberar → Inspección → Seleccionar lado → Continuar.",
-    "E054": "Verifica el suministro izquierdo. Abre el aviso: Liberar → Inspección → Seleccionar lado → Continuar.",
-    "E055": "Verifica el suministro de ambos lados. Abre el aviso: Liberar → Inspección → Seleccionar lado → Continuar.",
+    "E053": "Verifica el suministro derecho. Abre el aviso: Abrir grippers → Continuar → Inspección → Seleccionar lado → Continuar.",
+    "E054": "Verifica el suministro izquierdo. Abre el aviso: Abrir grippers → Continuar → Inspección → Seleccionar lado → Continuar.",
+    "E055": "Verifica el suministro de ambos lados. Abre el aviso: Abrir grippers → Continuar → Inspección → Seleccionar lado → Continuar.",
     "E070": "Abre Conexión, selecciona el puerto de Andon y pulsa Probar.",
     "E071": "Abre Conexión, selecciona el puerto correcto de Andon y pulsa Probar.",
     "E072": "Abre Conexión y prueba el puerto de Andon; si persiste, solicita revisión.",
@@ -182,6 +186,8 @@ INSTRUCTIONS: dict[str, str] = {
     "E096": "Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo.",
     "E097": "Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión.",
     "E098": "Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera.",
+    "E099": "Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla.",
+    "E100": "Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla.",
 }
 
 _CODE_RE = re.compile(r"\bE\d{3}\b", re.IGNORECASE)
@@ -217,8 +223,10 @@ PLC_FAULT_FIELDS: tuple[tuple[str, str], ...] = (
 PFEEDER_FAULT_MAP: dict[tuple[str, int], str] = {
     ("L", 3): "E093",
     ("L", 6): "E095",
+    ("L", 7): "E099",
     ("R", 3): "E096",
     ("R", 6): "E098",
+    ("R", 7): "E100",
 }
 
 

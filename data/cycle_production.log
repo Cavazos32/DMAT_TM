@@ -3923,3 +3923,26 @@
 01/12/26 15:48:40.311 | QTY 002 | R001/L001 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
 01/12/26 15:48:40.427 | QTY 002 | R001/L001 | STEP 02 | Holder + encoder | PLC | 0.115 s | OK
 01/12/26 15:48:44.627 | QTY 002 | R001/L001 | STEP 03 | Alimentación L/R | MOTION | 4.199 s | ERROR | E033 Motion: Timeout de láser lado R.
+02/12/26 07:55:20.981 | QTY 002 | R000/L000 | STEP 00 | Sync config Motion→drives | MOTION | 0.460 s | OK
+02/12/26 07:55:21.129 | QTY 002 | R000/L000 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+02/12/26 07:55:21.255 | QTY 002 | R000/L000 | STEP 02 | Holder + encoder | PLC | 0.124 s | OK
+02/12/26 07:55:23.195 | QTY 002 | R000/L000 | STEP 03 | Alimentación L/R | MOTION | 1.939 s | OK
+02/12/26 07:55:23.322 | QTY 002 | R000/L000 | STEP 04 | Pinzas + antes de jalar | PLC | 0.126 s | OK
+02/12/26 07:55:24.034 | QTY 002 | R000/L000 | STEP 05 | LM cut | MODBUS_WRITES=2
+02/12/26 07:55:24.198 | QTY 002 | R000/L000 | STEP 05 | LM Guide — corte | MOTION | 0.875 s | OK
+02/12/26 07:55:24.800 | QTY 002 | R000/L000 | STEP 06 | Corte R/L | PLC | 0.243 s | OK
+02/12/26 07:55:24.800 | QTY 002 | R000/L000 | STEP 06 | LM cut2 | MODBUS_WRITES=2
+02/12/26 07:55:25.171 | QTY 002 | R000/L000 | STEP 06 | Corte R/L | PLC | 0.971 s | OK
+02/12/26 07:55:25.726 | QTY 002 | R000/L000 | COMPLETE | 0.000 s | FIRST
+02/12/26 07:55:25.727 | QTY 002 | R000/L000 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.555 s | OK
+02/12/26 07:55:26.517 | QTY 002 | R000/L000 | STEP 08 | ReleasePart home + blower | MOTION | 0.789 s | OK
+02/12/26 07:55:55.565 | QTY 002 | R001/L001 | STEP 00 | Sync config Motion→drives | MOTION | 0.467 s | OK
+02/12/26 07:55:55.684 | QTY 002 | R001/L001 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+02/12/26 07:55:55.801 | QTY 002 | R001/L001 | STEP 02 | Holder + encoder | PLC | 0.116 s | OK
+02/12/26 07:56:00.000 | QTY 002 | R001/L001 | STEP 03 | Alimentación L/R | MOTION | 4.197 s | ERROR | E033 Motion: Timeout de láser lado R.
+02/12/26 08:00:21.333 | QTY 002 | R001/L001 | STEP 00 | Sync config Motion→drives | MOTION | 0.464 s | OK
+02/12/26 08:00:21.802 | QTY 002 | R001/L001 | STEP 00 | Sync config Motion→drives | MOTION | 0.466 s | OK
+02/12/26 08:00:21.920 | QTY 002 | R001/L001 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+02/12/26 08:00:22.038 | QTY 002 | R001/L001 | STEP 02 | Holder + encoder | PLC | 0.117 s | OK
+02/12/26 08:00:26.254 | QTY 002 | R001/L001 | STEP 03 | Alimentación L/R | MOTION | 4.214 s | ERROR | E033 Motion: Timeout de láser lado R.
+02/12/26 08:31:57.627 | QTY 002 | R001/L001 | STEP 03 | Alimentación L/R | MOTION | 1895.556 s | ERROR | E093 PreAlimentador L: Falla de cilindro.

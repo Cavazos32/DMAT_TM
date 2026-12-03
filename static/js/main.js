@@ -128,6 +128,7 @@
     recoverySensors: document.getElementById("recoverySensors"),
     recoverySensorR: document.getElementById("recoverySensorR"),
     recoverySensorL: document.getElementById("recoverySensorL"),
+    recoveryHolguraSlot: document.getElementById("recoveryHolguraSlot"),
     recoveryActions: document.getElementById("recoveryActions"),
   };
 
@@ -480,41 +481,28 @@
     } else {
       els.statusBannerLabel.textContent = state.estado_label || "En espera";
     }
-    // Derecha: solo botón Abrir. Sin mensajes de secuencia. Aviso de manos bajo el estado.
+    // Detalle: sin duplicar poco material / catch-up (van solo en statusBannerLowMat).
+    // Durante recuperación: solo el error en el label + botón Abrir.
     if (els.statusBannerDetail) {
-      const handsWarn = !!state.rutina_manos && !showErrorLine;
-      let detail = handsWarn ? "NO INTRODUCIR MANOS" : "";
-      if (!detail && checklistBanner) {
+      const recoveryUi =
+        recoveryErrorActive || estado === "error" || !!state.post_error_purga;
+      const handsWarn =
+        !!state.rutina_manos && !showErrorLine && !recoveryUi;
+      let detail = "";
+      if (handsWarn) {
+        detail = "NO INTRODUCIR MANOS";
+      } else if (!recoveryUi && checklistBanner) {
         detail = "Completa la revisión para poder iniciar el ciclo.";
-      } else if (!detail && state.sin_material) {
+      } else if (!recoveryUi && state.sin_material) {
         detail = "Sin material";
-      } else if (!detail && state.catchup_side) {
-        detail =
-          state.catchup_notice ||
-          "Reponiendo lado " + String(state.catchup_side).toUpperCase() + " para empatar";
-      } else if (!detail && (state.single_side_active || state.poco_material)) {
-        const side =
-          String(state.single_side_active || "").toUpperCase() === "L"
-            ? "L"
-            : String(state.single_side_active || "").toUpperCase() === "R"
-              ? "R"
-              : "";
-        detail = side
-          ? "Producción con un solo lado · " + side + " activo"
-          : "Trabajando con poco material";
       }
       els.statusBannerDetail.textContent = detail;
-      els.statusBannerDetail.classList.toggle(
-        "is-warn",
-        handsWarn ||
-          !!state.poco_material ||
-          !!state.sin_material ||
-          !!state.single_side_active ||
-          !!state.catchup_side
-      );
+      els.statusBannerDetail.classList.toggle("is-warn", handsWarn || !!state.sin_material);
     }
     const lowMatEl = document.getElementById("statusBannerLowMat");
     if (lowMatEl) {
+      const recoveryUi =
+        recoveryErrorActive || estado === "error" || !!state.post_error_purga;
       const catchup = String(state.catchup_side || "").toUpperCase();
       const side =
         catchup === "L" || catchup === "R"
@@ -525,6 +513,7 @@
               ? "R"
               : "";
       const showLow =
+        !recoveryUi &&
         !!side &&
         !state.sin_material &&
         (!!state.catchup_side ||
@@ -535,7 +524,8 @@
       if (catchup === "L" || catchup === "R") {
         lowMatEl.textContent =
           state.catchup_notice ||
-          "Reponiendo lado " + catchup + " para empatar";
+          "Reponiendo lado " + catchup + " para empatar con " +
+            (catchup === "R" ? "L" : "R");
       } else {
         lowMatEl.textContent = side
           ? "Producción con un solo lado · " + side + " activo"
@@ -1148,7 +1138,21 @@
     recoveryPollBusy = true;
     try {
       const mode = String(els.recoveryModal.dataset.sensorMode || "");
-      if (mode === "laser" || mode === "material") {
+      if (mode === "holgura") {
+        try {
+          const res = await fetch("/api/prefeeder/status?force=1");
+          const data = await res.json();
+          if (data && data.ok && data.status) {
+            applyPrefeederStatus(data.status);
+          } else if (lastPrefeederStatus) {
+            syncChecklistHolguraIndicators(lastPrefeederStatus);
+          }
+        } catch (err) {
+          if (lastPrefeederStatus) {
+            syncChecklistHolguraIndicators(lastPrefeederStatus);
+          }
+        }
+      } else if (mode === "laser" || mode === "material") {
         const res = await fetch("/api/motion/status");
         const data = await res.json();
         const enc = (data && data.encoder) || {};
@@ -1168,8 +1172,34 @@
         const cont = els.recoveryActions
           ? els.recoveryActions.querySelector('[data-recovery="manguera"]')
           : null;
-        // Solo manguera genérica exige ambos Apagado.
-        if (cont) cont.disabled = busy || onR || onL;
+        const purgaBtn = els.recoveryActions
+          ? els.recoveryActions.querySelector('[data-recovery="purga_start"]')
+          : null;
+        const lasersClear = !onR && !onL;
+        const confirmed =
+          !!els.recoveryModal &&
+          els.recoveryModal.dataset.sensorsConfirmed === "1";
+        // Confirmar sensores: ambos Apagado. Purgar: solo tras confirmar.
+        if (cont) cont.disabled = busy || !lasersClear || confirmed;
+        if (purgaBtn) {
+          purgaBtn.disabled = busy || !confirmed || !lasersClear;
+        }
+        if (confirmed && !lasersClear && els.recoveryModal) {
+          els.recoveryModal.dataset.sensorsConfirmed = "";
+          if (purgaBtn) purgaBtn.disabled = true;
+          if (cont) cont.disabled = busy || !lasersClear;
+          // Silencioso: no saturar el log de eventos.
+          fetch("/api/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              block: "operacion_manual",
+              action: "recovery_invalidate_sensors",
+            }),
+          }).catch(function () {
+            /* ignore */
+          });
+        }
         if (mode === "material") {
           const sel = els.recoveryActions
             ? els.recoveryActions.querySelector("[data-recovery-side-select]")
@@ -1180,21 +1210,48 @@
               )
             : null;
           if (sel) {
-            Array.prototype.forEach.call(sel.options, function (opt) {
-              const v = String(opt.value || "").toUpperCase();
-              if (v === "R") opt.disabled = !onR;
-              else if (v === "L") opt.disabled = !onL;
-              else if (v === "LR") opt.disabled = !(onR && onL);
-            });
-            const curOpt = sel.options[sel.selectedIndex];
-            if (curOpt && curOpt.disabled) {
-              const fallback = Array.prototype.find.call(
-                sel.options,
-                function (o) {
-                  return !o.disabled;
+            const pills = sel.querySelectorAll
+              ? sel.querySelectorAll("[data-side-value]")
+              : [];
+            if (pills && pills.length) {
+              Array.prototype.forEach.call(pills, function (btn) {
+                const v = String(btn.getAttribute("data-side-value") || "").toUpperCase();
+                let allow = false;
+                if (v === "R") allow = !!onR;
+                else if (v === "L") allow = !!onL;
+                else if (v === "LR") allow = !!(onR && onL);
+                btn.disabled = !!busy || !allow;
+                if (!allow && btn.classList.contains("is-selected")) {
+                  btn.classList.remove("is-selected");
+                  btn.setAttribute("aria-pressed", "false");
                 }
-              );
-              if (fallback) sel.value = fallback.value;
+              });
+              if (!sel.value) {
+                const fallback = Array.prototype.find.call(pills, function (b) {
+                  return !b.disabled;
+                });
+                if (fallback) {
+                  fallback.classList.add("is-selected");
+                  fallback.setAttribute("aria-pressed", "true");
+                }
+              }
+            } else if (sel.options) {
+              Array.prototype.forEach.call(sel.options, function (opt) {
+                const v = String(opt.value || "").toUpperCase();
+                if (v === "R") opt.disabled = !onR;
+                else if (v === "L") opt.disabled = !onL;
+                else if (v === "LR") opt.disabled = !(onR && onL);
+              });
+              const curOpt = sel.options[sel.selectedIndex];
+              if (curOpt && curOpt.disabled) {
+                const fallback = Array.prototype.find.call(
+                  sel.options,
+                  function (o) {
+                    return !o.disabled;
+                  }
+                );
+                if (fallback) sel.value = fallback.value;
+              }
             }
           }
           if (contMat) {
@@ -1223,7 +1280,89 @@
   function closeRecoveryModal() {
     recoveryWantOpen = false;
     setRecoveryPoll(false);
+    if (checklistPfHoldSide) {
+      checklistPfHoldSet(checklistPfHoldSide, false);
+    }
     if (els.recoveryModal) els.recoveryModal.hidden = true;
+  }
+
+  function escapeHtml(text) {
+    return String(text || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function recoveryInstructionBody(text) {
+    const raw = String(text || "").trim();
+    const steps = raw
+      .split(/\s*(?=\d+\.\s)/)
+      .map(function (part) {
+        return part.replace(/^\d+\.\s*/, "").trim();
+      })
+      .filter(Boolean);
+    if (!/^\d+\.\s/.test(raw) || steps.length < 2) {
+      return (
+        '<span class="recovery-text__body">' + escapeHtml(raw) + "</span>"
+      );
+    }
+    return (
+      '<ol class="recovery-text__list">' +
+      steps
+        .map(function (step) {
+          return "<li>" + escapeHtml(step) + "</li>";
+        })
+        .join("") +
+      "</ol>"
+    );
+  }
+
+  function recoveryStepMeta(kind, step) {
+    const material = String(kind || "") === "material";
+    const order = material
+      ? [
+          ["error", "Abrir grippers"],
+          ["liberar", "Abrir grippers"],
+          ["inspeccion", "Inspección"],
+          ["seleccionar", "Seleccionar lado"],
+          ["purga", "Purga"],
+          ["purga_error", "Error de purga"],
+          ["listo", "Listo"],
+        ]
+      : [
+          ["error", "Reset"],
+          ["piezas", "Confirmar"],
+          ["manguera", "Sensores y purga"],
+          ["purga", "Purga"],
+          ["purga_error", "Error de purga"],
+          ["listo", "Listo"],
+        ];
+    let idx = -1;
+    for (let i = 0; i < order.length; i++) {
+      if (order[i][0] === step) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return "";
+    // error y liberar comparten el paso 1 en material.
+    const num =
+      material && (step === "error" || step === "liberar")
+        ? 1
+        : material
+          ? step === "inspeccion"
+            ? 2
+            : step === "seleccionar"
+              ? 3
+              : step === "purga" || step === "purga_error"
+                ? 4
+                : step === "listo"
+                  ? 5
+                  : idx + 1
+          : idx + 1;
+    const total = material ? 5 : 5;
+    return "Paso " + num + " de " + total;
   }
 
   function recoveryPrimaryButton(label, className, datasetKey) {
@@ -1237,6 +1376,8 @@
 
   function recoverySkipAvailable(step, rutina) {
     if (
+      step === "error" ||
+      step === "liberar" ||
       step === "piezas" ||
       step === "manguera" ||
       step === "purga_error" ||
@@ -1255,7 +1396,13 @@
     const show = recoverySkipAvailable(step, rutina);
     els.recoverySkipLink.hidden = !show;
     const row = els.recoverySkipLink.closest(".recovery-step-row");
-    if (row) row.hidden = !show;
+    if (row) {
+      const labelVisible =
+        els.recoveryStepLabel && !els.recoveryStepLabel.hidden;
+      const descVisible =
+        els.recoveryErrorDesc && !els.recoveryErrorDesc.hidden;
+      row.hidden = !show && !labelVisible && !descVisible;
+    }
   }
 
   function recoveryActionsGroup(kind, label) {
@@ -1273,27 +1420,72 @@
   function renderMaterialSelectActions(busy) {
     const required = recoveryActionsGroup("required", "Seleccionar lado");
     const row = document.createElement("div");
-    row.className = "recovery-actions__select-row";
-    const sel = document.createElement("select");
-    sel.id = "recoveryMaterialSideSelect";
+    row.className = "recovery-actions__select-row recovery-actions__side-pills";
+    const sel = document.createElement("div");
+    sel.className = "recovery-side-pills";
     sel.setAttribute("data-recovery-side-select", "");
+    sel.setAttribute("role", "group");
+    sel.setAttribute("aria-label", "Lado con material");
+    const pref =
+      (els.recoveryModal && els.recoveryModal.dataset.selectedSides) || "";
     [
-      ["R", "Derecho"],
       ["L", "Izquierdo"],
+      ["R", "Derecho"],
       ["LR", "Ambos"],
     ].forEach(function (opt) {
-      const o = document.createElement("option");
-      o.value = opt[0];
-      o.textContent = opt[1];
-      sel.appendChild(o);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary recovery-side-pill";
+      btn.value = opt[0];
+      btn.textContent = opt[1];
+      btn.setAttribute("data-side-value", opt[0]);
+      btn.disabled = !!busy;
+      if (pref === opt[0]) {
+        btn.classList.add("is-selected");
+        btn.setAttribute("aria-pressed", "true");
+      } else {
+        btn.setAttribute("aria-pressed", "false");
+      }
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        Array.prototype.forEach.call(
+          sel.querySelectorAll("[data-side-value]"),
+          function (other) {
+            other.classList.toggle("is-selected", other === btn);
+            other.setAttribute("aria-pressed", other === btn ? "true" : "false");
+          }
+        );
+        const contMat = els.recoveryActions
+          ? els.recoveryActions.querySelector(
+              '[data-recovery="material_continue"]'
+            )
+          : null;
+        if (contMat) contMat.disabled = !!busy || btn.disabled;
+      });
+      sel.appendChild(btn);
     });
-    const pref =
-      (els.recoveryModal && els.recoveryModal.dataset.selectedSides) || "LR";
-    sel.value = pref === "R" || pref === "L" || pref === "LR" ? pref : "LR";
-    sel.disabled = !!busy;
+    // Valor virtual para compatibilidad con onRecoveryAction.
+    Object.defineProperty(sel, "value", {
+      configurable: true,
+      get: function () {
+        const picked = sel.querySelector(".is-selected[data-side-value]");
+        return picked ? String(picked.getAttribute("data-side-value") || "") : "";
+      },
+      set: function (v) {
+        const want = String(v || "").toUpperCase();
+        Array.prototype.forEach.call(
+          sel.querySelectorAll("[data-side-value]"),
+          function (btn) {
+            const on = String(btn.getAttribute("data-side-value") || "") === want;
+            btn.classList.toggle("is-selected", on);
+            btn.setAttribute("aria-pressed", on ? "true" : "false");
+          }
+        );
+      },
+    });
     row.appendChild(sel);
     const cont = recoveryPrimaryButton("Continuar", "btn-start", "material_continue");
-    cont.disabled = !!busy;
+    cont.disabled = !!busy || !sel.value;
     row.appendChild(cont);
     required.appendChild(row);
     els.recoveryActions.appendChild(required);
@@ -1308,16 +1500,42 @@
     const busy = !!(
       els.recoveryModal && els.recoveryModal.dataset.recoveryBusy === "1"
     );
+    const grippersOpened = !!(
+      els.recoveryModal && els.recoveryModal.dataset.grippersOpened === "1"
+    );
+    const sensorsConfirmed = !!(
+      els.recoveryModal && els.recoveryModal.dataset.sensorsConfirmed === "1"
+    );
+    const enError =
+      els.recoveryModal && els.recoveryModal.dataset.enError === "1";
     if (step === "error" || step === "liberar") {
       if (kind === "material") {
-        els.recoveryActions.appendChild(
-          recoveryPrimaryButton("Liberar", "btn-reset", "liberar")
+        const required = recoveryActionsGroup("required", "Recuperación material");
+        const openBtn = recoveryPrimaryButton(
+          "Abrir grippers",
+          "btn-reset",
+          "liberar"
         );
+        openBtn.disabled = !!busy || grippersOpened;
+        const cont = recoveryPrimaryButton(
+          "Continuar",
+          "btn-start",
+          "liberar_continue"
+        );
+        cont.disabled = !!busy || !grippersOpened;
+        required.appendChild(openBtn);
+        required.appendChild(cont);
+        els.recoveryActions.appendChild(required);
         return;
       }
-      els.recoveryActions.appendChild(
+      const required = recoveryActionsGroup("required", "Recuperación");
+      required.appendChild(
         recoveryPrimaryButton("Reset", "btn-reset", "reset")
       );
+      const conf = recoveryPrimaryButton("Confirmar", "btn-start", "piezas");
+      conf.disabled = true;
+      required.appendChild(conf);
+      els.recoveryActions.appendChild(required);
       return;
     }
     if (step === "inspeccion") {
@@ -1353,24 +1571,30 @@
       return;
     }
     if (step === "piezas") {
-      const required = recoveryActionsGroup("required");
-      required.appendChild(
-        recoveryPrimaryButton("Confirmar", "btn-start", "piezas")
-      );
+      const required = recoveryActionsGroup("required", "Recuperación");
+      const resetBtn = recoveryPrimaryButton("Reset", "btn-reset", "reset");
+      resetBtn.disabled = true;
+      required.appendChild(resetBtn);
+      const conf = recoveryPrimaryButton("Confirmar", "btn-start", "piezas");
+      conf.disabled = !!busy || !!enError;
+      required.appendChild(conf);
       els.recoveryActions.appendChild(required);
       return;
     }
     if (step === "manguera") {
-      const required = recoveryActionsGroup("required", "Siguiente");
+      const required = recoveryActionsGroup("required", "Retirar material");
       const helpers = recoveryActionsGroup("helpers", "Funciones Extras");
       const cont = recoveryPrimaryButton(
-        "Confirmar",
+        "Confirmar sensores apagados",
         "btn-start",
         "manguera"
       );
       // Confirmar solo cuando el poll confirme láseres Apagado.
       cont.disabled = true;
+      const purgaBtn = recoveryPrimaryButton("Purgar", "btn-start", "purga_start");
+      purgaBtn.disabled = !!busy || !sensorsConfirmed;
       required.appendChild(cont);
+      required.appendChild(purgaBtn);
       const safe = recoveryPrimaryButton(
         busy ? "Zona segura… espera" : "Zona segura",
         "btn-secondary recovery-helper-btn",
@@ -1384,17 +1608,10 @@
     }
     if (step === "purga") {
       if (recoverySkipAvailable(step, rutina)) {
-        return;
+        // Skip visible arriba; aquí solo Detener.
       }
-      const wait = recoveryPrimaryButton(
-        "Proceso de limpieza en curso, espera…",
-        "btn-secondary",
-        "wait"
-      );
-      wait.disabled = true;
-      els.recoveryActions.appendChild(wait);
       els.recoveryActions.appendChild(
-        recoveryPrimaryButton("Cancelar", "btn-secondary", "purga_cancel")
+        recoveryPrimaryButton("Detener", "btn-stop", "purga_cancel")
       );
       return;
     }
@@ -1403,27 +1620,22 @@
         renderMaterialSelectActions(busy);
         const meta = recoveryActionsGroup("meta");
         meta.appendChild(
-          recoveryPrimaryButton("Cancelar", "btn-secondary", "purga_cancel")
+          recoveryPrimaryButton("Detener", "btn-stop", "purga_cancel")
         );
         els.recoveryActions.appendChild(meta);
         return;
       }
-      const required = recoveryActionsGroup("required", "Siguiente");
-      const meta = recoveryActionsGroup("meta");
+      const required = recoveryActionsGroup("required", "Reintentar");
       required.appendChild(
-        recoveryPrimaryButton("Retry", "btn-start", "purga_retry")
-      );
-      meta.appendChild(
-        recoveryPrimaryButton("Cancelar", "btn-secondary", "purga_cancel")
+        recoveryPrimaryButton("Reintentar sensores", "btn-start", "purga_retry")
       );
       els.recoveryActions.appendChild(required);
-      els.recoveryActions.appendChild(meta);
       return;
     }
     if (step === "listo" && kind !== "material") {
       els.recoveryActions.appendChild(
         recoveryPrimaryButton(
-          "Volver a la pantalla principal",
+          "Volver a pantalla principal y reanudar",
           "btn-start",
           "listo"
         )
@@ -1526,6 +1738,12 @@
       "|" +
       String(rec.selected_sides || "") +
       "|" +
+      (rec.grippers_opened ? "g" : "") +
+      "|" +
+      (rec.sensors_confirmed ? "s" : "") +
+      "|" +
+      (enError ? "E" : "") +
+      "|" +
       (recoveryWantOpen ? "1" : "0") +
       "|" +
       (rec.busy ? "b" : "") +
@@ -1550,10 +1768,25 @@
     }
 
     const errorFixed = String(rec.mensaje || "").trim();
-    const stepGuide = String(rec.guide || "").trim();
+    const kind = String(rec.kind || "");
+    const sensorGuide =
+      "1. Retira el material hasta apagar ambos sensores láser. " +
+      "2. Pulsa Confirmar sensores apagados. " +
+      "3. Luego pulsa Purgar.";
+    const stepGuideRaw = String(rec.guide || "").trim();
+    const stepGuide =
+      viewStep === "piezas" && kind !== "material" ? sensorGuide : stepGuideRaw;
+    const stepMeta = recoveryStepMeta(kind, viewStep);
     if (els.recoveryStepLabel) {
-      els.recoveryStepLabel.hidden = true;
-      els.recoveryStepLabel.textContent = "";
+      if (stepMeta && viewStep !== "purga") {
+        els.recoveryStepLabel.hidden = false;
+        els.recoveryStepLabel.textContent = stepMeta;
+        const row = els.recoveryStepLabel.closest(".recovery-step-row");
+        if (row) row.hidden = false;
+      } else {
+        els.recoveryStepLabel.hidden = true;
+        els.recoveryStepLabel.textContent = "";
+      }
     }
     if (els.recoveryLead) {
       const showHandsWarn = viewStep === "purga";
@@ -1565,12 +1798,14 @@
       if (!stepGuide || viewStep === "purga") {
         els.recoveryText.hidden = true;
         els.recoveryText.textContent = "";
-        els.recoveryText.classList.remove("is-hands-warn");
+        els.recoveryText.classList.remove("is-hands-warn", "is-checklist-style");
       } else {
         els.recoveryText.hidden = false;
         els.recoveryText.innerHTML =
-          '<span class="recovery-text__label">INSTRUCCIONES:</span> ' + stepGuide;
+          '<span class="recovery-text__label">Instrucciones</span>' +
+          recoveryInstructionBody(stepGuide);
         els.recoveryText.classList.toggle("is-hands-warn", false);
+        els.recoveryText.classList.add("is-checklist-style");
       }
     }
     if (els.recoveryModal) {
@@ -1578,11 +1813,12 @@
       if (panel) panel.classList.toggle("is-hands-warn", viewStep === "purga");
     }
 
+    // Error original solo al inicio; nuevos errores en purga_error.
     const showErrorBox =
-      (!!active && !!code) ||
       viewStep === "error" ||
       viewStep === "liberar" ||
-      viewStep === "purga_error";
+      viewStep === "purga_error" ||
+      (viewStep === "piezas" && !!enError);
     const parsed = parseRecoveryError(code, errorFixed);
     if (els.recoveryErrorBox) {
       els.recoveryErrorBox.hidden = !showErrorBox;
@@ -1593,14 +1829,15 @@
         els.recoveryCode.textContent = standard;
       }
       if (els.recoveryErrorDesc) {
-        els.recoveryErrorDesc.textContent = "";
-        els.recoveryErrorDesc.hidden = true;
+        els.recoveryErrorDesc.hidden = false;
+        els.recoveryErrorDesc.textContent = "Descripción del error";
+        const row = els.recoveryErrorDesc.closest(".recovery-step-row");
+        if (row) row.hidden = false;
       }
     } else if (els.recoveryErrorDesc) {
-      els.recoveryErrorDesc.hidden = false;
+      els.recoveryErrorDesc.hidden = true;
     }
 
-    const kind = String(rec.kind || "");
     const nameR = document.getElementById("recoverySensorNameR");
     const nameL = document.getElementById("recoverySensorNameL");
     if (nameR) {
@@ -1613,14 +1850,20 @@
     }
 
     // Material: sensores en Seleccionar lado / error de purga material.
+    const showHolguraGuide =
+      kind === "holgura" && (viewStep === "error" || viewStep === "liberar");
     const showSensors =
-      viewStep === "manguera" ||
-      (kind !== "material" && viewStep === "purga_error") ||
-      (kind === "material" &&
-        (viewStep === "seleccionar" || viewStep === "purga_error"));
+      !showHolguraGuide &&
+      (viewStep === "manguera" ||
+        (viewStep === "piezas" && kind !== "material") ||
+        (kind === "material" &&
+          (viewStep === "seleccionar" || viewStep === "purga_error")));
     if (els.recoveryModal) {
-      els.recoveryModal.dataset.sensorMode =
-        kind === "material" ? "material" : "laser";
+      els.recoveryModal.dataset.sensorMode = showHolguraGuide
+        ? "holgura"
+        : kind === "material"
+          ? "material"
+          : "laser";
       els.recoveryModal.dataset.lmAtPark = rec.lm_at_park ? "1" : "";
       els.recoveryModal.dataset.recoveryBusy = rec.busy ? "1" : "";
       els.recoveryModal.dataset.recoveryKind = kind;
@@ -1631,6 +1874,11 @@
       els.recoveryModal.dataset.selectedSides = String(
         rec.selected_sides || ""
       );
+      els.recoveryModal.dataset.grippersOpened = rec.grippers_opened ? "1" : "";
+      els.recoveryModal.dataset.sensorsConfirmed = rec.sensors_confirmed
+        ? "1"
+        : "";
+      els.recoveryModal.dataset.enError = enError ? "1" : "";
     }
     if (els.recoverySensors) {
       els.recoverySensors.hidden = !showSensors;
@@ -1640,15 +1888,22 @@
         els.recoverySensors.setAttribute("data-mode", "laser");
       }
     }
-    setRecoveryPoll(showSensors && !!modalOpen);
+    if (els.recoveryHolguraSlot) {
+      els.recoveryHolguraSlot.hidden = !showHolguraGuide;
+      if (showHolguraGuide) {
+        ensureRecoveryHolguraPanel(state.checklist_meta || {});
+        syncChecklistHolguraIndicators(lastPrefeederStatus);
+      }
+    }
+    setRecoveryPoll((showSensors || showHolguraGuide) && !!modalOpen);
 
     if (key !== recoveryViewKey) {
       recoveryViewKey = key;
       renderRecoveryActions(viewStep, rutina);
-      if (showSensors) pollRecoverySensors();
+      if (showSensors || showHolguraGuide) pollRecoverySensors();
     } else {
       syncRecoverySkipLink(viewStep, rutina);
-      if (showSensors) pollRecoverySensors();
+      if (showSensors || showHolguraGuide) pollRecoverySensors();
     }
   }
 
@@ -2579,13 +2834,17 @@
       habilitar_lado: "Seleccionar lado",
       posicion_inicial: "Posición inicial",
       charola_vacia: "Charola vacía",
-      recovery_confirm_piezas: "Piezas bien",
-      recovery_confirm_manguera: "Continuar recuperación",
-      recovery_safe_zone: "Safe zone",
-      recovery_retry_purga: "Retry purga",
-      recovery_cancel_purga: "Cancelar purga",
+      recovery_confirm_piezas: "Confirmar recuperación",
+      recovery_confirm_manguera: "Confirmar sensores apagados",
+      recovery_invalidate_sensors: "Invalidar sensores",
+      recovery_purga_start: "Purgar",
+      recovery_safe_zone: "Zona segura",
+      recovery_retry_purga: "Reintentar sensores",
+      recovery_cancel_purga: "Detener purga",
       recovery_skip: "SKIP recuperación",
-      recovery_done: "Volver",
+      recovery_done: "Volver y reanudar",
+      recovery_material_liberar: "Abrir grippers",
+      recovery_material_liberar_continue: "Continuar",
       materialista: "Materialista",
       tecnico: "Técnico",
       jefe: "Jefe de grupo",
@@ -2599,8 +2858,16 @@
     document.querySelectorAll("[data-andon-call]").forEach(function (btn) {
       const name = btn.getAttribute("data-andon-call") || "";
       const on = !!name && name === call;
+      const base =
+        btn.getAttribute("data-andon-label") ||
+        labelForAction(name) ||
+        name;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.textContent = base + (on ? " · Encendido" : " · Apagado");
+      btn.title = on
+        ? "Clic para apagar llamada " + base
+        : "Clic para encender llamada " + base;
     });
     const muted = !!(state && state.andon_buzzer_muted);
     document.querySelectorAll("[data-andon-mute-buzzer]").forEach(function (btn) {
@@ -2734,7 +3001,9 @@
       if (!data.ok) {
         if (
           data.need_confirm_side &&
-          (action === "start" || action === "resume")
+          (action === "start" ||
+            action === "resume" ||
+            action === "recovery_done")
         ) {
           const side = String(data.need_confirm_side || "").toUpperCase();
           const okSide = window.confirm(
@@ -2742,20 +3011,19 @@
           );
           if (okSide) {
             processActionInFlight = false;
-            await sendAction(
+            return await sendAction(
               block,
               action,
               Object.assign({}, extra || {}, { confirm_single_side: side })
             );
-            return;
           }
           if (data.state) applyState(data.state);
-          return;
+          return data;
         }
         const errorText = data.error || "Error al registrar acción.";
         pushLocalEvent(errorText, "error");
         if (data.state) applyState(data.state);
-        return;
+        return data;
       }
       pushLocalEvent("[" + block + "] " + labelForAction(action));
       if (block === "proceso" && PROCESS_ACTIONS.has(action)) {
@@ -2771,8 +3039,10 @@
       ) {
         openRecoveryModal();
       }
+      return data;
     } catch (err) {
       pushLocalEvent("Sin conexión con el servidor.", "error");
+      return { ok: false, error: "Sin conexión con el servidor." };
     } finally {
       if (isProcessGate) processActionInFlight = false;
     }
@@ -3356,6 +3626,21 @@
       }
       return;
     }
+    if (op === "liberar_continue") {
+      if (btn) btn.disabled = true;
+      recoveryWantOpen = true;
+      try {
+        await sendAction(
+          "operacion_manual",
+          "recovery_material_liberar_continue"
+        );
+      } finally {
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+      }
+      return;
+    }
     if (op === "inspect_good" || op === "inspect_ng") {
       if (btn) btn.disabled = true;
       const side = String(
@@ -3391,9 +3676,21 @@
       return;
     }
     if (op === "manguera") {
+      if (btn) btn.disabled = true;
       await sendAction("operacion_manual", "recovery_confirm_manguera");
       recoveryWantOpen = true;
+      recoveryViewKey = "";
       openRecoveryModal();
+      await fetchState();
+      return;
+    }
+    if (op === "purga_start") {
+      if (btn) btn.disabled = true;
+      await sendAction("operacion_manual", "recovery_purga_start");
+      recoveryWantOpen = true;
+      recoveryViewKey = "";
+      openRecoveryModal();
+      await fetchState();
       return;
     }
     if (op === "safe_zone") {
@@ -3432,8 +3729,17 @@
       return;
     }
     if (op === "listo") {
-      await sendAction("operacion_manual", "recovery_done");
+      if (btn) btn.disabled = true;
+      const data = await sendAction("operacion_manual", "recovery_done");
+      if (data && data.ok === false) {
+        if (btn && btn.isConnected) btn.disabled = false;
+        recoveryWantOpen = true;
+        openRecoveryModal();
+        await fetchState();
+        return;
+      }
       closeRecoveryModal();
+      await fetchState();
       return;
     }
   }
@@ -3451,6 +3757,35 @@
       const op = btn.getAttribute("data-recovery");
       onRecoveryAction(op, btn);
     });
+  }
+  if (els.recoveryHolguraSlot) {
+    els.recoveryHolguraSlot.addEventListener("pointerdown", function (ev) {
+      const btn = ev.target.closest("[data-check-pf-hold]");
+      if (!btn || btn.disabled) return;
+      const side = String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase();
+      if (side !== "L" && side !== "R") return;
+      ev.preventDefault();
+      try {
+        btn.setPointerCapture(ev.pointerId);
+      } catch (err) {
+        /* ignore */
+      }
+      checklistPfHoldSet(side, true);
+    });
+    function releaseRecoveryPfHold(ev) {
+      const btn = ev.target.closest && ev.target.closest("[data-check-pf-hold]");
+      const side = btn
+        ? String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase()
+        : checklistPfHoldSide;
+      if (side !== "L" && side !== "R") return;
+      checklistPfHoldSet(side, false);
+    }
+    els.recoveryHolguraSlot.addEventListener("pointerup", releaseRecoveryPfHold);
+    els.recoveryHolguraSlot.addEventListener("pointercancel", releaseRecoveryPfHold);
+    els.recoveryHolguraSlot.addEventListener(
+      "lostpointercapture",
+      releaseRecoveryPfHold
+    );
   }
 
   if (els.checklistModalClose) els.checklistModalClose.addEventListener("click", closeChecklist);
@@ -3886,17 +4221,25 @@
     });
   }
 
-  /* Pokayoke colores: lógica local (sin cablear sensor aún).
-     Trigger → Good = validado; NG → Calibrar (rangos) → Trigger otra vez.
-     Continuar exige 9/9 en R y 9/9 en L (18). */
-  const CAL_COLOR_COUNT = 9;
+  /* Pokayoke colores: ColorApi en esclavos PreFeeder (R/L).
+     Trigger → Good = validado; NG → Calibrar → Trigger otra vez.
+     Continuar exige 10/10 en R y 10/10 en L (20). */
+  const CAL_COLOR_COUNT = 10;
   const CAL_COLOR_STORAGE_KEY = "dmat_cal_colors_v2";
   const CAL_COLOR_STORAGE_KEY_V1 = "dmat_cal_colors_v1";
   const calColorState = { R: {}, L: {} };
   let calColorSide = "R";
+  let calColorBusy = false;
 
   function calColorBlankEntry() {
-    return { setup: false, ok: false, ng: false };
+    return {
+      setup: false,
+      ok: false,
+      ng: false,
+      cal: null, // última calibración (perfil medido)
+      trig: null, // última lectura de trigger
+      lastOp: "",
+    };
   }
 
   function calColorBlankSide() {
@@ -3907,13 +4250,188 @@
     return side;
   }
 
+  function calColorNormalizeReading(src) {
+    if (!src || typeof src !== "object") return null;
+    const r = Number(src.r);
+    const g = Number(src.g);
+    const b = Number(src.b);
+    if (![r, g, b].every(Number.isFinite)) return null;
+    return {
+      r: r,
+      g: g,
+      b: b,
+      clear: Number.isFinite(Number(src.clear)) ? Number(src.clear) : null,
+      transp: Number.isFinite(Number(src.transp)) ? Number(src.transp) : null,
+    };
+  }
+
   function calColorNormalizeEntry(src) {
     if (!src || typeof src !== "object") return calColorBlankEntry();
+    // Migración: reading/ref antiguos → cal/trig.
+    const cal =
+      calColorNormalizeReading(src.cal) ||
+      calColorNormalizeReading(src.ref) ||
+      (src.lastOp === "calibrate" ? calColorNormalizeReading(src.reading) : null);
+    const trig =
+      calColorNormalizeReading(src.trig) ||
+      (src.lastOp === "trigger" ? calColorNormalizeReading(src.reading) : null);
     return {
       setup: !!src.setup,
       ok: !!src.ok,
       ng: !!src.ng && !src.ok,
+      cal: cal,
+      trig: trig,
+      lastOp: typeof src.lastOp === "string" ? src.lastOp : "",
     };
+  }
+
+  function calColorReadingFromData(data) {
+    if (!data) return null;
+    const src =
+      data.r != null
+        ? data
+        : data.color && data.color.r != null
+          ? data.color
+          : null;
+    if (!src) return null;
+    if (data.last === false && src === data) return null;
+    return calColorNormalizeReading(src);
+  }
+
+  function calColorRefFromData(data) {
+    if (!data) return null;
+    if (data.ref && data.ref_r != null) {
+      return calColorNormalizeReading({
+        r: data.ref_r,
+        g: data.ref_g,
+        b: data.ref_b,
+        clear: data.ref_clear,
+        transp: data.ref_transp,
+      });
+    }
+    if (data.color && data.color.ref && data.color.ref_r != null) {
+      return calColorNormalizeReading({
+        r: data.color.ref_r,
+        g: data.color.ref_g,
+        b: data.color.ref_b,
+        clear: data.color.ref_clear,
+        transp: data.color.ref_transp,
+      });
+    }
+    return null;
+  }
+
+  function calColorStoreReading(id, data, op) {
+    const map = calColorSideState(calColorSide);
+    const st = calColorNormalizeEntry(map[id] || calColorBlankEntry());
+    const reading = calColorReadingFromData(data);
+    const ref = calColorRefFromData(data);
+    if (op === "calibrate") {
+      st.cal = ref || reading || st.cal;
+      if (st.cal) st.setup = true;
+    } else if (op === "trigger") {
+      if (reading) st.trig = reading;
+      if (ref && !st.cal) st.cal = ref;
+    }
+    if (op) st.lastOp = op;
+    map[id] = st;
+  }
+
+  function calColorRound1(n) {
+    return Math.round(Number(n) * 10) / 10;
+  }
+
+  function calColorFillSidePanel(prefix, reading, emptyText) {
+    const rEl = document.getElementById("calColor" + prefix + "R");
+    const gEl = document.getElementById("calColor" + prefix + "G");
+    const bEl = document.getElementById("calColor" + prefix + "B");
+    const clearEl = document.getElementById("calColor" + prefix + "Clear");
+    const transpEl = document.getElementById("calColor" + prefix + "Transp");
+    const swatch = document.getElementById("calColor" + prefix + "Swatch");
+    const barR = document.getElementById("calColor" + prefix + "BarR");
+    const barG = document.getElementById("calColor" + prefix + "BarG");
+    const barB = document.getElementById("calColor" + prefix + "BarB");
+    const hint = document.getElementById("calColor" + prefix + "Hint");
+    if (!rEl || !gEl || !bEl || !clearEl || !transpEl) return;
+
+    if (reading) {
+      rEl.textContent = String(Math.round(reading.r));
+      gEl.textContent = String(Math.round(reading.g));
+      bEl.textContent = String(Math.round(reading.b));
+      clearEl.textContent =
+        reading.clear == null ? "—" : String(Math.round(reading.clear));
+      transpEl.textContent =
+        reading.transp == null
+          ? "—"
+          : calColorRound1(reading.transp) + "%";
+      if (swatch) {
+        swatch.style.background =
+          "rgb(" +
+          Math.round(reading.r) +
+          "," +
+          Math.round(reading.g) +
+          "," +
+          Math.round(reading.b) +
+          ")";
+      }
+      if (barR)
+        barR.style.width =
+          Math.max(0, Math.min(100, (reading.r / 255) * 100)) + "%";
+      if (barG)
+        barG.style.width =
+          Math.max(0, Math.min(100, (reading.g / 255) * 100)) + "%";
+      if (barB)
+        barB.style.width =
+          Math.max(0, Math.min(100, (reading.b / 255) * 100)) + "%";
+      if (hint) hint.textContent = "Guardada en PreFeeder";
+    } else {
+      rEl.textContent = "—";
+      gEl.textContent = "—";
+      bEl.textContent = "—";
+      clearEl.textContent = "—";
+      transpEl.textContent = "—";
+      if (swatch) swatch.style.background = "#111";
+      if (barR) barR.style.width = "0%";
+      if (barG) barG.style.width = "0%";
+      if (barB) barB.style.width = "0%";
+      if (hint) hint.textContent = emptyText || "—";
+    }
+  }
+
+  function paintCalColorReadout() {
+    const id = selectedCalColor() || "1";
+    const st = calColorEntry(calColorSide, id);
+    const title = document.getElementById("calColorReadoutTitle");
+    const resultEl = document.getElementById("calColorReadoutResult");
+    if (!title || !resultEl) return;
+
+    const nameEl = document.querySelector(
+      'input[name="calColorSelect"][value="' + id + '"]'
+    );
+    const card = nameEl && nameEl.closest(".cal-color-card");
+    const colorName =
+      (card &&
+        card.querySelector(".cal-color-card__name") &&
+        card.querySelector(".cal-color-card__name").textContent) ||
+      "Color " + id;
+
+    title.textContent = "Lado " + calColorSide + " · " + colorName;
+    calColorFillSidePanel("Cal", st.cal, "Sin calibrar");
+    calColorFillSidePanel("Trig", st.trig, "Sin trigger");
+
+    resultEl.classList.remove("is-ok", "is-ng", "is-setup");
+    if (st.ok) {
+      resultEl.textContent = "Good (validado)";
+      resultEl.classList.add("is-ok");
+    } else if (st.ng) {
+      resultEl.textContent = "NG";
+      resultEl.classList.add("is-ng");
+    } else if (st.setup) {
+      resultEl.textContent = "Calibrado — pulsa Trigger";
+      resultEl.classList.add("is-setup");
+    } else {
+      resultEl.textContent = "Sin trigger";
+    }
   }
 
   function calColorFillSideFromPlain(parsed) {
@@ -4025,9 +4543,12 @@
     return (
       "R " +
       calColorsOkCountSide("R") +
-      "/9 · L " +
+      "/" +
+      CAL_COLOR_COUNT +
+      " · L " +
       calColorsOkCountSide("L") +
-      "/9"
+      "/" +
+      CAL_COLOR_COUNT
     );
   }
 
@@ -4047,12 +4568,12 @@
     if (!cont) return;
     const ready = calColorsAllOk();
     const done = !!window.__calColorsDone;
-    cont.disabled = !ready || done;
+    cont.disabled = !ready || done || calColorBusy;
     cont.title = done
       ? "Colores completados"
       : ready
-        ? "Confirmar 9/9 en R y 9/9 en L"
-        : "Requiere 9 en R y 9 en L (" + calColorsProgressLabel() + ")";
+        ? "Confirmar 10/10 en R y 10/10 en L"
+        : "Requiere 10 en R y 10 en L (" + calColorsProgressLabel() + ")";
   }
 
   function renderCalColors() {
@@ -4061,6 +4582,7 @@
       paintCalColorOk(String(i));
     }
     syncCalColorContinuar();
+    paintCalColorReadout();
   }
 
   function setCalColorSide(side) {
@@ -4079,32 +4601,96 @@
     );
   }
 
-  function stubCalColorTrigger(id) {
-    /* Sin sensor: si ya hubo Setup/Calibrar → Good; si no → NG. */
+  function applyCalMaskToSide(side, calMask) {
+    const mask = Number(calMask) || 0;
+    const map = calColorSideState(side);
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+      const bit = !!(mask & (1 << (i - 1)));
+      const st = calColorNormalizeEntry(map[String(i)]);
+      if (bit) st.setup = true;
+      map[String(i)] = st;
+    }
+  }
+
+  function syncCalColorFromPrefeederStatus(status) {
+    if (!status || calColorBusy) return;
+    let changed = false;
+    ["R", "L"].forEach(function (side) {
+      const block = status[side];
+      const color = block && block.color;
+      if (!color) return;
+      const before = JSON.stringify(calColorSideState(side));
+      applyCalMaskToSide(side, color.cal);
+      if (JSON.stringify(calColorSideState(side)) !== before) changed = true;
+    });
+    if (!changed) return;
+    saveCalColorState();
+    renderCalColors();
+  }
+
+  function setCalColorBusy(on) {
+    calColorBusy = !!on;
+    const triggerBtn = document.getElementById("calColorTriggerBtn");
+    const calibrateBtn = document.getElementById("calColorCalibrateBtn");
+    if (triggerBtn) triggerBtn.disabled = calColorBusy;
+    if (calibrateBtn) calibrateBtn.disabled = calColorBusy;
+    syncCalColorContinuar();
+  }
+
+  async function pfColorCmd(action, id) {
+    const res = await fetch("/api/prefeeder/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        op: "color_cmd",
+        action: action,
+        side: calColorSide,
+        id: Number(id),
+      }),
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (err) {
+      data = { ok: false, error: "Sin respuesta JSON." };
+    }
+    if (data && data.cal != null) {
+      applyCalMaskToSide(calColorSide, data.cal);
+    }
+    return data;
+  }
+
+  function applyCalColorTriggerResult(id, data) {
     const map = calColorSideState(calColorSide);
-    const st = calColorEntry(calColorSide, id);
-    if (st.setup || st.ok) {
-      st.ok = true;
-      st.ng = false;
-      st.setup = true;
-      map[id] = st;
+    const st = calColorNormalizeEntry(map[id] || calColorBlankEntry());
+    calColorStoreReading(id, data, "trigger");
+    const next = calColorNormalizeEntry(map[id] || st);
+    if (data && data.ok && data.good) {
+      next.ok = true;
+      next.ng = false;
+      next.setup = true;
+      map[id] = next;
       return { good: true };
     }
-    st.ok = false;
-    st.ng = true;
-    map[id] = st;
+    next.ok = false;
+    next.ng = true;
+    map[id] = next;
     return { good: false };
   }
 
-  function stubCalColorCalibrate(id) {
-    /* Sin sensor: marca rangos listos para ese color. */
+  function applyCalColorCalibrateResult(id, data) {
     const map = calColorSideState(calColorSide);
-    const st = calColorEntry(calColorSide, id);
-    st.setup = true;
-    st.ng = false;
-    st.ok = false;
+    calColorStoreReading(id, data, "calibrate");
+    const st = calColorNormalizeEntry(map[id] || calColorBlankEntry());
+    if (data && data.ok) {
+      st.setup = true;
+      st.ng = false;
+      st.ok = false;
+      map[id] = st;
+      return true;
+    }
     map[id] = st;
-    return true;
+    return false;
   }
 
   loadCalColorState();
@@ -4139,18 +4725,67 @@
     });
   }
 
+  const calColorGrid = document.querySelector(".cal-color-grid");
+  if (calColorGrid) {
+    calColorGrid.addEventListener("change", function (e) {
+      const input = e.target;
+      if (!input || input.name !== "calColorSelect") return;
+      paintCalColorReadout();
+    });
+  }
+
   const calColorTriggerBtn = document.getElementById("calColorTriggerBtn");
   if (calColorTriggerBtn) {
-    calColorTriggerBtn.addEventListener("click", function () {
+    calColorTriggerBtn.addEventListener("click", async function () {
+      if (calColorBusy) return;
       flashButton(calColorTriggerBtn);
       const id = selectedCalColor();
       if (!id) {
         setCalColorStatus("Selecciona un color primero.");
         return;
       }
-      const result = stubCalColorTrigger(id);
+      setCalColorBusy(true);
+      setCalColorStatus(
+        "Lado " + calColorSide + " · Color " + id + ": midiendo…"
+      );
+      let data = {};
+      try {
+        data = await pfColorCmd("trigger", id);
+      } catch (err) {
+        data = { ok: false, error: "Sin enlace al PreAlimentador." };
+      }
+      const result = applyCalColorTriggerResult(id, data);
       saveCalColorState();
       renderCalColors();
+      setCalColorBusy(false);
+      if (data && data.error && !data.seq) {
+        setCalColorStatus(
+          "Lado " + calColorSide + " · Error: " + data.error
+        );
+        return;
+      }
+      if (!data.connected && data.error) {
+        setCalColorStatus(
+          "Lado " + calColorSide + " · Error: " + data.error
+        );
+        return;
+      }
+      if (!data.ok && data.error) {
+        setCalColorStatus(
+          "Lado " + calColorSide + " · Error: " + data.error
+        );
+        return;
+      }
+      if (!data.ok) {
+        setCalColorStatus(
+          "Lado " +
+            calColorSide +
+            " · Color " +
+            id +
+            ": sensor no listo o sin calibración. Calibrar primero."
+        );
+        return;
+      }
       if (result.good) {
         setCalColorStatus(
           "Lado " +
@@ -4175,16 +4810,48 @@
 
   const calColorCalibrateBtn = document.getElementById("calColorCalibrateBtn");
   if (calColorCalibrateBtn) {
-    calColorCalibrateBtn.addEventListener("click", function () {
+    calColorCalibrateBtn.addEventListener("click", async function () {
+      if (calColorBusy) return;
       flashButton(calColorCalibrateBtn);
       const id = selectedCalColor();
       if (!id) {
         setCalColorStatus("Selecciona un color primero.");
         return;
       }
-      stubCalColorCalibrate(id);
+      setCalColorBusy(true);
+      setCalColorStatus(
+        "Lado " +
+          calColorSide +
+          " · Color " +
+          id +
+          ": calibrando (20 muestras, ~8 s)…"
+      );
+      let data = {};
+      try {
+        data = await pfColorCmd("calibrate", id);
+      } catch (err) {
+        data = { ok: false, error: "Sin enlace al PreAlimentador." };
+      }
+      const ok = applyCalColorCalibrateResult(id, data);
       saveCalColorState();
       renderCalColors();
+      setCalColorBusy(false);
+      if (data && data.error) {
+        setCalColorStatus(
+          "Lado " + calColorSide + " · Error: " + data.error
+        );
+        return;
+      }
+      if (!ok) {
+        setCalColorStatus(
+          "Lado " +
+            calColorSide +
+            " · Color " +
+            id +
+            ": calibración fallida. Revisa el sensor/muestra."
+        );
+        return;
+      }
       setCalColorStatus(
         "Lado " +
           calColorSide +
@@ -4213,7 +4880,7 @@
       }
       renderCalColors();
       setCalColorStatus("Colores completados (" + calColorsProgressLabel() + ").");
-      pushLocalEvent("Pokayoke colores: R 9/9 y L 9/9 validados.");
+      pushLocalEvent("Pokayoke colores: R 10/10 y L 10/10 validados.");
     });
   }
 
@@ -4484,13 +5151,20 @@
       const sen = (block && block.sensors) || {};
       pfPaintSensor(document.getElementById("pfCyl" + side), !!sen.cylinder, true);
       pfPaintSensor(document.getElementById("pfHolg" + side), !!sen.holgura, false);
+      pfPaintSensor(document.getElementById("pfTens" + side), !!sen.tension, true);
       if (block && block.cfg) tuneFromMaster[side] = block.cfg;
     });
+    if (document.getElementById("calColorBlock")) {
+      syncCalColorFromPrefeederStatus(status);
+    }
     // No pisar valores que el operador está editando o aún no guardó.
     if (els.prefeederTuneForm && Object.keys(tuneFromMaster).length) {
       prefeederFormFromTune(tuneFromMaster);
     }
-    if (document.getElementById("checklistHolguraIndicators")) {
+    if (
+      document.getElementById("checklistHolguraIndicators") ||
+      document.getElementById("recoveryHolguraIndicators")
+    ) {
       syncChecklistHolguraIndicators(status);
     }
     if (document.getElementById("checklistComResults")) {
@@ -4752,11 +5426,16 @@
       const singleSide = String(state.single_side_active || "")
         .trim()
         .toUpperCase();
+      const recoveryActiveUi = !!(
+        state.recovery &&
+        state.recovery.active &&
+        state.recovery.step !== "listo"
+      );
       const showEnableSide =
         (singleSide === "R" || singleSide === "L") &&
         !purga &&
         !enError &&
-        !(state.recovery && state.recovery.active && state.recovery.step !== "listo");
+        !recoveryActiveUi;
       const purgeIdle = purga && fase === "espera";
       const purgeBusy =
         purga &&
@@ -4764,7 +5443,8 @@
           fase === "alimentar" ||
           fase === "limpiar" ||
           fase === "corte");
-      const showPurge = purga;
+      // Durante recuperación, controles de purga solo en el popup.
+      const showPurge = purga && !recoveryActiveUi;
       const showTray = !!state.charola_llena;
       const habilitarGroup = els.statusBannerActions.querySelector(
         '[data-banner-group="habilitar"]'
@@ -5056,10 +5736,10 @@
   }
 
   function syncChecklistStepPolls(paso) {
-    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (PF), 6=piezas
+    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (PF), 5=piezas
     const wantPlc = paso === 3;
     const wantPf = paso === 2 || paso === 4;
-    const wantMotion = paso === 2 || paso === 6;
+    const wantMotion = paso === 2 || paso === 5;
     if (wantPlc) setPlcPoll(true);
     else if (!checklistTabPollActive("plc")) setPlcPoll(false);
     if (wantPf) setPrefeederPoll(true);
@@ -5101,10 +5781,13 @@
     });
   }
 
-  function renderChecklistHolguraPanel(meta) {
+  function renderHolguraGuidePanel(meta, opts) {
+    const options = opts || {};
+    const idPrefix = options.idPrefix || "checkHolg";
+    const wrapId = options.wrapId || "checklistHolguraIndicators";
     const wrap = document.createElement("div");
     wrap.className = "checklist-sensors checklist-holgura";
-    wrap.id = "checklistHolguraIndicators";
+    wrap.id = wrapId;
     const layout = document.createElement("div");
     layout.className = "checklist-holgura__layout";
     const ref = document.createElement("figure");
@@ -5124,8 +5807,8 @@
     ref.appendChild(cap);
     const sideCol = document.createElement("div");
     sideCol.className = "checklist-holgura__side";
-    sideCol.appendChild(renderChecklistSensorRow("Holgura R", "checkHolgR"));
-    sideCol.appendChild(renderChecklistSensorRow("Holgura L", "checkHolgL"));
+    sideCol.appendChild(renderChecklistSensorRow("Holgura R", idPrefix + "R"));
+    sideCol.appendChild(renderChecklistSensorRow("Holgura L", idPrefix + "L"));
     const jogs = document.createElement("div");
     jogs.className = "checklist-jogs";
     ["R", "L"].forEach(function (side) {
@@ -5142,6 +5825,27 @@
     layout.appendChild(sideCol);
     wrap.appendChild(layout);
     return wrap;
+  }
+
+  function renderChecklistHolguraPanel(meta) {
+    return renderHolguraGuidePanel(meta, {
+      wrapId: "checklistHolguraIndicators",
+      idPrefix: "checkHolg",
+    });
+  }
+
+  function ensureRecoveryHolguraPanel(meta) {
+    if (!els.recoveryHolguraSlot) return null;
+    let panel = document.getElementById("recoveryHolguraIndicators");
+    if (!panel) {
+      panel = renderHolguraGuidePanel(meta || {}, {
+        wrapId: "recoveryHolguraIndicators",
+        idPrefix: "recHolg",
+      });
+      els.recoveryHolguraSlot.innerHTML = "";
+      els.recoveryHolguraSlot.appendChild(panel);
+    }
+    return panel;
   }
 
   function checklistMotionComOk(ch) {
@@ -5513,14 +6217,15 @@
 
   const CHECKLIST_COLOR_SWATCHES = [
     "#e11d48",
-    "#ea580c",
-    "#ca8a04",
+    "#38bdf8",
+    "#111827",
+    "#1e3a8a",
+    "#a8a29e",
+    "#f8fafc",
     "#16a34a",
-    "#0d9488",
-    "#2563eb",
-    "#7c3aed",
-    "#db2777",
-    "#64748b",
+    "#eab308",
+    "#78716c",
+    "#d6d3d1",
   ];
   const checklistColorLocal = {};
 
@@ -5530,7 +6235,7 @@
 
   function syncChecklistColorLocalFromFlags(flags) {
     const list = Array.isArray(flags) ? flags : [];
-    for (let i = 1; i <= 9; i++) {
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
       const key = String(i);
       const prev = checklistColorLocal[key] || checklistColorBlank();
       if (list[i - 1]) {
@@ -5549,7 +6254,7 @@
 
   function checklistColorOkCount() {
     let n = 0;
-    for (let i = 1; i <= 9; i++) {
+    for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
       if ((checklistColorLocal[String(i)] || {}).ok) n += 1;
     }
     return n;
@@ -5560,7 +6265,7 @@
       'input[name="checkColorSelect"]:checked'
     );
     const n = checked ? Number(checked.value) : 0;
-    return n >= 1 && n <= 9 ? String(n) : "";
+    return n >= 1 && n <= CAL_COLOR_COUNT ? String(n) : "";
   }
 
   function paintChecklistColorCard(root, id) {
@@ -5586,7 +6291,7 @@
     wrap.id = "checklistColorPanel";
     const labels =
       (meta && meta.color_labels) ||
-      Array.from({ length: 9 }, function (_v, i) {
+      Array.from({ length: CAL_COLOR_COUNT }, function (_v, i) {
         return "Color " + (i + 1);
       });
     const flags = Array.isArray(ch && ch.colores_ok) ? ch.colores_ok : [];
@@ -5614,13 +6319,15 @@
     status.textContent =
       "Selecciona un color y pulsa Trigger. (" +
       checklistColorOkCount() +
-      "/9 validados)";
+      "/" +
+      CAL_COLOR_COUNT +
+      " validados)";
 
     const grid = document.createElement("div");
     grid.className = "checklist-colors__grid";
     grid.setAttribute("role", "radiogroup");
     grid.setAttribute("aria-label", "Colores");
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < CAL_COLOR_COUNT; i++) {
       const id = String(i + 1);
       const card = document.createElement("label");
       card.className = "checklist-color-card";
@@ -5673,8 +6380,10 @@
     }
 
     function refreshCards() {
-      for (let i = 1; i <= 9; i++) paintChecklistColorCard(root, String(i));
-      const ready = checklistColorOkCount() === 9;
+      for (let i = 1; i <= CAL_COLOR_COUNT; i++) {
+        paintChecklistColorCard(root, String(i));
+      }
+      const ready = checklistColorOkCount() === CAL_COLOR_COUNT;
       if (contBtn) {
         contBtn.disabled = !ready;
         contBtn.classList.toggle("btn-start", ready);
@@ -5699,7 +6408,13 @@
           checklistColorLocal[id] = st;
           refreshCards();
           setStatus(
-            "Color " + id + " validado (Good). " + checklistColorOkCount() + "/9."
+            "Color " +
+              id +
+              " validado (Good). " +
+              checklistColorOkCount() +
+              "/" +
+              CAL_COLOR_COUNT +
+              "."
           );
           sendAction("checklist", "checklist_color_confirmar", {
             color: id,
@@ -5741,6 +6456,18 @@
     const st = status || lastPrefeederStatus || {};
     const holgR = !!(st.R && st.R.sensors && st.R.sensors.holgura);
     const holgL = !!(st.L && st.L.sensors && st.L.sensors.holgura);
+    paintChecklistLed(
+      document.getElementById("recHolgR"),
+      holgR,
+      "OK",
+      "Sin holgura"
+    );
+    paintChecklistLed(
+      document.getElementById("recHolgL"),
+      holgL,
+      "OK",
+      "Sin holgura"
+    );
     paintChecklistLed(
       document.getElementById("checkHolgR"),
       holgR,
@@ -5836,10 +6563,12 @@
     } else if (checklistPfHoldSide === side) {
       checklistPfHoldSide = null;
     }
-    els.checklistBody &&
-      els.checklistBody.querySelectorAll("[data-check-pf-hold]").forEach(function (btn) {
-        setButtonOn(btn, btn.getAttribute("data-check-pf-hold") === checklistPfHoldSide);
-      });
+    document.querySelectorAll("[data-check-pf-hold]").forEach(function (btn) {
+      setButtonOn(
+        btn,
+        btn.getAttribute("data-check-pf-hold") === checklistPfHoldSide
+      );
+    });
     try {
       await fetch("/api/prefeeder/cmd", {
         method: "POST",
@@ -5996,7 +6725,7 @@
       const ciclosR = Number(view.ciclos_mant_r) || 0;
       const ciclosL = Number(view.ciclos_mant_l) || 0;
       const mantBlocked = ciclosR >= 10000 || ciclosL >= 10000;
-      hint.textContent = "Paso 1 de 7. Ingresa el número de empleado (5 dígitos).";
+      hint.textContent = "Paso 1 de 6. Ingresa el número de empleado (5 dígitos).";
       if (mantBlocked) {
         hint.textContent +=
           " Contador en tope (R: " +
@@ -6042,10 +6771,10 @@
     if (paso === 2) {
       const comReady = checklistComReady(ch);
       hint.textContent = ch.hw_init_ok
-        ? "Paso 2 de 7. Pulsa Continuar."
+        ? "Paso 2 de 6. Pulsa Continuar."
         : comReady
-          ? "Paso 2 de 7. Inicia los servos y el homing."
-          : "Paso 2 de 7. Prueba la conexión. Si falta enlace R/L, corrige y vuelve a probar.";
+          ? "Paso 2 de 6. Inicia los servos y el homing."
+          : "Paso 2 de 6. Prueba la conexión. Si falta enlace R/L, corrige y vuelve a probar.";
       step.appendChild(hint);
       step.appendChild(renderChecklistComPanel(ch));
       // Tras un fallo debe poder reintentarse; no bloquear por comReady.
@@ -6078,8 +6807,8 @@
     }
     if (paso === 3) {
       hint.textContent = ch.aire_ok
-        ? "Paso 3 de 7. Pulsa Continuar."
-        : "Paso 3 de 7. Pulsa Probar aire. Se hará una prueba de 2 segundos; espera el resultado.";
+        ? "Paso 3 de 6. Pulsa Continuar."
+        : "Paso 3 de 6. Pulsa Probar aire. Se hará una prueba de 2 segundos; espera el resultado.";
       step.appendChild(hint);
       step.appendChild(renderChecklistAirIndicators(view));
       if (ch.aire_ok && !busy) {
@@ -6104,7 +6833,7 @@
     }
     if (paso === 4) {
       hint.textContent =
-        "Paso 4 de 7. Confirma la holgura en R y L (máx. " +
+        "Paso 4 de 6. Confirma la holgura en R y L (máx. " +
         ((meta && meta.holgura_limit_cm) || 17) +
         " cm). Prealimenta si hace falta.";
       step.appendChild(hint);
@@ -6120,43 +6849,14 @@
       return;
     }
     if (paso === 5) {
-      const flags = Array.isArray(ch.colores_ok) ? ch.colores_ok : [];
-      const done = flags.filter(Boolean).length;
-      hint.textContent =
-        done >= 9
-          ? "Paso 5 de 7. Pulsa Continuar."
-          : "Paso 5 de 7. Selecciona un color y pulsa Trigger. Si sale NG, calibrar y repetir. Puedes saltar este paso.";
-      step.appendChild(hint);
-      step.appendChild(renderChecklistColorPanel(ch, meta));
-      const contColor = checkButton(
-        "Continuar",
-        "checklist_color_continuar",
-        done < 9 || busy
-      );
-      contColor.classList.add("checklist-continue");
-      const readyColors = done >= 9 && !busy;
-      contColor.classList.toggle("btn-start", readyColors);
-      contColor.classList.toggle("btn-config", !readyColors);
-      contColor.classList.toggle("is-ready", readyColors);
-      actions.appendChild(contColor);
-      actions.appendChild(
-        checkButton("Saltar colores", "checklist_color_saltar", busy)
-      );
-      step.appendChild(liveLine);
-      step.appendChild(actions);
-      body.appendChild(step);
-      wireChecklistColorPanel(ch, contColor);
-      return;
-    }
-    if (paso === 6) {
       const expectMm = Number(view.longitud_modelo_mm);
       const expectTxt = Number.isFinite(expectMm) && expectMm > 0
         ? expectMm.toFixed(1) + " mm (±3)"
         : "la longitud del modelo (±3 mm)";
       const cutDone = !!ch.piezas_cortadas;
       hint.textContent = cutDone
-        ? "Paso 6 de 7. Anota la medida de cada lado (" + expectTxt + ")."
-        : "Paso 6 de 7. Corta 2 piezas (1 por lado).";
+        ? "Paso 5 de 6. Anota la medida de cada lado (" + expectTxt + ")."
+        : "Paso 5 de 6. Corta 2 piezas (1 por lado).";
       const measures = document.createElement("div");
       measures.className = "checklist-actuadores__measures";
       const left = document.createElement("label");
@@ -6240,7 +6940,7 @@
       syncPiezasSave();
       return;
     }
-    // Paso 7 — ciclos
+    // Paso 6 — ciclos
     const maxCiclos =
       meta && meta.max_cycles != null ? Number(meta.max_cycles) : 10000;
     const ciclosR = Number(view.ciclos_mant_r) || 0;
@@ -6248,8 +6948,8 @@
     const mantBlocked =
       ciclosR >= maxCiclos || ciclosL >= maxCiclos;
     hint.textContent = mantBlocked
-      ? "Paso 7 de 7. Contador en tope. Resetea en Mantenimiento para completar."
-      : "Paso 7 de 7. Revisa los contadores R/L y confirma.";
+      ? "Paso 6 de 6. Contador en tope. Resetea en Mantenimiento para completar."
+      : "Paso 6 de 6. Revisa los contadores R/L y confirma.";
     step.appendChild(hint);
     step.appendChild(renderChecklistSideCounts(view));
     const contCiclos = checkButton(
@@ -6499,13 +7199,43 @@
         );
         const sel = document.getElementById("habilitarLadoSelect");
         if (group) group.hidden = false;
-        if (sel) sel.value = "LR";
         btn.hidden = true;
+        if (sel) {
+          fetch("/api/motion/status")
+            .then(function (res) {
+              return res.json();
+            })
+            .then(function (data) {
+              const enc = (data && data.encoder) || {};
+              const onR = !!(enc.R && enc.R.material === true);
+              const onL = !!(enc.L && enc.L.material === true);
+              Array.prototype.forEach.call(sel.options, function (opt) {
+                const v = String(opt.value || "").toUpperCase();
+                if (v === "R") opt.disabled = !onR;
+                else if (v === "L") opt.disabled = !onL;
+                else if (v === "LR") opt.disabled = !(onR && onL);
+              });
+              const prefer =
+                onR && onL ? "LR" : onR ? "R" : onL ? "L" : "";
+              if (prefer) sel.value = prefer;
+              else sel.selectedIndex = -1;
+            })
+            .catch(function () {
+              /* ignore */
+            });
+        }
         return;
       }
       if (action === "habilitar_lado_apply") {
         const sel = document.getElementById("habilitarLadoSelect");
-        const sides = sel ? String(sel.value || "LR") : "LR";
+        const sides = sel ? String(sel.value || "").toUpperCase() : "";
+        if (!sides || (sel && sel.selectedOptions[0] && sel.selectedOptions[0].disabled)) {
+          pushLocalEvent(
+            "Elige un lado con material presente (Derecho, Izquierdo o Ambos).",
+            "error"
+          );
+          return;
+        }
         sendAction("operacion_manual", "habilitar_lado", { sides: sides }).then(
           function () {
             const group = els.statusBannerActions.querySelector(

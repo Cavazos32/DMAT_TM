@@ -67,8 +67,8 @@
           <label class="status-banner__habilitar" data-banner-group="habilitar" hidden>
             <span class="status-banner__actions-label">Lados</span>
             <select id="habilitarLadoSelect" data-habilitar-lado-select>
-              <option value="R">Derecho</option>
               <option value="L">Izquierdo</option>
+              <option value="R">Derecho</option>
               <option value="LR">Ambos</option>
             </select>
             <button type="button" class="btn btn-start" data-action="habilitar_lado_apply">Aplicar</button>
@@ -212,9 +212,9 @@
         <section class="panel panel--andon" data-block="andon">
           <h2 class="panel-title">Andon</h2>
           <div class="btn-grid">
-            <button type="button" class="btn btn-andon btn-andon--materialista" data-andon-call="materialista">Materialista</button>
-            <button type="button" class="btn btn-andon btn-andon--tecnico" data-andon-call="tecnico">Técnico</button>
-            <button type="button" class="btn btn-andon btn-andon--jefe" data-andon-call="jefe">Jefe de grupo</button>
+            <button type="button" class="btn btn-andon btn-andon--materialista" data-andon-call="materialista" data-andon-label="Materialista" aria-pressed="false">Materialista · Apagado</button>
+            <button type="button" class="btn btn-andon btn-andon--tecnico" data-andon-call="tecnico" data-andon-label="Técnico" aria-pressed="false">Técnico · Apagado</button>
+            <button type="button" class="btn btn-andon btn-andon--jefe" data-andon-call="jefe" data-andon-label="Jefe de grupo" aria-pressed="false">Jefe de grupo · Apagado</button>
           </div>
           <div class="proceso-helpers andon-helpers">
             <h3 class="proceso-helpers__title">Helpers</h3>
@@ -393,7 +393,7 @@
                   <li>Selecciona el color.</li>
                   <li>Trigger: si es Good, queda validado.</li>
                   <li>Si es NG, Calibrar con la muestra y vuelve a Trigger.</li>
-                  <li>9 en R y 9 en L; Continuar con ambos completos.</li>
+                  <li>10 en R y 10 en L; Continuar con ambos completos.</li>
                 </ol>
               </aside>
               <div class="cal-split__params cal-color-panel">
@@ -423,72 +423,118 @@
                 <div class="cal-color-actions" role="group" aria-label="Acciones de color">
                   <button type="button" class="btn btn-config" id="calColorTriggerBtn">Trigger</button>
                   <button type="button" class="btn btn-manual" id="calColorCalibrateBtn">Calibrar</button>
-                  <button type="button" class="btn btn-config" id="calColorContinuarBtn" disabled title="Confirmar 9/9 en R y 9/9 en L">Continuar</button>
+                  <button type="button" class="btn btn-config" id="calColorContinuarBtn" disabled title="Confirmar 10/10 en R y 10/10 en L">Continuar</button>
                 </div>
                 <p class="cal-color-status" id="calColorStatus" aria-live="polite">Selecciona un color y pulsa Trigger.</p>
+                <div class="cal-color-readout" id="calColorReadout" aria-live="polite">
+                  <div class="cal-color-readout__head" id="calColorReadoutTitle">Color 1</div>
+                  <div class="cal-color-readout__pair">
+                    <section class="cal-color-readout__card" aria-label="Última calibración">
+                      <div class="cal-color-readout__label">Calibración</div>
+                      <div class="cal-color-readout__swatch" id="calColorCalSwatch" aria-hidden="true"></div>
+                      <div class="cal-color-readout__metrics">
+                        <span>R <strong id="calColorCalR">—</strong></span>
+                        <span>G <strong id="calColorCalG">—</strong></span>
+                        <span>B <strong id="calColorCalB">—</strong></span>
+                        <span>Clear <strong id="calColorCalClear">—</strong></span>
+                        <span>Transp <strong id="calColorCalTransp">—</strong></span>
+                      </div>
+                      <div class="cal-color-readout__bars" aria-hidden="true">
+                        <div class="cal-color-readout__bar"><i id="calColorCalBarR" class="is-r"></i></div>
+                        <div class="cal-color-readout__bar"><i id="calColorCalBarG" class="is-g"></i></div>
+                        <div class="cal-color-readout__bar"><i id="calColorCalBarB" class="is-b"></i></div>
+                      </div>
+                      <div class="cal-color-readout__hint" id="calColorCalHint">Sin calibrar</div>
+                    </section>
+                    <section class="cal-color-readout__card" aria-label="Último trigger">
+                      <div class="cal-color-readout__label">Trigger</div>
+                      <div class="cal-color-readout__swatch" id="calColorTrigSwatch" aria-hidden="true"></div>
+                      <div class="cal-color-readout__metrics">
+                        <span>R <strong id="calColorTrigR">—</strong></span>
+                        <span>G <strong id="calColorTrigG">—</strong></span>
+                        <span>B <strong id="calColorTrigB">—</strong></span>
+                        <span>Clear <strong id="calColorTrigClear">—</strong></span>
+                        <span>Transp <strong id="calColorTrigTransp">—</strong></span>
+                      </div>
+                      <div class="cal-color-readout__bars" aria-hidden="true">
+                        <div class="cal-color-readout__bar"><i id="calColorTrigBarR" class="is-r"></i></div>
+                        <div class="cal-color-readout__bar"><i id="calColorTrigBarG" class="is-g"></i></div>
+                        <div class="cal-color-readout__bar"><i id="calColorTrigBarB" class="is-b"></i></div>
+                      </div>
+                      <div class="cal-color-readout__result" id="calColorReadoutResult">Sin trigger</div>
+                    </section>
+                  </div>
+                </div>
                 <div class="cal-color-grid" role="radiogroup" aria-label="Colores">
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="1" checked>
                     <span class="cal-color-card__swatch" style="--cal-swatch:#e11d48" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 1</span>
+                    <span class="cal-color-card__name">Rojo</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="1" aria-label="Resultado color 1">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="1" aria-label="Resultado Rojo">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="2">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#ea580c" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 2</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#38bdf8" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Azul celeste</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="2" aria-label="Resultado color 2">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="2" aria-label="Resultado Azul celeste">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="3">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#ca8a04" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 3</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#111827" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Negro</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="3" aria-label="Resultado color 3">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="3" aria-label="Resultado Negro">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="4">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#16a34a" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 4</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#1e3a8a" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Azul oscuro</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="4" aria-label="Resultado color 4">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="4" aria-label="Resultado Azul oscuro">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="5">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#0d9488" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 5</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#a8a29e" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Blanco / cafe</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="5" aria-label="Resultado color 5">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="5" aria-label="Resultado Blanco / cafe">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="6">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#2563eb" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 6</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#f8fafc" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Blanco / blanco</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="6" aria-label="Resultado color 6">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="6" aria-label="Resultado Blanco / blanco">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="7">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#7c3aed" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 7</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#16a34a" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Verde</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="7" aria-label="Resultado color 7">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="7" aria-label="Resultado Verde">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="8">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#db2777" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 8</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#eab308" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Amarillo</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="8" aria-label="Resultado color 8">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="8" aria-label="Resultado Amarillo">Pendiente</span>
                   </label>
                   <label class="cal-color-card">
                     <input type="radio" name="calColorSelect" value="9">
-                    <span class="cal-color-card__swatch" style="--cal-swatch:#64748b" aria-hidden="true"></span>
-                    <span class="cal-color-card__name">Color 9</span>
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#78716c" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Gris / cafe</span>
                     <span class="cal-color-card__select">Seleccionar color</span>
-                    <span class="cal-color-card__ok" data-cal-color-ok="9" aria-label="Resultado color 9">Pendiente</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="9" aria-label="Resultado Gris / cafe">Pendiente</span>
+                  </label>
+                  <label class="cal-color-card">
+                    <input type="radio" name="calColorSelect" value="10">
+                    <span class="cal-color-card__swatch" style="--cal-swatch:#d6d3d1" aria-hidden="true"></span>
+                    <span class="cal-color-card__name">Gris / blanco</span>
+                    <span class="cal-color-card__select">Seleccionar color</span>
+                    <span class="cal-color-card__ok" data-cal-color-ok="10" aria-label="Resultado Gris / blanco">Pendiente</span>
                   </label>
                 </div>
               </div>
@@ -827,6 +873,11 @@
                     <span class="pf-sensor__name">Holgura</span>
                     <span class="motion-laser__state pf-sensor__state">—</span>
                   </p>
+                  <p class="pf-sensor" id="pfTensL" role="status" aria-label="Tensión L">
+                    <span class="pf-sensor__led" aria-hidden="true"></span>
+                    <span class="pf-sensor__name">Tensión</span>
+                    <span class="motion-laser__state pf-sensor__state">—</span>
+                  </p>
                 </div>
                 <div class="pf-tune-grid">
                   <label class="motion-field">RPM
@@ -858,6 +909,11 @@
                   <p class="pf-sensor" id="pfHolgR" role="status" aria-label="Holgura R">
                     <span class="pf-sensor__led" aria-hidden="true"></span>
                     <span class="pf-sensor__name">Holgura</span>
+                    <span class="motion-laser__state pf-sensor__state">—</span>
+                  </p>
+                  <p class="pf-sensor" id="pfTensR" role="status" aria-label="Tensión R">
+                    <span class="pf-sensor__led" aria-hidden="true"></span>
+                    <span class="pf-sensor__name">Tensión</span>
                     <span class="motion-laser__state pf-sensor__state">—</span>
                   </p>
                 </div>
@@ -967,13 +1023,13 @@
       </header>
       <div class="modal__body recovery-body">
         <div class="recovery-step-row" hidden>
+          <p class="recovery-error-desc" id="recoveryErrorDesc" hidden>Descripción del error</p>
           <p class="recovery-step" id="recoveryStepLabel" hidden></p>
           <button type="button" class="recovery-skip-link" id="recoverySkipLink" data-recovery="skip" hidden>Skip</button>
         </div>
         <p class="recovery-lead" id="recoveryLead" hidden></p>
         <div class="recovery-error-box" id="recoveryErrorBox" hidden>
           <p class="recovery-error-box__code" id="recoveryCode"></p>
-          <p class="recovery-error-box__desc" id="recoveryErrorDesc"></p>
         </div>
         <p class="recovery-text" id="recoveryText"></p>
         <div class="recovery-sensors" id="recoverySensors" hidden>
@@ -986,6 +1042,7 @@
             <span class="recovery-sensor__state" id="recoverySensorL">—</span>
           </div>
         </div>
+        <div id="recoveryHolguraSlot" hidden></div>
         <div class="recovery-actions" id="recoveryActions"></div>
       </div>
     </div>

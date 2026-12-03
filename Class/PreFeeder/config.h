@@ -42,15 +42,21 @@ static const char* const WIFI_PASS = "TCM2026!r&d";
 #define STA_MASK_2 255
 #define STA_MASK_3 0
 
-// GPIO. Buffer y DeReeler quedan fuera de este firmware.
 constexpr uint8_t PIN_CYLINDER = 25;
 constexpr int PIN_FEEDER_STEP = 18;
 constexpr int PIN_PULLER_STEP = 32;      // MotorA (loop); distinto de Feeder MotorB
 constexpr uint8_t PIN_HOLGURA = 22;       // HIGH = holgura OK (ON)
 constexpr uint8_t HOLGURA_ON_LEVEL = HIGH;
+constexpr uint8_t PIN_TENSION = 21;       // HIGH = límite de tensión (insuficiencia de holgura)
+constexpr uint8_t TENSION_ON_LEVEL = HIGH;
 constexpr uint8_t PIN_JOG = 23;
 constexpr uint8_t JOG_ACTIVE_LEVEL = HIGH;
 constexpr uint32_t JOG_STABLE_MS = 20;
+// TCS34725 (ColorApi): SDA4, SCL5, flash/LED13.
+constexpr int PIN_COLOR_SDA = 4;
+constexpr int PIN_COLOR_SCL = 5;
+constexpr int PIN_COLOR_LED = 13;
+constexpr bool COLOR_LED_ACTIVE_LOW = false;
 constexpr float PULLER_GEAR_RATIO = 10.0f;
 constexpr float FEEDER_GEAR_RATIO = 1.0f;
 constexpr float FEED_RPM = 60.0f;
@@ -58,6 +64,7 @@ constexpr float PULLER_RPM = 60.0f;
 // SensorMonitor
 constexpr uint32_t HOLGURA_ON_STABLE_MS = 50;
 constexpr uint32_t HOLGURA_OFF_STABLE_MS = 100;
+constexpr uint32_t TENSION_STABLE_MS = 50;  // debounce ON/OFF
 // FeedingMode. Valores hasta que el maestro manda los suyos.
 constexpr uint16_t HOLGURA_SETTLE_MS = 150;
 constexpr uint16_t HOLGURA_SETTLE_MS_MIN = 10;
