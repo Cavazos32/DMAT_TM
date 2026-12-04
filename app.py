@@ -369,7 +369,7 @@ def _side_ready(side: str) -> bool:
         return False
     if _SIDE_READY.get("both_empty_lock"):
         return False
-    return bool(_SIDE_READY.get(s, True))
+    return bool(_SIDE_READY.get(s, True)) and not _prefeeder_side_in_standby(s)
 
 
 def _sides_ready_mask() -> str:
@@ -2602,6 +2602,8 @@ _PF_MANUAL_HOLD = {"L": 0.0, "R": 0.0}
 _PF_MANUAL_HOLD_S = 1.2
 _PF_MANUAL_COMMAND_S = 0.65
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
+_PF_CONTROL_LOCK = threading.RLock()
+_PF_OPERATOR_STOP = False
 _PF_UI_REFRESH_AT = 0.0
 _PLC_VALVES = ("holder", "encoder", "cutter_r", "cutter_l", "gripper")
 _load_serial_cfg()
@@ -3029,11 +3031,130 @@ def _prefeeder_reply_ok(sent: dict, op: str) -> bool:
     return False
 
 
-def _prefeeder_set_feed_lock(locked: bool) -> bool:
-    return _prefeeder_reply_ok(
-        _prefeeder_cmd({"op": "set_feed_lock", "locked": bool(locked)}),
-        "set_feed_lock",
-    )
+def _prefeeder_set_feed_lock(locked: bool, *, rearm_side: str = "") -> bool:
+    with _PF_CONTROL_LOCK:
+        # La pausa, recuperación y estabilización habituales no anulan el paro dedicado.
+        if not locked and _PF_OPERATOR_STOP:
+            return False
+        data = {"op": "set_feed_lock", "locked": bool(locked)}
+        if not rearm_side:
+            return _prefeeder_reply_ok(_prefeeder_cmd(data), "set_feed_lock")
+        if not locked or rearm_side not in ("R", "L", "RL"):
+            return False
+        data.update(rearm=True, side=rearm_side)
+        sent = _send_prefeeder_serial([_compact(data)], deadline=time.monotonic() + 1.0)
+        return _prefeeder_control_reply(sent, "set_feed_lock", side=rearm_side, rearm=True, locked=True)
+
+
+def _prefeeder_control_reply(sent: dict, op: str, **expected) -> bool:
+    if sent.get("sent") is not True:
+        return False
+    for raw in reversed(sent.get("replies") or []):
+        try:
+            msg = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(msg, dict) and msg.get("op") == op:
+            return msg.get("ok") is True and all(
+                type(msg.get(key)) is type(value) and msg.get(key) == value
+                for key, value in expected.items()
+            )
+    return False
+
+
+def _prefeeder_side_in_standby(side: str, status=None) -> bool:
+    st = _PF_CACHED_STATUS if status is None else status
+    v = st.get(side) if isinstance(st, dict) else None
+    return isinstance(v, dict) and v.get("standby") is True
+
+
+def _prefeeder_wait_control_status(check, deadline: float) -> dict | None:
+    global _PF_CACHED_STATUS
+    while time.monotonic() < deadline:
+        sent = _send_prefeeder_serial(['{"op":"status"}'], deadline=deadline)
+        status = _prefeeder_status_from_replies(sent.get("replies"))
+        if sent.get("sent") and status:
+            _PF_CACHED_STATUS = status
+            _prefeeder_reconcile_pushed_from_status(status)
+            if check(status):
+                return status
+        time.sleep(0.05)
+    return None
+
+
+def _prefeeder_reported_stopped(status: dict, sides=("L", "R")) -> bool:
+    if status.get("feed_lock") is not True:
+        return False
+    for side in sides:
+        row = status.get(side)
+        if not isinstance(row, dict) or row.get("online") is not True:
+            return False
+        if row.get("manual_stopped") is not True or row.get("moving") is not False:
+            return False
+    return True
+
+
+def _prefeeder_operator_stop() -> tuple[bool, str]:
+    global _PF_OPERATOR_STOP
+    if not _prefeeder_required():
+        return False, "Sin COM del PreAlimentador."
+    with _CYCLE_SPAWN_LOCK:
+        with _PF_CONTROL_LOCK:
+            _PF_OPERATOR_STOP = True
+        running = _cycle_thread_alive()
+        if running:
+            _CYCLE_CTRL["pause_after_step"].set()
+    with _PF_CONTROL_LOCK:
+        with _PF_MANUAL_HOLD_LOCK:
+            _PF_MANUAL_HOLD.update(L=0.0, R=0.0)
+        sent = _send_prefeeder_serial(
+            ['{"op":"stop_feed","side":"RL"}'], deadline=time.monotonic() + 1.0
+        )
+        accepted = _prefeeder_control_reply(sent, "stop_feed", side="RL")
+        stopped = accepted and _prefeeder_wait_control_status(
+            _prefeeder_reported_stopped, time.monotonic() + 2.0
+        )
+    if not stopped:
+        msg = "No se confirmó la detención de ambos lados del PreAlimentador."
+        _push_event(msg, "warn")
+        return False, msg
+    msg = "PreAlimentador detenido. El lote se conserva. Pulsa Iniciar o Reanudar para continuar."
+    if running and _cycle_thread_alive():
+        msg = "PreAlimentador detenido. El ciclo terminará el paso en curso y quedará en pausa."
+    _push_event(msg, "warn")
+    return True, msg
+
+
+def _prefeeder_prepare_operator_rearm(sides: str) -> tuple[bool, str]:
+    """Iniciar/Reanudar: rearmar sin alimentar hasta superar el resto de interbloqueos."""
+    global _PF_OPERATOR_STOP
+    if not _prefeeder_required():
+        return True, ""
+    with _PF_CONTROL_LOCK:
+        targets = tuple(x for x in ("R", "L") if x in sides)
+        if not targets:
+            return False, "No hay un lado seleccionado para rearmar."
+        if not _PF_OPERATOR_STOP and not any(_prefeeder_side_in_standby(x) for x in targets):
+            return True, ""
+        if _cycle_thread_alive():
+            return False, "Espera a que el ciclo termine de ponerse en pausa."
+        if not _prefeeder_set_feed_lock(True, rearm_side="".join(targets)):
+            return False, "El PreAlimentador no confirmó el rearme."
+        def ready(st):
+            if st.get("feed_lock") is not True:
+                return False
+            return all(
+                isinstance(st.get(side), dict)
+                and st[side].get("online") is True
+                and st[side].get("standby") is False
+                and st[side].get("manual_stopped") is False
+                and st[side].get("moving") is False
+                for side in targets
+            )
+        if not _prefeeder_wait_control_status(ready, time.monotonic() + 2.0):
+            return False, "No se confirmó el rearme del PreAlimentador."
+        _PF_OPERATOR_STOP = False
+        return True, ""
 
 
 def _prefeeder_clear_fault() -> bool:
@@ -3074,7 +3195,7 @@ def _prefeeder_set_force(
     return False
 
 
-def _prefeeder_side_idle_ok(block: dict | None) -> bool:
+def _prefeeder_side_idle_ok(block: dict | None, *, accept_standby: bool = False) -> bool:
     if not isinstance(block, dict) or not block.get("online"):
         return False
     try:
@@ -3084,10 +3205,15 @@ def _prefeeder_side_idle_ok(block: dict | None) -> bool:
     if fault:
         return False
     state = str(block.get("state") or "").strip().lower()
+    if block.get("standby") is True or state == "standby":
+        # Para estabilizar podemos confirmar que está parado; para producir no está listo.
+        return accept_standby and block.get("moving") is False
     return state == "idle"
 
 
-def _prefeeder_status_ready(status: dict | None) -> bool:
+def _prefeeder_status_ready(
+    status: dict | None, *, accept_standby: bool = False, sides: str = ""
+) -> bool:
     """Listo según lados de feed_sides (el maestro viejo exige L+R siempre)."""
     if not status:
         return False
@@ -3095,8 +3221,8 @@ def _prefeeder_status_ready(status: dict | None) -> bool:
         return False
     if _prefeeder_fault_codes_active(status):
         return False
-    for side in _active_feed_sides():
-        if not _prefeeder_side_idle_ok(status.get(side)):
+    for side in tuple(sides) if sides else _active_feed_sides():
+        if not _prefeeder_side_idle_ok(status.get(side), accept_standby=accept_standby):
             return False
     return True
 
@@ -4312,12 +4438,12 @@ def _prefeeder_stabilize_and_lock() -> tuple[bool, str]:
     st = None
     while time.time() < ready_deadline:
         st = _prefeeder_refresh_cache()
-        if st and _prefeeder_status_ready(st):
+        if st and _prefeeder_status_ready(st, accept_standby=True):
             return True, ""
         time.sleep(0.25)
     if not st:
         return False, error_codes.format_message("E092")
-    if not can_lock or not _prefeeder_status_ready(st):
+    if not can_lock or not _prefeeder_status_ready(st, accept_standby=True):
         codes = _prefeeder_not_ready_codes(st)
         if codes:
             return False, error_codes.format_messages(codes)
@@ -4359,7 +4485,7 @@ def _prefeeder_process_halt(*, stabilize: bool = True) -> None:
     if not _prefeeder_required():
         return
     _prefeeder_stop_now()
-    if not stabilize:
+    if not stabilize or _PF_OPERATOR_STOP:
         return
     st = _PF_CACHED_STATUS
     if st and _prefeeder_fault_sig(st):
@@ -4443,6 +4569,10 @@ def _prefeeder_public_summary() -> dict:
     elif offline:
         tone = "warn"
         label = f"Sin enlace lado {'/'.join(offline)}"
+    elif any(_prefeeder_side_in_standby(x, st) for x in ("R", "L")):
+        tone = "warn"
+        names = "/".join(x for x in ("R", "L") if _prefeeder_side_in_standby(x, st))
+        label = f"Lado {names} en espera"
     elif ready:
         tone = "ok"
         label = "Listo (bloqueado)"
@@ -5579,8 +5709,8 @@ def _public_machine_state() -> dict:
         state["lote_lados"] = _LOT["sides"]
         state["lote_cycle_sides"] = _lot_cycle_sides_now() if _LOT.get("active") else _LOT.get("sides")
         ready_mask = _sides_ready_mask()
-        state["side_ready_r"] = bool(_SIDE_READY.get("R"))
-        state["side_ready_l"] = bool(_SIDE_READY.get("L"))
+        state["side_ready_r"] = _side_ready("R")
+        state["side_ready_l"] = _side_ready("L")
         state["side_ready_mask"] = ready_mask
         state["both_empty_lock"] = bool(_SIDE_READY.get("both_empty_lock"))
         state["poco_material"] = ready_mask in ("R", "L")
@@ -7974,6 +8104,17 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
         while True:
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                 return
+            if lot_mode and index == 0 and any(_prefeeder_side_in_standby(s) for s in ("R", "L")):
+                next_sides = _lot_next_cycle_sides()
+                if not next_sides:
+                    _set_machine_ui(
+                        estado="paused", estado_label="PreAlimentador en espera",
+                        mensaje="PreAlimentador en espera. Pulsa Reanudar cuando haya material.",
+                        en_curso=True, step_id="1", step_index=0,
+                    )
+                    _prefeeder_process_halt_async(stabilize=False)
+                    return
+                _LOT["cycle_sides"] = next_sides
             if _LOT["home_before"] and not _home_after_tray():
                 return
             if not _run_one_piece(index, started_at):
@@ -7992,7 +8133,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             # Catch-up: si un lado quedó atrás, el siguiente ciclo solo ese lado.
             # Reincorporar lados deshabilitados es manual (Habilitar lado).
             nxt = _lot_next_cycle_sides()
-            if not nxt:
+            if not nxt and not _lot_targets_met():
                 # Candado total solo si ambos lados están inhabilitados.
                 # Si queda un lado sano esperando al pendiente, no bloquearlo.
                 if (not _SIDE_READY.get("R")) and (not _SIDE_READY.get("L")):
@@ -8008,7 +8149,8 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     tiempo_ciclo_s=round(_LAST_PIECE_S, 1),
                 )
                 return
-            _LOT["cycle_sides"] = nxt
+            if nxt:
+                _LOT["cycle_sides"] = nxt
             catchup = _lot_catchup_side()
             ui_kw = {
                 "progreso_pct": _lot_progress_pct(0),
@@ -8205,8 +8347,8 @@ def _cycle_start(*, step_mode: bool = False, confirm_single_side: str = "") -> t
             _SIDE_READY["need_purge_" + s] = False
             _SIDE_READY["purge_ok_" + s] = False
         _SIDE_READY["both_empty_lock"] = False
-    # No arrancar si el candado de lados sigue vacío (evita fallar en STEP 03).
-    if not _sides_ready_mask():
+    # No confundir un lado en espera (rearmable aquí) con un lado sin material.
+    if not any(_SIDE_READY.get(side) for side in sides):
         _set_machine_ui(
             estado="paused" if (_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso")) else "idle",
             estado_label="Sin material",
@@ -8238,11 +8380,16 @@ def _cycle_start(*, step_mode: bool = False, confirm_single_side: str = "") -> t
         return False, motion_err
     if _prefeeder_required():
         st = _prefeeder_refresh_cache()
+        if st and not _prefeeder_fault_codes_active(st):
+            armed, msg = _prefeeder_prepare_operator_rearm(sides)
+            if not armed:
+                return False, msg
+            st = _PF_CACHED_STATUS or st
         if not st:
             msg = error_codes.format_message("E092")
             _prefeeder_mark_com_result(False, msg)
             return False, msg
-        if not _prefeeder_status_ready(st):
+        if not _prefeeder_status_ready(st, sides=sides):
             msg = _prefeeder_not_ready_message(st)
             link_codes = _prefeeder_side_link_codes(st)
             if not st or link_codes:
@@ -8262,6 +8409,8 @@ def _cycle_start(*, step_mode: bool = False, confirm_single_side: str = "") -> t
     with _CYCLE_SPAWN_LOCK:
         if _cycle_thread_alive():
             return False, "Hay un ciclo en ejecución."
+        if _PF_OPERATOR_STOP:
+            return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
         if _LOT["active"]:
             return False, "Hay un lote en curso. Reanuda o pulsa Detener."
         _LOT_SEQ += 1
@@ -8394,6 +8543,9 @@ def _cycle_resume(*, confirm_single_side: str = "") -> tuple[bool, str]:
         ready = _sides_ready_mask()
         if ready != mat_on:
             return False, f"CONFIRM_SIDE:{mat_on}"
+    armed, arm_msg = _prefeeder_prepare_operator_rearm(mat_on)
+    if not armed:
+        return False, arm_msg
     if mat_on in ("R", "L") and (
         conf in (mat_on, "OK", "1", "YES", "SI", "SÍ") or _sides_ready_mask() == mat_on
     ):
@@ -8444,6 +8596,8 @@ def _cycle_resume(*, confirm_single_side: str = "") -> tuple[bool, str]:
     with _CYCLE_SPAWN_LOCK:
         if _cycle_thread_alive():
             return False, "Hay un ciclo en ejecución."
+        if _PF_OPERATOR_STOP:
+            return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
         _CYCLE_CTRL["stop"].clear()
         if step_mode:
             _CYCLE_CTRL["pause_after_step"].set()
@@ -12699,6 +12853,11 @@ def prefeeder_status():
 @app.route("/api/prefeeder/cmd", methods=["POST"])
 def prefeeder_cmd():
     body = request.get_json(silent=True)
+    if isinstance(body, dict) and body.get("op") == "stop_prefeeder":
+        ok, msg = _prefeeder_operator_stop()
+        if not ok:
+            return jsonify({"ok": False, "error": msg}), 503
+        return jsonify({"ok": True, "message": msg, "state": _public_machine_state()})
     if not isinstance(body, dict) or body.get("op") != "set_force_feed":
         return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
     side = str(body.get("side") or "").upper()
@@ -12712,9 +12871,12 @@ def prefeeder_cmd():
     if not on:
         with _PF_MANUAL_HOLD_LOCK:
             _PF_MANUAL_HOLD[side] = 0.0
-    ok = _prefeeder_set_force(
-        side, on, renew=renew, deadline=started + _PF_MANUAL_COMMAND_S if on else None,
-    )
+    with _PF_CONTROL_LOCK:
+        if on and _PF_OPERATOR_STOP:
+            return jsonify({"ok": False, "error": "PreAlimentador detenido. Usa Iniciar o Reanudar."}), 409
+        ok = _prefeeder_set_force(
+            side, on, renew=renew, deadline=started + _PF_MANUAL_COMMAND_S if on else None,
+        )
     if not ok:
         with _PF_MANUAL_HOLD_LOCK:
             _PF_MANUAL_HOLD[side] = 0.0

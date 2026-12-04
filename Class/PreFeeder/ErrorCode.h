@@ -15,13 +15,15 @@ enum PfRunState : uint8_t {
   PF_RUN_IDLE = 0,
   PF_RUN_BUSY = 1,
   PF_RUN_ERROR = 2,
+  PF_RUN_STANDBY = 3,
 };
 
 #define PF_HTTP_STATUS "/api/status"
 #define PF_HTTP_CONFIG "/api/config"
 
-static inline PfRunState pfResolveState(SystemFault fault, bool feeding) {
+static inline PfRunState pfResolveState(SystemFault fault, bool feeding, bool standby) {
   if (fault != FAULT_NONE) return PF_RUN_ERROR;
+  if (standby) return PF_RUN_STANDBY;
   return feeding ? PF_RUN_BUSY : PF_RUN_IDLE;
 }
 
@@ -29,6 +31,7 @@ static inline const char* pfStateName(PfRunState state) {
   switch (state) {
     case PF_RUN_BUSY: return "busy";
     case PF_RUN_ERROR: return "error";
+    case PF_RUN_STANDBY: return "standby";
     default: return "idle";
   }
 }

@@ -13,20 +13,27 @@ FEEDER = ROOT / "Class" / "PreFeeder"
 class PreFeederFirmwareTests(unittest.TestCase):
     def test_tension_and_remote_hold(self):
         sketch = (FEEDER / "PreFeeder.ino").read_text(encoding="utf-8")
-        start = sketch.index("static void FeedingMode(uint32_t nowMs) {")
+        start = sketch.index("static void beginHolguraFeed(")
         end = sketch.index("// --- HTTP hacia el maestro.", start)
         production_loop = sketch[start:end]
-        self.run_cpp(STUBS + production_loop + CASES)
+        settings = (FEEDER / "config.h").read_text(encoding="utf-8")
+        constants = "\n".join(line for line in settings.splitlines()
+                              if line.startswith("constexpr uint32_t HOLGURA_")
+                              and any(key in line for key in ("STOPPED", "EMPTY_IDLE")))
+        self.run_cpp(STUBS + constants + "\n" + production_loop + CASES)
 
     def test_master_rejects_legacy_start_and_expired_renewals(self):
         sketch = (FEEDER / "Master" / "Master.ino").read_text(encoding="utf-8")
         link_helpers = sketch[sketch.index("static bool forceLinkFresh("):
                               sketch.index("static SideLive* sideLive(")]
         config = sketch[sketch.index("static void handleConfigGet() {"):
-                        sketch.index("static void replySetFeedLockSerial(")]
-        commands = sketch[sketch.index("static void printForceReply("):
+                        sketch.index("static const char* autoTarget(")]
+        commands = sketch[sketch.index("static const char* autoTarget("):
                           sketch.index("static void replyClearFaultSerial(")]
-        self.run_cpp(MASTER_STUBS + link_helpers + MASTER_RESPONSE + config + commands + MASTER_CASES)
+        rearm_lifetime = next(line for line in sketch.splitlines()
+                              if line.startswith("static constexpr uint32_t PF_AUTO_REARM_LIFETIME_MS"))
+        self.run_cpp(MASTER_STUBS + rearm_lifetime + "\n" + link_helpers + MASTER_RESPONSE
+                     + config + commands + MASTER_CASES)
 
     def run_cpp(self, program):
         with tempfile.TemporaryDirectory() as directory:
@@ -42,33 +49,56 @@ class PreFeederFirmwareTests(unittest.TestCase):
 
 STUBS = r"""
 #include <cassert>
+#include "ErrorCode.h"
 #include "ForceFeedLease.h"
 struct SensorSnapshot { bool holguraOn, tensionOn, cylinderOpen; };
-struct FeedParams { float rpm, pullerRpm; };
-enum Fault { FAULT_NONE, FAULT_CYLINDER, FAULT_HOLGURA, FAULT_TENSION };
+struct FeedParams { float rpm, pullerRpm; uint32_t settleMs; float onSec; };
 enum Mode { FEED_NONE, FEED_HOLGURA };
-static Fault fault = FAULT_NONE;
+enum Phase { HOLG_IDLE, HOLG_WAIT_ON, HOLG_SETTLE, HOLG_TIMED_FEED };
+struct AutoFeedCommands { bool locked, stop, rearm; };
+static AutoFeedCommands queued = {false, false, false};
+static SystemFault fault = FAULT_NONE;
 static Mode feederMode = FEED_NONE;
-static bool gClearFaultReq, gEmptyIdle, gJogBtn, gFeedLock, gFeedLockPrev;
-static bool feederDemand, pendingTension, remoteHold;
+static Phase holguraPhase = HOLG_IDLE;
+static bool gClearFaultReq, gEmptyIdle, gJogBtn, gManualStopped;
+static bool feederDemand, pendingTension, remoteHold, jogInput, checkMotorRPM = true;
+static bool holguraOffMoving, holguraSawOn, holguraLastOn;
 static uint32_t holguraOffSinceMs, holguraOffStoppedSinceMs;
+static uint32_t holguraSettleEndMs, holguraTimedEndMs;
 static float feederOut, pullerOut;
 static SensorSnapshot snapshot = {true, false, false};
 static const int PIN_JOG = 23, INPUT_PULLUP = 0, JOG_ACTIVE_LEVEL = 1;
 static const uint32_t JOG_STABLE_MS = 20;
 static void pinMode(int, int) {}
-static int digitalRead(int) { return 0; }
+static int digitalRead(int) { return jogInput; }
 static const SensorSnapshot& SensorMonitor(uint32_t) { return snapshot; }
-static FeedParams paramsNow() { return {80, 50}; }
+static FeedParams paramsNow() { return {80, 50, 150, 2}; }
 static void FeedMotor(float rpm) { feederOut = rpm; }
 static void MotorPuller(float rpm) { pullerOut = rpm; }
 static bool remoteForceFeedActive() { return remoteHold; }
-static void stopFeederDemand() { feederDemand = false; feederMode = FEED_NONE; }
+static void cancelRemoteForceFeed() { remoteHold = false; }
+static bool autoStandby() { return gEmptyIdle || gManualStopped; }
+static bool FeedMotorMoving() { return feederOut > 0; }
+static bool feedOutputMoving() { return checkMotorRPM && feederOut > 0; }
+static void resetHolguraEmptyTimer() { holguraOffMoving = false; holguraOffSinceMs = 0; }
+static void stopFeederDemand() {
+  feederDemand = false; feederMode = FEED_NONE; holguraPhase = HOLG_IDLE;
+  holguraSettleEndMs = holguraTimedEndMs = 0;
+  holguraLastOn = holguraSawOn = false;
+  resetHolguraEmptyTimer();
+}
+static void holguraOnRisingEdge(uint32_t nowMs, const FeedParams& p) {
+  holguraSawOn = true; holguraPhase = HOLG_SETTLE;
+  holguraSettleEndMs = nowMs + p.settleMs; holguraTimedEndMs = 0;
+}
+static AutoFeedCommands takeAutoCommands() {
+  const auto data = queued; queued.stop = queued.rearm = false; return data;
+}
 static void applyFeedOutputs(const FeedParams& p) {
   FeedMotor(feederDemand && fault == FAULT_NONE ? p.rpm : 0);
   MotorPuller(feederDemand && fault == FAULT_NONE ? p.pullerRpm : 0);
 }
-static void enterFault(Fault value) {
+static void enterFault(SystemFault value) {
   fault = value; stopFeederDemand(); applyFeedOutputs(paramsNow());
 }
 static void tryClearFault(const SensorSnapshot& s) {
@@ -79,10 +109,6 @@ static void tryClearFault(const SensorSnapshot& s) {
 static bool takeTensionRise() {
   const bool value = pendingTension; pendingTension = false; return value;
 }
-static void beginHolguraFeed(const SensorSnapshot&) { feederMode = FEED_HOLGURA; }
-static void serviceHolguraFeed(uint32_t, const SensorSnapshot&, const FeedParams&) {}
-static void serviceHolguraEmptyIdle(uint32_t, const SensorSnapshot&) {}
-static void serviceHolguraWatchdog(uint32_t, const SensorSnapshot&) {}
 """
 
 
@@ -122,13 +148,79 @@ int main() {
   assert(fault == FAULT_NONE);
 
   // The remote path must relinquish motor demand even with feed lock off.
-  assert(!gFeedLock);
+  assert(!queued.locked);
   remoteHold = true;
   FeedingMode(26);
   assert(feederOut == 80 && pullerOut == 50);
   remoteHold = false;
   FeedingMode(28);
   assert(!feederDemand && feederOut == 0 && pullerOut == 0);
+
+  // Demand alone is not time spent moving with the sensor OFF.
+  snapshot.holguraOn = false;
+  checkMotorRPM = false;
+  FeedingMode(30);
+  FeedingMode(30 + HOLGURA_EMPTY_IDLE_MS);
+  assert(!autoStandby() && feederOut == 80);
+  checkMotorRPM = true;
+  uint32_t start = 32 + HOLGURA_EMPTY_IDLE_MS;
+  FeedingMode(start);
+  FeedingMode(start + HOLGURA_EMPTY_IDLE_MS - 1);
+  assert(!autoStandby() && feederOut == 80);
+  FeedingMode(start + HOLGURA_EMPTY_IDLE_MS);
+  assert(gEmptyIdle && !gManualStopped && fault == FAULT_NONE && feederOut == 0);
+  assert(pfResolveState(fault, feederDemand, autoStandby()) == PF_RUN_STANDBY);
+
+  // Sensor ON, an ordinary lock/unlock, JOG, and Reset cannot clear standby.
+  uint32_t next = start + HOLGURA_EMPTY_IDLE_MS + 1;
+  snapshot.holguraOn = true;
+  gClearFaultReq = true;
+  queued.locked = true;
+  FeedingMode(next++);
+  queued.locked = false;
+  FeedingMode(next++);
+  assert(gEmptyIdle && feederOut == 0);
+  remoteHold = true;
+  FeedingMode(next++);
+  assert(gEmptyIdle && feederOut == 80);
+  remoteHold = false;
+  FeedingMode(next++);
+  assert(gEmptyIdle && feederOut == 0);
+
+  // Explicit Rearm can clear standby while hardware is still locked.
+  queued.rearm = queued.locked = true;
+  snapshot.holguraOn = false;
+  FeedingMode(next++);
+  assert(!autoStandby() && feederOut == 0);
+  queued.locked = false;
+  FeedingMode(next++);
+  assert(feederOut == 80);
+
+  // Sustained sensor ON preserves settle + programmed feed, and resets OFF time.
+  FeedingMode(next += HOLGURA_EMPTY_IDLE_MS - 100);
+  snapshot.holguraOn = true;
+  FeedingMode(next += 50);
+  assert(holguraPhase == HOLG_SETTLE && !holguraOffMoving && feederOut == 80);
+  FeedingMode(next += 150);
+  assert(holguraPhase == HOLG_TIMED_FEED && feederOut == 80);
+  FeedingMode(next += 2000);
+  assert(!autoStandby() && feederOut == 0);
+
+  // Dedicated STOP cancels remote motion and latches until explicit Rearm.
+  remoteHold = true;
+  FeedingMode(next++);
+  assert(feederOut == 80);
+  queued.stop = true;
+  FeedingMode(next++);
+  assert(gManualStopped && autoStandby() && !remoteHold && feederOut == 0);
+  jogInput = true;
+  FeedingMode(next++);
+  FeedingMode(next += JOG_STABLE_MS);
+  assert(gManualStopped && feederOut == 80);
+  jogInput = false;
+  FeedingMode(next++);
+  FeedingMode(next += JOG_STABLE_MS);
+  assert(gManualStopped && feederOut == 0);
 
   ForceFeedLease slave;
   assert(slave.receive(1, PF_FORCE_MASTER_MS, 100, 105));
@@ -149,6 +241,7 @@ int main() {
 MASTER_STUBS = r"""
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "ForceFeedLease.h"
 #define F(value) value
@@ -156,13 +249,16 @@ MASTER_STUBS = r"""
 struct String : std::string {
   using std::string::string;
   char charAt(unsigned index) const { return index < size() ? (*this)[index] : '\0'; }
+  int indexOf(const char* key) const { auto n = find(key); return n == npos ? -1 : (int)n; }
 };
 struct SideLive {
-  ForceFeedLease forceFeed;
+  ForceFeedLease forceFeed, autoRearm;
+  bool autoStop = false, autoControlSupported = false;
   uint32_t forceLinkId = 0, forceLinkAt = 0;
 };
 static SideLive liveL, liveR;
 static bool wifiUp = true;
+static bool gFeedLock = true;
 static uint32_t clockMs = 200;
 static uint32_t millis() { return clockMs; }
 static uint32_t esp_random() { static uint32_t next = 3; return ++next; }
@@ -242,6 +338,27 @@ int main() {
   replySetForceSerial(stop, false);
   assert(Serial.output == "{\"op\":\"set_force_feed\",\"ok\":true,\"side\":\"L\",\"on\":false}\n");
   assert(!remainingForceFeed(liveL, millis()));
+
+  const String stopL = R"({"side":"L"})";
+  const String lockedStart = R"({"locked":true,"rearm":true,"side":"L"})";
+  liveL.autoControlSupported = true;
+  replyStopFeedSerial(stopL);
+  assert(liveL.autoStop && !liveR.autoStop);
+  replySetForceSerial(start, true);
+  assert(!remainingForceFeed(liveL, millis()));
+  replySetFeedLockSerial(R"({"locked":false})");
+  assert(liveL.autoStop && !liveL.autoRearm.remaining(millis()));
+  Serial.output.clear();
+  replySetFeedLockSerial(lockedStart);
+  assert(Serial.output == "{\"op\":\"set_feed_lock\",\"ok\":true,\"locked\":true,\"rearm\":true,\"side\":\"L\"}\n");
+  assert(gFeedLock && !liveL.autoStop && liveL.autoRearm.remaining(millis()));
+  server.key = "90";
+  handleConfigGet();
+  assert(!liveL.autoRearm.remaining(millis()));  // one-shot never survives new link
+  replySetFeedLockSerial(lockedStart);
+  assert(liveL.autoRearm.remaining(millis()));
+  replyStopFeedSerial(R"({"side":"RL"})");
+  assert(gFeedLock && liveL.autoStop && liveR.autoStop && !liveL.autoRearm.remaining(millis()));
 }
 """
 

@@ -30,11 +30,21 @@ struct StatusPod {
   uint8_t cylinder = 0;
   uint8_t holgura = 0;
   uint8_t tension = 0;
+  bool standby = false;
+  bool manualStopped = false;
+  bool moving = false;
 };
 
 static FeedParams gFeed;
 static SemaphoreHandle_t paramMux = nullptr;
-static bool gFeedLock = true;
+struct AutoFeedCommands {
+  bool locked = true;
+  bool stop = false;
+  bool rearm = false;
+};
+static AutoFeedCommands gAutoCommands;
+static portMUX_TYPE gAutoCommandsMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t gLastAutoRearmId = 0;  // Solo tarea de red.
 static volatile bool gCfgPollUrgent = false;
 static volatile bool gClearFaultReq = false;  // pulso desde maestro / Reset HMI
 static ForceFeedLease gForceFeed;  // HMI / maestro (set_force_feed)
@@ -58,7 +68,19 @@ static void cancelRemoteForceFeed() {
 
 static void invalidateForceFeedLink() {
   cancelRemoteForceFeed();
+  portENTER_CRITICAL(&gAutoCommandsMux);
+  gAutoCommands.rearm = false;
+  portEXIT_CRITICAL(&gAutoCommandsMux);
   gForceLinkId = 0;
+}
+
+static AutoFeedCommands takeAutoCommands() {
+  portENTER_CRITICAL(&gAutoCommandsMux);
+  const AutoFeedCommands snapshot = gAutoCommands;
+  gAutoCommands.stop = false;
+  gAutoCommands.rearm = false;
+  portEXIT_CRITICAL(&gAutoCommandsMux);
+  return snapshot;
 }
 
 static FeedParams paramsNow() {
@@ -92,8 +114,10 @@ static bool FeedMotorMoving() {
   return gFeeder.running || fabsf(gFeeder.commandedRpm) > 0.5f;
 }
 
-static bool MotorPullerMoving() {
-  return gPuller.running || fabsf(gPuller.commandedRpm) > 0.5f;
+static bool feedOutputMoving() {
+  // Velocidad actual del generador de pasos, no solo demanda de giro.
+  return fabsf(motorCurrentOutputRpm(&gFeeder)) > 0.01f ||
+         fabsf(motorCurrentOutputRpm(&gPuller)) > 0.01f;
 }
 
 static void FeedMotor(float rpm) {
@@ -202,9 +226,19 @@ static uint32_t holguraTimedEndMs = 0;
 static bool holguraLastOn = false;
 static bool holguraSawOn = false;
 static uint32_t holguraOffSinceMs = 0;
+static bool holguraOffMoving = false;
 static uint32_t holguraOffStoppedSinceMs = 0;  // OFF + feeder quieto
-static bool gEmptyIdle = false;  // material agotado: idle local hasta iniciar / clear
-static bool gFeedLockPrev = true;
+static bool gEmptyIdle = false;  // material agotado: stand-by local hasta rearm explícito
+static bool gManualStopped = false;
+
+static bool autoStandby() {
+  return gEmptyIdle || gManualStopped;
+}
+
+static void resetHolguraEmptyTimer() {
+  holguraOffMoving = false;
+  holguraOffSinceMs = 0;
+}
 
 static void resetHolguraFeedState() {
   holguraPhase = HOLG_IDLE;
@@ -212,7 +246,7 @@ static void resetHolguraFeedState() {
   holguraTimedEndMs = 0;
   holguraLastOn = false;
   holguraSawOn = false;
-  holguraOffSinceMs = 0;
+  resetHolguraEmptyTimer();
 }
 
 static void holguraOnRisingEdge(uint32_t nowMs, const FeedParams& p) {
@@ -226,11 +260,6 @@ static void stopFeederDemand() {
   feederDemand = false;
   feederMode = FEED_NONE;
   resetHolguraFeedState();
-}
-
-// HMI y botón físico son OR: soltar uno no corta si el otro sigue activo.
-static bool forceFeedActive() {
-  return remoteForceFeedActive() || gJogBtn;
 }
 
 static bool feedMayRun() {
@@ -259,7 +288,7 @@ static void tryClearFault(const SensorSnapshot& s) {
 }
 
 static void beginHolguraFeed(const SensorSnapshot& s) {
-  if (gEmptyIdle || s.holguraOn) return;
+  if (autoStandby() || s.holguraOn) return;
   feederMode = FEED_HOLGURA;
   holguraSawOn = false;
   holguraSettleEndMs = 0;
@@ -278,22 +307,24 @@ static void stopHolguraFeedCycle(const SensorSnapshot& s) {
   holguraSawOn = false;
 }
 
-// Holgura OFF continuo con feed_lock → idle del lado (sin fault). Desbloqueado: watchdog.
+// Solo motor girando + holgura OFF en automático cuentan hacia stand-by.
 static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
-  if (!gFeedLock || gEmptyIdle || fault != FAULT_NONE || s.holguraOn || forceFeedActive()) {
-    holguraOffSinceMs = 0;
+  if (s.holguraOn || !feederDemand || !feedOutputMoving()) {
+    resetHolguraEmptyTimer();
     return;
   }
-  if (!holguraOffSinceMs) holguraOffSinceMs = nowMs;
+  if (!holguraOffMoving) {
+    holguraOffMoving = true;
+    holguraOffSinceMs = nowMs;
+  }
   if ((nowMs - holguraOffSinceMs) < HOLGURA_EMPTY_IDLE_MS) return;
   gEmptyIdle = true;
-  holguraOffSinceMs = 0;
   stopFeederDemand();
 }
 
 // Holgura OFF desbloqueado y feeder quieto → FAULT_HOLGURA
 static void serviceHolguraWatchdog(uint32_t nowMs, const SensorSnapshot& s) {
-  if (gFeedLock || forceFeedActive() || fault != FAULT_NONE || gEmptyIdle) {
+  if (fault != FAULT_NONE || autoStandby()) {
     holguraOffStoppedSinceMs = 0;
     return;
   }
@@ -373,23 +404,24 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_CYLINDER && !s.cylinderOpen)
     fault = FAULT_NONE;
 
-  // Reset HMI: limpia fault si ya no aplica; también reintenta empty-idle.
+  // Reset HMI solo limpia la falla física; el stand-by requiere Rearm explícito.
   // tryClearFault mira el nivel del pin, no el flanco latcheado.
   if (gClearFaultReq) {
     gClearFaultReq = false;
     tryClearFault(s);
-    gEmptyIdle = false;
-    holguraOffSinceMs = 0;
     holguraOffStoppedSinceMs = 0;
   }
 
-  // Iniciar (feed_lock off): reintenta alimentación tras empty-idle.
-  if (gFeedLockPrev && !gFeedLock) {
+  const AutoFeedCommands automatic = takeAutoCommands();
+  if (automatic.stop) {
+    gManualStopped = true;
+    cancelRemoteForceFeed();
+  } else if (automatic.rearm) {
     gEmptyIdle = false;
-    holguraOffSinceMs = 0;
+    gManualStopped = false;
+    resetHolguraEmptyTimer();
     holguraOffStoppedSinceMs = 0;
   }
-  gFeedLockPrev = gFeedLock;
 
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
@@ -405,8 +437,8 @@ static void FeedingMode(uint32_t nowMs) {
   const bool remote = remoteForceFeedActive();
   if (remote || gJogBtn) {
     wasRemoteForceFeed = remote;
-    gEmptyIdle = false;
-    holguraOffSinceMs = 0;
+    resetHolguraEmptyTimer();
+    holguraOffStoppedSinceMs = 0;
     feederDemand = true;
     FeedMotor(p.rpm);
     MotorPuller(p.pullerRpm);
@@ -416,21 +448,21 @@ static void FeedingMode(uint32_t nowMs) {
     // No heredar la demanda de la HMI al vencer su concesión o recibir OFF.
     wasRemoteForceFeed = false;
     stopFeederDemand();
+    holguraOffStoppedSinceMs = 0;
     applyFeedOutputs(p);
     return;
   }
 
-  if (gFeedLock) {
+  if (automatic.locked || autoStandby() || fault != FAULT_NONE) {
     stopFeederDemand();
+    holguraOffStoppedSinceMs = 0;
     applyFeedOutputs(p);
     return;
   }
 
-  if (fault == FAULT_NONE && !gEmptyIdle) {
-    if (!feederDemand && !s.holguraOn)
-      beginHolguraFeed(s);
-    serviceHolguraFeed(nowMs, s, p);
-  }
+  if (!feederDemand && !s.holguraOn)
+    beginHolguraFeed(s);
+  serviceHolguraFeed(nowMs, s, p);
 
   serviceHolguraEmptyIdle(nowMs, s);
   applyFeedOutputs(p);
@@ -456,14 +488,19 @@ static void markStatusDirty() {
 static void publishStatus() {
   StatusPod n;
   n.fault = (uint8_t)fault;
-  n.state = (uint8_t)pfResolveState(fault, feederDemand);
+  n.standby = autoStandby();
+  n.manualStopped = gManualStopped;
+  n.moving = gJogBtn || feederDemand || FeedMotorMoving() || feedOutputMoving();
+  n.state = (uint8_t)pfResolveState(fault, feederDemand, n.standby);
   n.cylinder = gSnap.cylinderOpen;
   n.holgura = gSnap.holguraOn;
   n.tension = gSnap.tensionOn;
   if (!statusMux) return;
   if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
     if (n.state != gStatus.state || n.fault != gStatus.fault || n.cylinder != gStatus.cylinder
-        || n.holgura != gStatus.holgura || n.tension != gStatus.tension) {
+        || n.holgura != gStatus.holgura || n.tension != gStatus.tension
+        || n.standby != gStatus.standby || n.manualStopped != gStatus.manualStopped
+        || n.moving != gStatus.moving) {
       gStatus = n;
       statusDirty = true;
     }
@@ -566,12 +603,27 @@ static void applyConfigJson(const String& body, uint32_t requestedAt) {
   if (jsonNum(cfg, "puller_rpm", v)) next.pullerRpm = v;
   if (jsonNum(cfg, "settle_ms", v)) next.settleMs = (uint16_t)v;
   if (jsonNum(cfg, "on_s", v)) next.onSec = v;
-  bool bit = false;
-  if (jsonBoolCfg(body, "feed_lock", bit)) gFeedLock = bit;
-  const bool remote = jsonBoolCfg(body, "force_feed", bit) && bit;
+  bool locked = true, stop = false, bit = false;
+  const bool hasLock = jsonBoolCfg(body, "feed_lock", locked);
+  jsonBoolCfg(body, "auto_stop", stop);
+  const uint32_t rearmId = configUInt(body, "auto_rearm_id");
+  const uint32_t rearmMs = configUInt(body, "auto_rearm_ms");
+  const uint32_t now = millis();
+  const uint32_t age = now - requestedAt;
+  portENTER_CRITICAL(&gAutoCommandsMux);
+  if (hasLock) gAutoCommands.locked = locked;
+  if (stop) {
+    gAutoCommands.stop = true;
+    gAutoCommands.rearm = false;
+  } else if (hasLock && rearmId && rearmId != gLastAutoRearmId && age < rearmMs &&
+             age < PF_FORCE_CONFIG_GAP_MS) {
+    gLastAutoRearmId = rearmId;
+    if (!gAutoCommands.stop) gAutoCommands.rearm = true;
+  }
+  portEXIT_CRITICAL(&gAutoCommandsMux);
+  const bool remote = !stop && jsonBoolCfg(body, "force_feed", bit) && bit;
   const uint32_t forceId = remote ? configUInt(body, "force_feed_id") : 0;
   const uint32_t forceMs = remote ? configUInt(body, "force_feed_ms") : 0;
-  const uint32_t now = millis();
   portENTER_CRITICAL(&gForceFeedMux);
   const bool wasActive = gForceFeed.remaining(now) != 0;
   const bool active = gForceFeed.receive(forceId, forceMs, requestedAt, now);
@@ -604,7 +656,13 @@ static bool httpPostStatus(const StatusPod& pod) {
   body += PF_SIDE_TAG;
   body += "\",\"state\":\"";
   body += pfStateName(state);
-  body += "\",\"fault\":";
+  body += "\",\"standby\":";
+  body += pod.standby ? "true" : "false";
+  body += ",\"manual_stopped\":";
+  body += pod.manualStopped ? "true" : "false";
+  body += ",\"moving\":";
+  body += pod.moving ? "true" : "false";
+  body += ",\"fault\":";
   body += String(pod.fault);
   body += ",\"sensors\":{\"cylinder\":";
   body += pod.cylinder ? "true" : "false";

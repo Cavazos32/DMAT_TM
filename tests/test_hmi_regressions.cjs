@@ -176,3 +176,48 @@ test("manual release waits for outstanding ON and failed OFF stays unconfirmed",
   assert.equal(statuses.at(-1), "unknown");
   assert.equal(context.pfManualHold, null);
 });
+
+test("dedicated PC stop targets only prefeeder and requires positive ACK", async function () {
+  const calls = [];
+  const uiState = [];
+  const note = {};
+  const events = [];
+  let good = false;
+  const context = load(["stopPrefeederOnly"], {
+    pfStopPending: false,
+    els: {btnStopPrefeeder: {}, prefeederStopStatus: note},
+    fetch: async (path, command) => {
+      calls.push([path, JSON.parse(command.body)]);
+      return {ok: good, json: async () => good
+        ? ({ok: true, message: "Parada confirmada", state: {estado: "running"}})
+        : ({ok: false, error: "Falló el enlace"})};
+    },
+    releasePfManualHold() {},
+    applyState: (state) => uiState.push(state.estado),
+    pushLocalEvent: (message, type) => events.push([message, type]),
+  });
+  await context.stopPrefeederOnly();
+  assert.deepEqual(calls[0], ["/api/prefeeder/cmd", {op: "stop_prefeeder"}]);
+  assert.deepEqual(uiState, []);
+  assert.match(note.textContent, /Sin confirmar/);
+  assert.equal(events.at(-1)[1], "error");
+  assert.equal(context.els.btnStopPrefeeder.disabled, false);
+
+  good = true;
+  await context.stopPrefeederOnly();
+  assert.equal(note.textContent, "Parada confirmada");
+  assert.deepEqual(uiState, ["running"]);
+});
+
+test("prefeeder standby is shown separately, but offline/errors prevail", function () {
+  const context = load(["pfPaintBanner"], {});
+  const el = {};
+  context.pfPaintBanner(el, {online: true, standby: true, state: "idle"});
+  assert.match(el.textContent, /Espera|espera/);
+  context.pfPaintBanner(el, {online: true, standby: false, state: "idle"});
+  assert.equal(el.textContent, "Idle");
+  context.pfPaintBanner(el, {online: false, standby: true});
+  assert.equal(el.textContent, "Sin enlace");
+  context.pfPaintBanner(el, {online: true, standby: true, fault: 1});
+  assert.equal(el.textContent, "Error");
+});

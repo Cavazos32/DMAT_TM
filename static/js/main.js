@@ -68,6 +68,8 @@
     serialPlcBadge: document.getElementById("serialPlcBadge"),
     serialAndonBadge: document.getElementById("serialAndonBadge"),
     serialPrefeederBadge: document.getElementById("serialPrefeederBadge"),
+    btnStopPrefeeder: document.getElementById("btnStopPrefeeder"),
+    prefeederStopStatus: document.getElementById("prefeederStopStatus"),
     prefeederTuneForm: document.getElementById("prefeederTuneForm"),
     prefeederTuneReload: document.getElementById("prefeederTuneReload"),
     prefeederStatusRefresh: document.getElementById("prefeederStatusRefresh"),
@@ -169,6 +171,7 @@
   const PF_HOLD_SELECTOR = "[data-pf-hold], [data-check-pf-hold]";
   const PF_HOLD_RENEW_MS = 250;
   let pfManualHold = null;
+  let pfStopPending = false;
   const pfManualStatus = { R: "", L: "" };
   let checklistViewKey = "";
   let lastChecklistState = null;
@@ -3588,6 +3591,9 @@
   }
   /* --- fin ANDON_SKIP_OPCIONAL (serial / conexión Andon en JS) — TODO_BORRAR --- */
 
+  if (els.btnStopPrefeeder) {
+    els.btnStopPrefeeder.addEventListener("click", stopPrefeederOnly);
+  }
   if (els.prefeederTuneReload) {
     els.prefeederTuneReload.addEventListener("click", function () {
       prefeederDirty.L = false;
@@ -4437,6 +4443,38 @@
     els.prefeederEsp32Hint.textContent = text || "";
   }
 
+  async function stopPrefeederOnly() {
+    if (pfStopPending) return;
+    pfStopPending = true;
+    const btn = els.btnStopPrefeeder;
+    const note = els.prefeederStopStatus;
+    btn.disabled = true;
+    releasePfManualHold();
+    if (note) note.textContent = "Solicitando detener el pre-feeder…";
+    try {
+      const res = await fetch("/api/prefeeder/cmd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "stop_prefeeder" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data || data.ok !== true) {
+        throw new Error(data && data.error ? data.error : "No se confirmó la parada del pre-feeder.");
+      }
+      if (data.state) applyState(data.state);
+      const message = data.message || "Parada del pre-feeder confirmada.";
+      if (note) note.textContent = message;
+      pushLocalEvent(message);
+    } catch (err) {
+      const message = err.message || "No se confirmó la parada del pre-feeder.";
+      if (note) note.textContent = "Sin confirmar. " + message;
+      pushLocalEvent(message, "error");
+    } finally {
+      btn.disabled = false;
+      pfStopPending = false;
+    }
+  }
+
   function prefeederFormFromTune(tune, force) {
     if (!els.prefeederTuneForm || !tune) return;
     const active = document.activeElement;
@@ -4474,6 +4512,10 @@
     if (sideData.state === "error" || Number(sideData.fault || 0) > 0) {
       const name = String(sideData.error || "").trim();
       el.textContent = name || "Error";
+      return;
+    }
+    if (sideData.standby === true) {
+      el.textContent = "En espera por falta de holgura";
       return;
     }
     if (sideData.state === "busy") {
@@ -6528,7 +6570,7 @@
 
   document.addEventListener("pointerdown", function (ev) {
     const btn = ev.target.closest && ev.target.closest(PF_HOLD_SELECTOR);
-    if (!btn || btn.disabled || ev.button !== 0 || pfManualHold) return;
+    if (!btn || btn.disabled || ev.button !== 0 || pfManualHold || pfStopPending) return;
     const side = pfHoldSide(btn);
     if (side !== "L" && side !== "R") return;
     ev.preventDefault();

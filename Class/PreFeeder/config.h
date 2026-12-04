@@ -68,5 +68,5 @@ constexpr float HOLGURA_ON_FEED_SEC = 2.0f;
 // Holgura OFF y feeder quieto → FAULT_HOLGURA (gracia si ya hay demanda de giro).
 constexpr uint32_t HOLGURA_STOPPED_FAULT_MS = 500;
 constexpr uint32_t HOLGURA_STOPPED_SPINUP_MS = 2000;
-// Fijo: holgura OFF con feed_lock → idle local. Con feed desbloqueado manda el watchdog.
+// Automático: motor girando + holgura OFF continuo → stand-by local, sin falla.
 constexpr uint32_t HOLGURA_EMPTY_IDLE_MS = 8000;

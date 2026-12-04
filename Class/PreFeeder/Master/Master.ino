@@ -21,6 +21,12 @@ struct SideLive {
   bool holgura = false;
   bool tension = false;
   ForceFeedLease forceFeed;
+  ForceFeedLease autoRearm;
+  bool autoStop = false;
+  bool standby = false;
+  bool manualStopped = false;
+  bool moving = false;
+  bool autoControlSupported = false;
   uint32_t forceLinkId = 0;
   uint32_t forceLinkAt = 0;
   bool clearFault = false;  // pulso one-shot hacia el lado (Reset HMI)
@@ -33,6 +39,7 @@ static uint32_t wifiRetryAt = 0;
 static bool gFeedLock = true;
 static SideLive liveL;
 static SideLive liveR;
+static constexpr uint32_t PF_AUTO_REARM_LIFETIME_MS = 1200;
 
 static bool forceLinkFresh(const SideLive& live, uint32_t now) {
   return wifiUp && live.forceLinkId && (now - live.forceLinkAt < PF_FORCE_CONFIG_GAP_MS);
@@ -43,7 +50,11 @@ static uint32_t remainingForceFeed(const SideLive& live, uint32_t now) {
 }
 
 static void expireForceFeed(SideLive& live, uint32_t now) {
-  if (!forceLinkFresh(live, now)) live.forceLinkId = 0;
+  if (!forceLinkFresh(live, now)) {
+    live.forceLinkId = 0;
+    live.autoRearm.cancel();
+  }
+  if (!live.autoRearm.remaining(now)) live.autoRearm.cancel();
   if (!remainingForceFeed(live, now)) live.forceFeed.cancel();
 }
 
@@ -153,6 +164,13 @@ static String slaveConfigJson(SideLive& live, uint32_t now) {
   appendCfg(j, live.cfg);
   j += ",\"feed_lock\":";
   j += gFeedLock ? "true" : "false";
+  j += ",\"auto_stop\":";
+  j += live.autoStop ? "true" : "false";
+  const uint32_t rearmRemaining = live.autoStop ? 0 : live.autoRearm.remaining(now);
+  j += ",\"auto_rearm_id\":";
+  j += String(rearmRemaining ? live.autoRearm.id : 0);
+  j += ",\"auto_rearm_ms\":";
+  j += String(rearmRemaining);
   j += ",\"force_feed\":";
   const uint32_t remaining = remainingForceFeed(live, now);
   j += remaining ? "true" : "false";
@@ -173,7 +191,7 @@ static uint8_t sideReportedFault(const SideLive& s) {
 }
 
 static bool sideEffectiveIdle(const SideLive& s) {
-  return strcmp(s.state, "idle") == 0;
+  return !s.moving && (strcmp(s.state, "idle") == 0 || strcmp(s.state, "standby") == 0);
 }
 
 static bool masterStable(uint32_t now) {
@@ -206,7 +224,13 @@ static void appendSide(String& j, const char* name, const SideLive& s, uint32_t 
   j += on ? "true" : "false";
   j += ",\"state\":\"";
   j += s.state;
-  j += "\",\"fault\":";
+  j += "\",\"standby\":";
+  j += on && s.standby ? "true" : "false";
+  j += ",\"manual_stopped\":";
+  j += on && s.manualStopped ? "true" : "false";
+  j += ",\"moving\":";
+  j += !on || !s.autoControlSupported ? "null" : (s.moving ? "true" : "false");
+  j += ",\"fault\":";
   j += String(faultCode);
   j += ",\"error\":\"";
   j += pfFaultName(fault);
@@ -350,11 +374,19 @@ static void handleStatusPost() {
   const int st = body.indexOf("\"state\":\"");
   if (st >= 0) {
     const String name = body.substring(st + 9, body.indexOf('"', st + 9));
-    if (name == "idle" || name == "busy" || name == "error") {
+    if (name == "idle" || name == "busy" || name == "error" || name == "standby") {
       strncpy(live->state, name.c_str(), sizeof(live->state) - 1);
       live->state[sizeof(live->state) - 1] = 0;
     }
   }
+  live->standby = false;
+  live->manualStopped = false;
+  live->moving = false;
+  const bool hasStandby = jsonBool(body, "standby", live->standby);
+  const bool hasManualStop = jsonBool(body, "manual_stopped", live->manualStopped);
+  const bool hasMoving = jsonBool(body, "moving", live->moving);
+  live->autoControlSupported = hasStandby && hasManualStop && hasMoving;
+  if (live->manualStopped) live->standby = true;
   if (live->fault != FAULT_NONE) strncpy(live->state, "error", sizeof(live->state));
   live->lastMs = millis();
   live->seen = true;
@@ -396,18 +428,86 @@ static void handleConfigGet() {
     }
   }
   // Cambio de enlace o firmware antiguo: una sesión nueva nunca retoma JOG.
-  if (linkId != live->forceLinkId || !linkId) live->forceFeed.cancel();
+  if (linkId != live->forceLinkId || !linkId) {
+    live->forceFeed.cancel();
+    live->autoRearm.cancel();
+  }
   live->forceLinkId = linkId;
   live->forceLinkAt = now;
   server.send(200, "application/json", slaveConfigJson(*live, now));
 }
 
+static const char* autoTarget(const String& body) {
+  const int at = body.indexOf("\"side\":\"");
+  if (at < 0) return body.indexOf("\"side\":") < 0 ? "RL" : nullptr;
+  const char first = body.charAt(at + 8);
+  const char second = body.charAt(at + 9);
+  if (first == 'L' && second == '"') return "L";
+  if (first == 'R' && second == '"') return "R";
+  if (first == 'R' && second == 'L' && body.charAt(at + 10) == '"') return "RL";
+  return nullptr;
+}
+
+static bool canRearm(const SideLive& live, uint32_t now) {
+  return sideOnline(live, now) && forceLinkFresh(live, now) && live.autoControlSupported;
+}
+
+static void requestAutoRearm(SideLive& live, uint32_t now) {
+  live.autoStop = false;
+  live.autoRearm.begin(newForceId(live.autoRearm.id), now, PF_AUTO_REARM_LIFETIME_MS);
+}
+
 static void replySetFeedLockSerial(const String& body) {
-  bool locked = gFeedLock;
-  if (jsonBool(body, "locked", locked)) gFeedLock = locked;
+  bool locked = true, rearm = false;
+  if (!jsonBool(body, "locked", locked) ||
+      (body.indexOf("\"rearm\":") >= 0 && !jsonBool(body, "rearm", rearm))) {
+    Serial.println(F("{\"op\":\"set_feed_lock\",\"ok\":false}"));
+    return;
+  }
+  const char* target = rearm ? autoTarget(body) : "RL";
+  const uint32_t now = millis();
+  if (rearm && (!target || (strchr(target, 'L') && !canRearm(liveL, now)) ||
+                (strchr(target, 'R') && !canRearm(liveR, now)))) {
+    gFeedLock = true;
+    Serial.println(F("{\"op\":\"set_feed_lock\",\"ok\":false,\"locked\":true}"));
+    return;
+  }
+  gFeedLock = locked;
+  if (rearm) {
+    if (strchr(target, 'L')) requestAutoRearm(liveL, now);
+    if (strchr(target, 'R')) requestAutoRearm(liveR, now);
+  } else if (locked) {
+    liveL.autoRearm.cancel();
+    liveR.autoRearm.cancel();
+  }
   Serial.print(F("{\"op\":\"set_feed_lock\",\"ok\":true,\"locked\":"));
   Serial.print(gFeedLock ? "true" : "false");
+  if (rearm) {
+    Serial.print(F(",\"rearm\":true,\"side\":\""));
+    Serial.print(target);
+    Serial.print(F("\""));
+  }
   Serial.println(F("}"));
+}
+
+static void latchAutoStop(SideLive& live) {
+  live.autoStop = true;
+  live.autoRearm.cancel();
+  live.forceFeed.cancel();
+}
+
+static void replyStopFeedSerial(const String& body) {
+  const char* target = autoTarget(body);
+  if (!target) {
+    Serial.println(F("{\"op\":\"stop_feed\",\"ok\":false}"));
+    return;
+  }
+  if (strchr(target, 'L')) latchAutoStop(liveL);
+  if (strchr(target, 'R')) latchAutoStop(liveR);
+  if (strcmp(target, "RL") == 0) gFeedLock = true;
+  Serial.print(F("{\"op\":\"stop_feed\",\"ok\":true,\"side\":\""));
+  Serial.print(target);
+  Serial.println(F("\"}"));
 }
 
 static void printForceReply(const char* op, bool ok, char side, bool on) {
@@ -447,7 +547,7 @@ static void replySetForceSerial(const String& body, bool leased) {
   expireForceFeed(*live, now);
   if (!on) {
     live->forceFeed.cancel();
-  } else if (!sideOnline(*live, now) || !forceLinkFresh(*live, now) ||
+  } else if (live->autoStop || !sideOnline(*live, now) || !forceLinkFresh(*live, now) ||
              (renew && !remainingForceFeed(*live, now))) {
     live->forceFeed.cancel();
     printForceReply(op, false, 0, false);
@@ -523,6 +623,10 @@ static void handleSerialLine(char* line) {
   }
   if (strstr(line, "\"op\":\"set_feed_lock\"")) {
     replySetFeedLockSerial(String(line));
+    return;
+  }
+  if (strstr(line, "\"op\":\"stop_feed\"")) {
+    replyStopFeedSerial(String(line));
     return;
   }
   if (strstr(line, "\"op\":\"set_force_feed\"")) {
