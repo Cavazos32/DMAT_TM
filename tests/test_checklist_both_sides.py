@@ -37,12 +37,23 @@ class ChecklistSideTests(unittest.TestCase):
                 self.assertEqual(params["feed_sides"], persisted)
 
     def test_checklist_normal_purge_explicitly_enables_both(self):
+        pending = []
+
+        def claim(fn, *, on_claim, **_kwargs):
+            on_claim()
+            pending.append(fn)
+            return True, ""
+
         with patch.object(hmi, "_require_links", return_value=(True, "")), patch.object(
             hmi, "_enable_feeder_for_purga"
-        ) as enable, patch.object(hmi, "_start_routine", return_value=(True, "")), patch.object(
-            hmi, "_set_routine_ui", side_effect=lambda **kw: hmi._MACHINE_STATE.update(kw)
-        ):
+        ) as enable, patch.object(hmi, "_start_routine", side_effect=claim), patch.object(
+            hmi, "_routine_try_reset_fault", return_value=True
+        ), patch.object(hmi, "_routine_plc_off_confirmed", return_value=True), patch.object(
+            hmi, "_routine_move_lm_mm", return_value=True
+        ), patch.object(hmi, "_gripper_holding_set"), patch.object(hmi, "_set_routine_ui"):
             self.assertTrue(hmi._purga_start()[0])
+            enable.assert_not_called()
+            pending[0]()
             enable.assert_called_once_with("LR")
             self.assertTrue(hmi._ROUTINE["checklist_dual"])
             self.assertIsNone(hmi._purge_feed_side())

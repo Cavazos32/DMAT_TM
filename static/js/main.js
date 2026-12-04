@@ -152,6 +152,24 @@
   let motionEncPollBusy = false;
   let motionCommandInFlight = false;
   let statePollTimer = null;
+  let latestProcessState = null;
+  let serverStopEpoch = null;
+  let serverProcessSession = null;
+  const retiredProcessSessions = new Set();
+  let kanbanUnconfirmed = false;
+  let kanbanSaving = false;
+  let kanbanQueued = null;
+  let kanbanWriting = null;
+  let kanbanEditRevision = 0;
+  let processActionInFlight = null;
+  let processStopInFlight = false;
+  let processStopGeneration = 0;
+  let bannerSideReading = null;
+  let bannerSideTimer = null;
+  let bannerSidePollBusy = false;
+  let bannerSideSubmitting = false;
+  let bannerSideError = "";
+  let recoveryInspectionPending = false;
   let actionStateGeneration = 0;
   let requestedStatePoll = 0;
   let appliedStatePoll = 0;
@@ -290,28 +308,103 @@
   function setCantidadInput(n, locked) {
     if (!els.metricCantidad) return;
     els.metricCantidad.disabled = !!locked;
-    if (document.activeElement === els.metricCantidad) return;
+    if (document.activeElement === els.metricCantidad || kanbanUnconfirmed || kanbanSaving) return;
     const v = parseInt(n, 10);
     els.metricCantidad.value = Number.isFinite(v) && v > 0 ? String(v) : "1";
   }
 
-  async function saveCantidad(n) {
-    try {
-      const res = await fetch("/api/cantidad", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cantidad: n }),
-      });
-      const data = await res.json();
-      if (!data.ok) {
-        pushLocalEvent(data.error || "No se guardó la cantidad.", "error");
-        if (data.state) applyState(data.state);
-        return;
-      }
-      if (data.state) applyState(data.state);
-    } catch (err) {
-      pushLocalEvent("Sin conexión al guardar la cantidad.", "error");
+  function readKanbanInput() {
+    if (!els.metricCantidad) return null;
+    const raw = String(els.metricCantidad.value).trim();
+    const n = Number(raw);
+    return /^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= 1 ? n : null;
+  }
+
+  function kanbanStartBlocked() {
+    return kanbanSaving || kanbanUnconfirmed ||
+      (!!els.metricCantidad && readKanbanInput() === null);
+  }
+
+  function refreshProcessGate() {
+    if (!latestProcessState) return;
+    syncProcessControls(latestProcessState);
+    syncCycleStepTestControls(latestProcessState);
+  }
+
+  function setKanbanFeedback(message) {
+    if (els.metricCantidad) {
+      els.metricCantidad.title = message || "";
+      els.metricCantidad.setAttribute("aria-invalid", message ? "true" : "false");
     }
+  }
+
+  async function saveCantidad(n) {
+    if ([kanbanWriting, kanbanQueued].some(function (entry) {
+      return entry && entry.revision === kanbanEditRevision && entry.cantidad === n;
+    })) return;
+    kanbanQueued = { cantidad: n, revision: kanbanEditRevision };
+    kanbanUnconfirmed = true;
+    if (kanbanSaving) return;
+    kanbanSaving = true;
+    refreshProcessGate();
+    try {
+      while (kanbanQueued) {
+        const request = kanbanQueued;
+        kanbanQueued = null;
+        kanbanWriting = request;
+        const generation = processStopGeneration;
+        const stateGeneration = actionStateGeneration;
+        try {
+          const res = await fetch("/api/cantidad", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cantidad: request.cantidad }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data || data.ok !== true || !data.state ||
+              Number(data.state.cantidad) !== request.cantidad) {
+            throw new Error((data && data.error) || "No se confirmó el Kanban.");
+          }
+          const stale = generation !== processStopGeneration || stateGeneration !== actionStateGeneration;
+          if (!stale) applyState(data.state);
+          if (request.revision === kanbanEditRevision && !kanbanQueued &&
+              readKanbanInput() === request.cantidad) {
+            // Do not apply a snapshot superseded by another action; check live state instead.
+            if (stale) await fetchState();
+            kanbanUnconfirmed = !latestProcessState ||
+              Number(latestProcessState.cantidad) !== request.cantidad ||
+              request.revision !== kanbanEditRevision ||
+              readKanbanInput() !== request.cantidad;
+            setKanbanFeedback(kanbanUnconfirmed ? "Confirma de nuevo el Kanban con Enter." : "");
+          }
+        } catch (err) {
+          kanbanUnconfirmed = true;
+          if (request.revision === kanbanEditRevision && !kanbanQueued) {
+            const msg = err.message || "Sin conexión al guardar el Kanban.";
+            setKanbanFeedback(msg + " Pulsa Enter para reintentar.");
+            pushLocalEvent(msg, "error");
+          }
+        }
+      }
+    } finally {
+      kanbanWriting = null;
+      kanbanSaving = false;
+      refreshProcessGate();
+    }
+  }
+
+  function submitKanbanInput() {
+    const n = readKanbanInput();
+    if (n === null) {
+      kanbanUnconfirmed = true;
+      const msg = "El Kanban tiene que ser un entero de 1 o más.";
+      setKanbanFeedback(msg);
+      pushLocalEvent(msg, "error");
+      refreshProcessGate();
+      return;
+    }
+    if (!kanbanUnconfirmed && latestProcessState && Number(latestProcessState.cantidad) === n) return;
+    saveCantidad(n);
   }
 
   function formatCycleMm(value) {
@@ -473,7 +566,19 @@
 
   function applyState(state, source) {
     if (!state) return;
+    const processSession = typeof state.process_session === "string" ? state.process_session : "";
+    if (processSession && processSession !== serverProcessSession) {
+      if (retiredProcessSessions.has(processSession)) return;
+      if (serverProcessSession) retiredProcessSessions.add(serverProcessSession);
+      serverProcessSession = processSession;
+      serverStopEpoch = null;
+    }
+    if (Number.isSafeInteger(state.stop_epoch) && state.stop_epoch >= 0) {
+      if (serverStopEpoch != null && state.stop_epoch < serverStopEpoch) return;
+      serverStopEpoch = state.stop_epoch;
+    }
     if (source !== "poll") actionStateGeneration += 1;
+    latestProcessState = state;
 
     syncAndonCallButtons(state);
 
@@ -1557,8 +1662,8 @@
         good.setAttribute("data-side", focus);
         ng.setAttribute("data-side", focus);
       }
-      good.disabled = busy || !focus;
-      ng.disabled = busy || !focus;
+      good.disabled = recoveryInspectionPending || (busy || !focus);
+      ng.disabled = recoveryInspectionPending || (busy || !focus);
       required.appendChild(good);
       required.appendChild(ng);
       els.recoveryActions.appendChild(required);
@@ -1948,6 +2053,7 @@
     const modeloOk = hasModeloSeleccionado(state);
     if (start) {
       start.disabled =
+        processStopInFlight || !!processActionInFlight || kanbanStartBlocked() ||
         !checklistReady ||
         !modeloOk ||
         purga ||
@@ -1957,7 +2063,11 @@
         cantidadImpar ||
         enError ||
         postErrorPurga;
-      if (!checklistReady) {
+      if (processStopInFlight) {
+        start.title = "Espera la respuesta de Detener.";
+      } else if (kanbanStartBlocked()) {
+        start.title = kanbanSaving ? "Guardando el Kanban…" : "Confirma el Kanban antes de iniciar.";
+      } else if (!checklistReady) {
         start.title = "Completa la revisión de arranque.";
       } else if (!modeloOk) {
         start.title = "Selecciona un modelo antes de Iniciar.";
@@ -1980,6 +2090,7 @@
     }
     if (resume) {
       resume.disabled =
+        processStopInFlight || !!processActionInFlight ||
         !(enCurso || !!state.lote_activo) ||
         !paused ||
         purga ||
@@ -2000,7 +2111,8 @@
       pause.title = pause.disabled ? "Solo disponible con el ciclo en marcha." : "";
     }
     if (stop) {
-      stop.disabled = !(
+      stop.disabled = processStopInFlight || !(
+        processMotionPending() ||
         running ||
         paused ||
         enCurso ||
@@ -2933,6 +3045,7 @@
     if (els.cycleStepStart) {
       const modeloOk = hasModeloSeleccionado(state);
       els.cycleStepStart.disabled =
+        processStopInFlight || !!processActionInFlight ||
         !checklistReady ||
         !modeloOk ||
         rutina ||
@@ -2954,6 +3067,7 @@
     }
     if (els.cycleStepNext) {
       const canNext =
+        !processStopInFlight && !processActionInFlight &&
         stepMode && paused && enCurso && !enError && !rutina && !postErrorPurga;
       els.cycleStepNext.disabled = !canNext;
       els.cycleStepNext.title = canNext
@@ -2965,9 +3079,9 @@
             : "Solo en pausa durante la prueba paso a paso.";
     }
     if (els.cycleStepStop) {
-      els.cycleStepStop.disabled = !(
-        stepMode &&
-        (running || paused || enCurso || enError || postErrorPurga)
+      els.cycleStepStop.disabled = processStopInFlight || !(
+        processMotionPending() ||
+        (stepMode && (running || paused || enCurso || enError || postErrorPurga))
       );
       els.cycleStepStop.title = els.cycleStepStop.disabled
         ? ""
@@ -2993,23 +3107,42 @@
     }
   }
 
-  let processActionInFlight = false;
+  function processMotionPending() {
+    const a = processActionInFlight && processActionInFlight.action;
+    return a === "start" || a === "resume" || a === "step_start" || a === "step_next";
+  }
 
   async function sendAction(block, action, extra) {
-    // Evita Start/Resume/Stop duplicados por doble clic (creaba workers gemelos).
-    const isProcessGate =
-      block === "proceso" &&
-      (action === "start" ||
-        action === "resume" ||
-        action === "stop" ||
-        action === "reset" ||
-        action === "step_start" ||
-        action === "step_next");
-    if (isProcessGate) {
-      if (processActionInFlight) return;
-      processActionInFlight = true;
+    const process = block === "proceso";
+    const isStop = process && action === "stop";
+    const canMove = process && ["start", "resume", "step_start", "step_next"].includes(action);
+    const isProcessGate = canMove || (process && action === "reset");
+    if (isStop) {
+      if (processStopInFlight) return;
+      processStopInFlight = true;
+      processStopGeneration += 1;
+      processActionInFlight = null;
+    } else if (isProcessGate && (processStopInFlight || processActionInFlight)) {
+      return;
     }
+    if (process && action === "start" && kanbanStartBlocked()) {
+      return {ok: false, error: "Confirma el Kanban antes de iniciar."};
+    }
+    const generation = processStopGeneration;
+    const token = isProcessGate ? { action: action } : null;
+    if (token) processActionInFlight = token;
+    if (isStop || token) refreshProcessGate();
     const payload = Object.assign({ block: block, action: action }, extra || {});
+    if (canMove && payload.stop_epoch == null && serverStopEpoch != null) {
+      payload.stop_epoch = serverStopEpoch;
+    }
+    if (canMove && payload.process_session == null && serverProcessSession) {
+      payload.process_session = serverProcessSession;
+    }
+    if (process && action === "start" && payload.expected_cantidad == null) {
+      const qty = readKanbanInput();
+      if (qty !== null) payload.expected_cantidad = qty;
+    }
     try {
       const res = await fetch("/api/action", {
         method: "POST",
@@ -3017,7 +3150,9 @@
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!data.ok) {
+      if (generation !== processStopGeneration) return { ok: false, obsolete: true };
+      if (!res.ok || !data || data.ok !== true) {
+        if (!data) throw new Error("Respuesta vacía.");
         if (
           data.need_confirm_side &&
           (action === "start" ||
@@ -3029,11 +3164,11 @@
             "¿Continuar solo con el lado " + side + "?"
           );
           if (okSide) {
-            processActionInFlight = false;
+            if (processActionInFlight === token) processActionInFlight = null;
             return await sendAction(
               block,
               action,
-              Object.assign({}, extra || {}, { confirm_single_side: side })
+              Object.assign({}, payload, { confirm_single_side: side })
             );
           }
           if (data.state) applyState(data.state);
@@ -3060,10 +3195,13 @@
       }
       return data;
     } catch (err) {
+      if (generation !== processStopGeneration) return { ok: false, obsolete: true };
       pushLocalEvent("Sin conexión con el servidor.", "error");
       return { ok: false, error: "Sin conexión con el servidor." };
     } finally {
-      if (isProcessGate) processActionInFlight = false;
+      if (token && processActionInFlight === token) processActionInFlight = null;
+      if (isStop) processStopInFlight = false;
+      if (isStop || token) refreshProcessGate();
     }
   }
 
@@ -3651,6 +3789,38 @@
       if (e.target === els.recoveryModal) closeRecoveryModal();
     });
   }
+  async function submitRecoveryInspection(op, btn) {
+    if (recoveryInspectionPending) return;
+    recoveryInspectionPending = true;
+    const choices = els.recoveryActions ? Array.from(els.recoveryActions.querySelectorAll(
+      '[data-recovery="inspect_good"], [data-recovery="inspect_ng"]'
+    )).filter(function (choice) { return !choice.disabled; }) : [];
+    choices.forEach(function (choice) { choice.disabled = true; });
+    const side = String((btn && btn.getAttribute("data-side")) || "").toUpperCase();
+    let applied = false;
+    try {
+      const response = await sendAction("operacion_manual", "recovery_material_inspect", {
+        result: op === "inspect_good" ? "good" : "ng",
+        side: side,
+      });
+      applied = !!(response && response.ok === true);
+      if (applied) {
+        recoveryWantOpen = true;
+        openRecoveryModal();
+      }
+      fetchState();
+    } finally {
+      recoveryInspectionPending = false;
+      if (!applied) choices.forEach(function (choice) {
+        if (choice.isConnected) choice.disabled = false;
+      });
+      if (latestProcessState && els.recoveryModal && !els.recoveryModal.hidden) {
+        recoveryViewKey = "";
+        syncRecovery(latestProcessState);
+      }
+    }
+  }
+
   async function onRecoveryAction(op, btn) {
     if (op === "salir") {
       closeRecoveryModal();
@@ -3691,17 +3861,7 @@
       return;
     }
     if (op === "inspect_good" || op === "inspect_ng") {
-      if (btn) btn.disabled = true;
-      const side = String(
-        (btn && btn.getAttribute("data-side")) || ""
-      ).toUpperCase();
-      await sendAction("operacion_manual", "recovery_material_inspect", {
-        result: op === "inspect_good" ? "good" : "ng",
-        side: side,
-      });
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
+      await submitRecoveryInspection(op, btn);
       return;
     }
     if (op === "material_continue") {
@@ -4768,13 +4928,17 @@
   });
 
   if (els.metricCantidad) {
-    els.metricCantidad.addEventListener("change", function () {
-      const n = parseInt(String(els.metricCantidad.value).trim(), 10);
-      if (!Number.isFinite(n) || n < 1) {
-        pushLocalEvent("El Kanban tiene que ser un entero de 1 o más.", "error");
-        return;
-      }
-      saveCantidad(n);
+    els.metricCantidad.addEventListener("input", function () {
+      kanbanEditRevision += 1;
+      kanbanUnconfirmed = true;
+      setKanbanFeedback("");
+      refreshProcessGate();
+    });
+    els.metricCantidad.addEventListener("change", submitKanbanInput);
+    els.metricCantidad.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || els.metricCantidad.disabled) return;
+      e.preventDefault();
+      submitKanbanInput();
     });
   }
 
@@ -4803,8 +4967,7 @@
     const cicloCorriendo = state.estado === "running";
     const purgaBtn = actionButton("purga");
     if (purgaBtn) {
-      purgaBtn.disabled =
-        cicloCorriendo || enError || (!!rutina && !purga);
+      purgaBtn.disabled = cicloCorriendo || enError || !!rutina;
       setButtonOn(purgaBtn, purga || (postErrorPurga && !enError && !purga));
       purgaBtn.title = enError
         ? "Abre el error y pulsa Reset antes de la purga."
@@ -4818,7 +4981,9 @@
     }
     const home = actionButton("posicion_inicial");
     if (home) {
-      home.disabled = !!state.rutina_manos || cicloCorriendo || (!!rutina && rutina !== "purga");
+      home.disabled = !!state.rutina_manos || cicloCorriendo ||
+        (!!rutina && (!purga || fase !== "espera"));
+      home.title = purga && fase !== "espera" ? "La purga todavía se está moviendo." : "";
       setButtonOn(home, rutina === "posicion_inicial");
     }
     if (els.statusBannerActions) {
@@ -4898,7 +5063,9 @@
             btn.disabled = true;
             return;
           }
-          if (trayBtn || enableOpenBtn || enableApplyBtn) {
+          if (enableApplyBtn) {
+            syncBannerSideOptions();
+          } else if (trayBtn || enableOpenBtn) {
             btn.disabled = false;
           } else if (stopBtn) {
             btn.disabled = !purgeBusy;
@@ -4932,12 +5099,7 @@
           }
         }
       }
-      if (showEnableSide) {
-        const sel = document.getElementById("habilitarLadoSelect");
-        if (sel && habilitarGroup && habilitarGroup.hidden) {
-          sel.value = "LR";
-        }
-      }
+      setBannerSidePoll(!!(showEnableSide && habilitarGroup && !habilitarGroup.hidden));
     }
     lastChecklistState = state;
     renderChecklist(state);
@@ -6467,6 +6629,103 @@
     if (done) done(empleado);
   }
 
+  function bannerSideControls() {
+    const root = els.statusBannerActions;
+    return {
+      group: root && root.querySelector('[data-banner-group="habilitar"]'),
+      select: document.getElementById("habilitarLadoSelect"),
+      apply: root && root.querySelector('[data-action="habilitar_lado_apply"]'),
+    };
+  }
+
+  function setBannerSidePoll(on) {
+    if (on === !!bannerSideTimer) return;
+    if (on) {
+      pollBannerSideReading();
+      bannerSideTimer = setInterval(pollBannerSideReading, 500);
+    } else {
+      clearInterval(bannerSideTimer);
+      bannerSideTimer = null;
+      bannerSideReading = null;
+    }
+  }
+
+  function syncBannerSideOptions() {
+    const ui = bannerSideControls();
+    if (!ui.group || ui.group.hidden || !ui.select || !ui.apply) return false;
+    const r = readSensorValue(bannerSideReading, "R", "material");
+    const l = readSensorValue(bannerSideReading, "L", "material");
+    const systemKnown = r !== null || l !== null;
+    const current = ui.select.value;
+    const available = { R: r === true, L: l === true, LR: r === true && l === true };
+    Array.prototype.forEach.call(ui.select.options, function (opt) {
+      opt.disabled = available[opt.value] !== true;
+    });
+    if (available[current] !== true) {
+      const prefer = available.LR ? "LR" : available.R ? "R" : available.L ? "L" : "";
+      if (prefer) ui.select.value = prefer;
+      else ui.select.selectedIndex = -1;
+    }
+    const enabled = available[ui.select.value] === true && !bannerSideSubmitting;
+    ui.select.disabled = bannerSideSubmitting || !(available.L || available.R);
+    ui.apply.disabled = !enabled;
+    let hint = ui.group.querySelector("[data-habilitar-status]");
+    if (!hint) {
+      hint = document.createElement("span");
+      hint.className = "status-banner__actions-label";
+      hint.setAttribute("role", "status");
+      hint.setAttribute("data-habilitar-status", "");
+      ui.group.appendChild(hint);
+    }
+    hint.textContent = bannerSideError || (
+      r === null || l === null
+        ? (!systemKnown ? "Sensores sin lectura." : "Sin lectura: " + (r === null ? "derecho." : "izquierdo."))
+        : !enabled && !bannerSideSubmitting ? "No se detectó material." : ""
+    );
+    return enabled;
+  }
+
+  async function pollBannerSideReading() {
+    const ui = bannerSideControls();
+    if (!ui.group || ui.group.hidden) return;
+    syncBannerSideOptions();
+    if (bannerSidePollBusy) return;
+    bannerSidePollBusy = true;
+    try {
+      const reading = validMotionEncoder(await readMotionStatus());
+      if (!ui.group.hidden) {
+        bannerSideReading = reading;
+        syncBannerSideOptions();
+      }
+    } finally {
+      bannerSidePollBusy = false;
+    }
+  }
+
+  async function applyBannerSideSelection() {
+    const ui = bannerSideControls();
+    const sides = ui.select && ui.select.value;
+    if (bannerSideSubmitting || !syncBannerSideOptions() || ui.select.value !== sides) return;
+    bannerSideSubmitting = true;
+    bannerSideError = "";
+    syncBannerSideOptions();
+    try {
+      const result = await sendAction("operacion_manual", "habilitar_lado", { sides: sides });
+      if (result && result.ok === true) {
+        ui.group.hidden = true;
+        setBannerSidePoll(false);
+      } else {
+        bannerSideError = (result && result.error) || "No se confirmó el cambio de lado.";
+        bannerSideReading = null;
+      }
+    } finally {
+      bannerSideSubmitting = false;
+      syncBannerSideOptions();
+      fetchState();
+      if (!ui.group.hidden) pollBannerSideReading();
+    }
+  }
+
   if (els.statusBannerActions) {
     els.statusBannerActions.addEventListener("click", function (e) {
       const btn = e.target.closest("[data-action]");
@@ -6474,57 +6733,19 @@
       flashButton(btn);
       const action = btn.dataset.action || "";
       if (action === "habilitar_lado_open") {
-        const group = els.statusBannerActions.querySelector(
-          '[data-banner-group="habilitar"]'
-        );
-        const sel = document.getElementById("habilitarLadoSelect");
-        if (group) group.hidden = false;
+        const ui = bannerSideControls();
+        if (!ui.group) return;
+        bannerSideReading = null;
+        bannerSideError = "";
+        ui.group.hidden = false;
+        if (ui.apply) ui.apply.hidden = false;
         btn.hidden = true;
-        if (sel) {
-          fetch("/api/motion/status")
-            .then(function (res) {
-              return res.json();
-            })
-            .then(function (data) {
-              const enc = (data && data.encoder) || {};
-              const onR = !!(enc.R && enc.R.material === true);
-              const onL = !!(enc.L && enc.L.material === true);
-              Array.prototype.forEach.call(sel.options, function (opt) {
-                const v = String(opt.value || "").toUpperCase();
-                if (v === "R") opt.disabled = !onR;
-                else if (v === "L") opt.disabled = !onL;
-                else if (v === "LR") opt.disabled = !(onR && onL);
-              });
-              const prefer =
-                onR && onL ? "LR" : onR ? "R" : onL ? "L" : "";
-              if (prefer) sel.value = prefer;
-              else sel.selectedIndex = -1;
-            })
-            .catch(function () {
-              /* ignore */
-            });
-        }
+        syncBannerSideOptions();
+        setBannerSidePoll(true);
         return;
       }
       if (action === "habilitar_lado_apply") {
-        const sel = document.getElementById("habilitarLadoSelect");
-        const sides = sel ? String(sel.value || "").toUpperCase() : "";
-        if (!sides || (sel && sel.selectedOptions[0] && sel.selectedOptions[0].disabled)) {
-          pushLocalEvent(
-            "Elige un lado con material presente (Derecho, Izquierdo o Ambos).",
-            "error"
-          );
-          return;
-        }
-        sendAction("operacion_manual", "habilitar_lado", { sides: sides }).then(
-          function () {
-            const group = els.statusBannerActions.querySelector(
-              '[data-banner-group="habilitar"]'
-            );
-            if (group) group.hidden = true;
-            fetchState();
-          }
-        );
+        applyBannerSideSelection();
         return;
       }
       const extra = {};
@@ -6597,7 +6818,7 @@
       // Evita doble handler si hay data-block anidados (p. ej. purga dentro de proceso).
       if (btn.closest("[data-block]") !== container) return;
       btn.addEventListener("click", function () {
-        if (btn.hasAttribute("data-pf-hold")) return;
+        if (btn.disabled || btn.hasAttribute("data-pf-hold")) return;
         const action = btn.dataset.action;
         flashButton(btn);
 

@@ -283,3 +283,142 @@ test("length rectangle follows the selected model color and clears to default", 
   ctx.updatePieceVisual({numero_modelo: "", longitud_modelo_mm: null});
   assert.equal(css.has("--piece-color"), false);
 });
+
+test("Detener bypasses pending Start, coalesces repeats and discards the late Start", async function () {
+  const calls = [];
+  const applied = [];
+  const context = load(["sendAction"], {
+    kanbanStartBlocked: () => false,
+    readKanbanInput: () => 12,
+    serverStopEpoch: 4,
+    serverProcessSession: "ses-a",
+    processActionInFlight: null,
+    processStopInFlight: false,
+    processStopGeneration: 0,
+    refreshProcessGate() {},
+    labelForAction: (a) => a,
+    PROCESS_ACTIONS: new Set(["start", "stop"]),
+    lastProcessAction: null,
+    applyState: (x) => applied.push(x.estado),
+    fetch: (_url, req) => new Promise((resolve) => calls.push({data: JSON.parse(req.body), resolve})),
+    pushLocalEvent() {},
+  });
+  const start = context.sendAction("proceso", "start");
+  const stop = context.sendAction("proceso", "stop");
+  await context.sendAction("proceso", "stop");
+  await context.sendAction("proceso", "start");
+  assert.deepEqual(calls.map((x) => x.data), [
+    {block: "proceso", action: "start", expected_cantidad: 12, stop_epoch: 4, process_session: "ses-a"},
+    {block: "proceso", action: "stop"},
+  ]);
+  calls[1].resolve({ok: true, json: async () => ({ok: true, state: {estado: "idle"}})});
+  await stop;
+  calls[0].resolve({ok: true, json: async () => ({ok: true, state: {estado: "running"}})});
+  assert.equal((await start).obsolete, true);
+  assert.deepEqual(applied, ["idle"]);
+});
+
+test("failed or pending Kanban blocks Start, queued saves use the last confirmed exact value", async function () {
+  const writes = [];
+  let draft = 20;
+  const context = load(["saveCantidad", "kanbanStartBlocked"], {
+    kanbanUnconfirmed: true,
+    kanbanSaving: false,
+    kanbanQueued: null,
+    kanbanWriting: null,
+    kanbanEditRevision: 1,
+    actionStateGeneration: 0,
+    processStopGeneration: 0,
+    latestProcessState: {cantidad: 10},
+    els: {metricCantidad: {}},
+    readKanbanInput: () => draft,
+    applyState: (state) => { context.latestProcessState = state; context.actionStateGeneration += 1; },
+    refreshProcessGate() {},
+    setKanbanFeedback() {},
+    pushLocalEvent() {},
+    fetch: (_url, req) => new Promise((resolve) => writes.push({data: JSON.parse(req.body), resolve})),
+  });
+  const first = context.saveCantidad(20);
+  await context.saveCantidad(20);
+  assert.equal(writes.length, 1);
+  assert.equal(context.kanbanQueued, null);
+  draft = 30;
+  context.kanbanEditRevision++;
+  context.saveCantidad(30);
+  assert.equal(context.kanbanStartBlocked(), true);
+  writes[0].resolve({ok: true, json: async () => ({ok: true, state: {cantidad: 20}})});
+  await new Promise(setImmediate);
+  assert.deepEqual(writes.map((w) => w.data.cantidad), [20, 30]);
+  writes[1].resolve({ok: false, json: async () => ({ok: false, error: "Sin enlace"})});
+  await first;
+  assert.equal(context.kanbanStartBlocked(), true);
+  const retry = context.saveCantidad(30);
+  writes[2].resolve({ok: true, json: async () => ({ok: true, state: {cantidad: 30}})});
+  await retry;
+  assert.equal(context.kanbanStartBlocked(), false);
+});
+
+test("material side rejects without closing, and updates options again", async function () {
+  const ui = {group: {hidden: false}, select: {value: "LR"}};
+  let accepted = false;
+  let freshReads = 0;
+  const context = load(["applyBannerSideSelection"], {
+    bannerSideSubmitting: false,
+    bannerSideError: "",
+    bannerSideReading: {},
+    syncBannerSideOptions: () => true,
+    bannerSideControls: () => ui,
+    setBannerSidePoll() {},
+    fetchState() {},
+    pollBannerSideReading: () => { freshReads++; },
+    sendAction: async () => accepted ? {ok: true} : {ok: false, error: "Falta material derecho"},
+  });
+  await context.applyBannerSideSelection();
+  assert.equal(ui.group.hidden, false);
+  assert.equal(context.bannerSideError, "Falta material derecho");
+  assert.equal(freshReads, 1);
+  accepted = true;
+  await context.applyBannerSideSelection();
+  assert.equal(ui.group.hidden, true);
+});
+
+test("failed inspection restores both choices without closing", async function () {
+  const buttons = [
+    {disabled: false, isConnected: true, getAttribute: () => "R"},
+    {disabled: false, isConnected: true},
+  ];
+  let open = false;
+  const context = load(["submitRecoveryInspection"], {
+    recoveryInspectionPending: false,
+    latestProcessState: null,
+    els: {recoveryActions: {querySelectorAll: () => buttons}},
+    sendAction: async function () {
+      assert.equal(buttons.every((b) => b.disabled), true);
+      return {ok: false};
+    },
+    openRecoveryModal: () => { open = true; },
+    fetchState() {},
+  });
+  await context.submitRecoveryInspection("inspect_good", buttons[0]);
+  assert.equal(buttons.every((b) => !b.disabled), true);
+  assert.equal(open, false);
+});
+
+test("purga and home respect the current purge phase", function () {
+  const purge = {};
+  const home = {};
+  const context = load(["syncRoutine"], {
+    els: {},
+    actionButton: (name) => name === "purga" ? purge : home,
+    setButtonOn() {},
+    renderChecklist() {},
+    renderMantenimiento() {},
+    lastChecklistState: null,
+  });
+  context.syncRoutine({estado: "paused", rutina: "purga", rutina_fase: "segura"});
+  assert.equal(purge.disabled, true);
+  assert.equal(home.disabled, true);
+  context.syncRoutine({estado: "paused", rutina: "purga", rutina_fase: "espera"});
+  assert.equal(purge.disabled, true);
+  assert.equal(home.disabled, false);
+});
