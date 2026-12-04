@@ -5330,7 +5330,12 @@ def _normalize_modelo_entry(raw) -> dict | None:
         longitud_mm = float(longitud) if longitud is not None else None
     except (TypeError, ValueError):
         longitud_mm = None
-    return {"modelo": modelo, "desc": desc, "longitud_mm": longitud_mm}
+    # Campo visual del catálogo. No se usa como ID del sensor ni viaja a Motion.
+    color = raw.get("color")
+    color = color.strip().upper() if isinstance(color, str) else ""
+    if len(color) != 7 or not color.startswith("#") or any(c not in "0123456789ABCDEF" for c in color[1:]):
+        color = None
+    return {"modelo": modelo, "desc": desc, "longitud_mm": longitud_mm, "color": color}
 
 
 def _load_modelos():

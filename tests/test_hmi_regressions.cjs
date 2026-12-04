@@ -259,3 +259,27 @@ test("material selector preserves Ambos through absent, old and restored sensor 
   context.recoveryMaterialSubmitting = true;
   assert.equal(context.syncRecoveryMaterialReading(), false);
 });
+
+
+test("length rectangle follows the selected model color and clears to default", function () {
+  const css = new Map();
+  const ctx = load(["findModeloInCatalog", "syncPieceColor", "updatePieceVisual"], {
+    modelosCatalog: [
+      {modelo: "A", longitud_mm: 400, color: "#D64052"},
+      {modelo: "B", longitud_mm: 800, color: "#3BA36A"},
+      {modelo: "C", longitud_mm: 600, color: "green"},
+    ],
+    els: {pieceTube: {style: {setProperty: (k, v) => css.set(k, v),
+      removeProperty: (k) => css.delete(k)}, classList: {toggle() {}}}},
+  });
+  ctx.updatePieceVisual({numero_modelo: "A", longitud_modelo_mm: 400});
+  assert.equal(css.get("--piece-color"), "#D64052");
+  assert.equal(css.get("--piece-scale"), "0.5");
+  ctx.updatePieceVisual({numero_modelo: "B", longitud_modelo_mm: 800});
+  assert.equal(css.get("--piece-color"), "#3BA36A");
+  assert.equal(css.get("--piece-scale"), "1");
+  ctx.updatePieceVisual({numero_modelo: "C", longitud_modelo_mm: 600});
+  assert.equal(css.has("--piece-color"), false);
+  ctx.updatePieceVisual({numero_modelo: "", longitud_modelo_mm: null});
+  assert.equal(css.has("--piece-color"), false);
+});

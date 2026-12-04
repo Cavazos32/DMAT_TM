@@ -367,8 +367,20 @@
     els.metricModeloDesc.hidden = !desc;
   }
 
+  function syncPieceColor(modeloId) {
+    if (!els.pieceTube) return;
+    const model = findModeloInCatalog(modeloId);
+    const color = model && model.color;
+    if (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) {
+      els.pieceTube.style.setProperty("--piece-color", color);
+    } else {
+      els.pieceTube.style.removeProperty("--piece-color");
+    }
+  }
+
   function updatePieceVisual(state) {
     if (!els.pieceTube) return;
+    syncPieceColor(state && state.numero_modelo);
     const len = Number(state && state.longitud_modelo_mm);
     const hasLen = Number.isFinite(len) && len > 0;
     let scale = 0.35;
@@ -2151,6 +2163,7 @@
     const current = els.selectModelo ? String(els.selectModelo.value || "").trim() : "";
     if (current) syncModelSelect(current);
     else syncModeloDesc("");
+    syncPieceColor(current);
     renderModelComboList(modelComboFilter, false);
   }
 
