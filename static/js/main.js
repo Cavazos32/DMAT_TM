@@ -150,6 +150,15 @@
   let motionEncPollBusy = false;
   let motionCommandInFlight = false;
   let statePollTimer = null;
+  let actionStateGeneration = 0;
+  let requestedStatePoll = 0;
+  let appliedStatePoll = 0;
+  const SENSOR_MAX_AGE_MS = 1500;
+  let motionStatusRequest = null;
+  let checklistMotionReading = null;
+  let recoveryMotionReading = null;
+  let checklistAirPending = false;
+  let checklistAirError = "";
   let cycleStepsCatalog = [];
   let plcPollTimer = null;
   /** Último espejo PLC del /api/state (para Liberar en purga). */
@@ -157,7 +166,10 @@
   let lastPrefeederStatus = null;
   let lastMotionSnap = { lm_homed: null, encoder: null };
   let pfPollTimer = null;
-  let checklistPfHoldSide = null;
+  const PF_HOLD_SELECTOR = "[data-pf-hold], [data-check-pf-hold]";
+  const PF_HOLD_RENEW_MS = 250;
+  let pfManualHold = null;
+  const pfManualStatus = { R: "", L: "" };
   let checklistViewKey = "";
   let lastChecklistState = null;
   let mantViewKey = "";
@@ -441,8 +453,9 @@
     }
   }
 
-  function applyState(state) {
+  function applyState(state, source) {
     if (!state) return;
+    if (source !== "poll") actionStateGeneration += 1;
 
     syncAndonCallButtons(state);
 
@@ -937,15 +950,15 @@
   function setRecoverySensorEl(el, on, mode) {
     if (!el) return;
     const material = mode === "material";
-    el.textContent = material
+    el.textContent = on === null ? "Sin lectura" : material
       ? on
         ? "Con material"
         : "Sin Material"
       : on
         ? "Encendido"
         : "Apagado";
-    el.classList.toggle("is-on", !!on);
-    el.classList.toggle("is-off", !on);
+    el.classList.toggle("is-on", on === true);
+    el.classList.toggle("is-off", on === false);
   }
 
   function isLinkComError(code) {
@@ -1130,56 +1143,64 @@
       clearInterval(recoveryPollTimer);
       recoveryPollTimer = null;
     }
+    recoveryMotionReading = null;
+  }
+
+  function readMotionStatus() {
+    if (motionStatusRequest) return motionStatusRequest;
+    const controller = new AbortController();
+    const timeout = setTimeout(function () { controller.abort(); }, 2200);
+    motionStatusRequest = fetch("/api/motion/status", { signal: controller.signal })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .catch(function () { return null; })
+      .finally(function () {
+        clearTimeout(timeout);
+        motionStatusRequest = null;
+      });
+    return motionStatusRequest;
+  }
+
+  function validMotionEncoder(data) {
+    return data && data.ok === true && data.sent === true && data.encoder
+      ? { at: Date.now(), encoder: data.encoder }
+      : null;
+  }
+
+  function readSensorValue(reading, side, key) {
+    if (!reading || Date.now() - reading.at >= SENSOR_MAX_AGE_MS) return null;
+    const block = reading.encoder[side];
+    return block && typeof block[key] === "boolean" ? block[key] : null;
+  }
+
+  function recoveryLasersClear() {
+    return readSensorValue(recoveryMotionReading, "R", "laser") === false &&
+      readSensorValue(recoveryMotionReading, "L", "laser") === false;
   }
 
   async function pollRecoverySensors() {
-    if (recoveryPollBusy) return;
     if (!els.recoveryModal || els.recoveryModal.hidden) return;
+    const currentMode = String(els.recoveryModal.dataset.sensorMode || "");
+    if (currentMode === "laser") syncRecoveryLaserReading();
+    if (recoveryPollBusy) return;
     recoveryPollBusy = true;
     try {
       const mode = String(els.recoveryModal.dataset.sensorMode || "");
       if (mode === "holgura") {
-        try {
-          const res = await fetch("/api/prefeeder/status?force=1");
-          const data = await res.json();
-          if (data && data.ok && data.status) {
-            applyPrefeederStatus(data.status);
-          } else if (lastPrefeederStatus) {
-            syncChecklistHolguraIndicators(lastPrefeederStatus);
-          }
-        } catch (err) {
-          if (lastPrefeederStatus) {
-            syncChecklistHolguraIndicators(lastPrefeederStatus);
-          }
-        }
+        await pollPrefeeder();
       } else if (mode === "laser" || mode === "material") {
-        const res = await fetch("/api/motion/status");
-        const data = await res.json();
-        const enc = (data && data.encoder) || {};
-        const busy =
-          !!els.recoveryModal &&
-          els.recoveryModal.dataset.recoveryBusy === "1";
-        const onR =
-          mode === "material"
-            ? !!(enc.R && enc.R.material === true)
-            : !!(enc.R && enc.R.laser === true);
-        const onL =
-          mode === "material"
-            ? !!(enc.L && enc.L.material === true)
-            : !!(enc.L && enc.L.laser === true);
-        setRecoverySensorEl(els.recoverySensorR, onR, mode);
-        setRecoverySensorEl(els.recoverySensorL, onL, mode);
-        const piezasBtn = els.recoveryActions
-          ? els.recoveryActions.querySelector('[data-recovery="piezas"]')
-          : null;
-        const lasersClear = !onR && !onL;
-        const enError =
-          !!els.recoveryModal && els.recoveryModal.dataset.enError === "1";
-        // Paso 2: Confirmar solo con ambos láseres Apagado (arranca purga).
-        if (piezasBtn) {
-          piezasBtn.disabled = busy || !!enError || !lasersClear;
-        }
+        const viewKey = recoveryViewKey;
+        const data = await readMotionStatus();
+        if (els.recoveryModal.hidden ||
+            els.recoveryModal.dataset.sensorMode !== mode ||
+            viewKey !== recoveryViewKey) return;
+        recoveryMotionReading = validMotionEncoder(data);
+        if (mode === "laser") syncRecoveryLaserReading();
         if (mode === "material") {
+          const busy = els.recoveryModal.dataset.recoveryBusy === "1";
+          const onR = readSensorValue(recoveryMotionReading, "R", "material");
+          const onL = readSensorValue(recoveryMotionReading, "L", "material");
+          setRecoverySensorEl(els.recoverySensorR, onR, mode);
+          setRecoverySensorEl(els.recoverySensorL, onL, mode);
           const sel = els.recoveryActions
             ? els.recoveryActions.querySelector("[data-recovery-side-select]")
             : null;
@@ -1250,6 +1271,19 @@
     }
   }
 
+  function syncRecoveryLaserReading() {
+    const modal = els.recoveryModal;
+    if (!modal || modal.hidden || modal.dataset.sensorMode !== "laser" ||
+        !els.recoverySensors || els.recoverySensors.hidden) return;
+    setRecoverySensorEl(els.recoverySensorR, readSensorValue(recoveryMotionReading, "R", "laser"), "laser");
+    setRecoverySensorEl(els.recoverySensorL, readSensorValue(recoveryMotionReading, "L", "laser"), "laser");
+    const btn = els.recoveryActions && els.recoveryActions.querySelector('[data-recovery="piezas"]');
+    if (btn) {
+      btn.disabled = modal.dataset.recoveryBusy === "1" ||
+        modal.dataset.enError === "1" || !recoveryLasersClear();
+    }
+  }
+
   function openRecoveryModal() {
     if (!els.recoveryModal) return;
     recoveryWantOpen = true;
@@ -1259,9 +1293,7 @@
   function closeRecoveryModal() {
     recoveryWantOpen = false;
     setRecoveryPoll(false);
-    if (checklistPfHoldSide) {
-      checklistPfHoldSet(checklistPfHoldSide, false);
-    }
+    releasePfManualHold();
     if (els.recoveryModal) els.recoveryModal.hidden = true;
   }
 
@@ -1878,6 +1910,7 @@
     setRecoveryPoll((showSensors || showHolguraGuide) && !!modalOpen);
 
     if (key !== recoveryViewKey) {
+      recoveryMotionReading = null;
       recoveryViewKey = key;
       renderRecoveryActions(viewStep, rutina);
       if (showSensors || showHolguraGuide) pollRecoverySensors();
@@ -2700,12 +2733,18 @@
   }
 
   async function pollEncoder() {
+    if (document.getElementById("checklistHolguraIndicators")) {
+      syncChecklistHolguraIndicators(lastPrefeederStatus);
+    }
     if (motionEncPollBusy || motionCommandInFlight) return;
     motionEncPollBusy = true;
     try {
-      const res = await fetch("/api/motion/status");
-      const data = await res.json();
-      if (data.ok && data.sent) {
+      const data = await readMotionStatus();
+      checklistMotionReading = validMotionEncoder(data);
+      if (document.getElementById("checklistHolguraIndicators")) {
+        syncChecklistHolguraIndicators(lastPrefeederStatus);
+      }
+      if (data && data.ok && data.sent) {
         lastMotionSnap = {
           lm_homed: data.lm_homed,
           encoder: data.encoder || null,
@@ -2727,15 +2766,22 @@
         if (document.getElementById("checklistLaserIndicators")) {
           syncChecklistLaserIndicators(data.encoder);
         }
+      } else {
+        motionShowEncoder(null);
       }
     } catch (err) {
+      checklistMotionReading = null;
       motionShowEncoder(null);
+      if (document.getElementById("checklistHolguraIndicators")) {
+        syncChecklistHolguraIndicators(lastPrefeederStatus);
+      }
     } finally {
       motionEncPollBusy = false;
     }
   }
 
   function setEncoderPoll(on) {
+    if (on && motionEncPollTimer) return;
     if (motionEncPollTimer) {
       window.clearInterval(motionEncPollTimer);
       motionEncPollTimer = null;
@@ -2777,15 +2823,20 @@
   }
 
   async function fetchState() {
+    const generation = actionStateGeneration;
+    const pollId = ++requestedStatePoll;
     try {
       const res = await fetch("/api/state");
       const data = await res.json();
-      if (data.ok) {
-        applyState(data);
+      if (data.ok && generation === actionStateGeneration && pollId > appliedStatePoll) {
+        appliedStatePoll = pollId;
+        applyState(data, "poll");
         return data;
       }
     } catch (err) {
-      pushLocalEvent("No se pudo leer el estado de la máquina.", "error");
+      if (generation === actionStateGeneration && pollId > appliedStatePoll) {
+        pushLocalEvent("No se pudo leer el estado de la máquina.", "error");
+      }
     }
     return null;
   }
@@ -3679,6 +3730,11 @@
       return;
     }
     if (op === "piezas") {
+      if (!els.recoveryModal || els.recoveryModal.dataset.sensorMode !== "laser" ||
+          !recoveryLasersClear()) {
+        syncRecoveryLaserReading();
+        return;
+      }
       await sendAction("operacion_manual", "recovery_confirm_piezas");
       recoveryWantOpen = true;
       openRecoveryModal();
@@ -3767,35 +3823,6 @@
       onRecoveryAction(op, btn);
     });
   }
-  if (els.recoveryHolguraSlot) {
-    els.recoveryHolguraSlot.addEventListener("pointerdown", function (ev) {
-      const btn = ev.target.closest("[data-check-pf-hold]");
-      if (!btn || btn.disabled) return;
-      const side = String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase();
-      if (side !== "L" && side !== "R") return;
-      ev.preventDefault();
-      try {
-        btn.setPointerCapture(ev.pointerId);
-      } catch (err) {
-        /* ignore */
-      }
-      checklistPfHoldSet(side, true);
-    });
-    function releaseRecoveryPfHold(ev) {
-      const btn = ev.target.closest && ev.target.closest("[data-check-pf-hold]");
-      const side = btn
-        ? String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase()
-        : checklistPfHoldSide;
-      if (side !== "L" && side !== "R") return;
-      checklistPfHoldSet(side, false);
-    }
-    els.recoveryHolguraSlot.addEventListener("pointerup", releaseRecoveryPfHold);
-    els.recoveryHolguraSlot.addEventListener("pointercancel", releaseRecoveryPfHold);
-    els.recoveryHolguraSlot.addEventListener(
-      "lostpointercapture",
-      releaseRecoveryPfHold
-    );
-  }
 
   if (els.checklistModalClose) els.checklistModalClose.addEventListener("click", closeChecklist);
   if (els.checklistModal) {
@@ -3809,6 +3836,11 @@
       const btn = e.target.closest("[data-check]");
       if (!btn || btn.disabled) return;
       const op = btn.getAttribute("data-check");
+      if (op === "checklist_holgura" &&
+          !checklistHolguraReady(freshChecklistPrefeeder(lastPrefeederStatus))) {
+        syncChecklistHolguraIndicators(lastPrefeederStatus);
+        return;
+      }
       const extra = {};
       if (op === "checklist_empezar") {
         const input = document.getElementById("checkEmpleado");
@@ -3843,9 +3875,8 @@
         if (live) live.textContent = "Probando conexión…";
       }
       if (op === "checklist_aire") {
-        btn.disabled = true;
-        const live = document.getElementById("checklistLive");
-        if (live) live.textContent = "Prueba de aire: holder/encoder activos 2 s…";
+        runChecklistAirTest(btn, extra);
+        return;
       }
       const actionPromise = sendAction("checklist", op, extra);
       if (op === "checklist_com_probar") {
@@ -3857,30 +3888,6 @@
       }
     });
 
-    els.checklistBody.addEventListener("pointerdown", function (ev) {
-      const btn = ev.target.closest("[data-check-pf-hold]");
-      if (!btn || btn.disabled) return;
-      const side = String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase();
-      if (side !== "L" && side !== "R") return;
-      ev.preventDefault();
-      try {
-        btn.setPointerCapture(ev.pointerId);
-      } catch (err) {
-        /* ignore */
-      }
-      checklistPfHoldSet(side, true);
-    });
-    function releaseChecklistPfHold(ev) {
-      const btn = ev.target.closest && ev.target.closest("[data-check-pf-hold]");
-      const side = btn
-        ? String(btn.getAttribute("data-check-pf-hold") || "").toUpperCase()
-        : checklistPfHoldSide;
-      if (side !== "L" && side !== "R") return;
-      checklistPfHoldSet(side, false);
-    }
-    els.checklistBody.addEventListener("pointerup", releaseChecklistPfHold);
-    els.checklistBody.addEventListener("pointercancel", releaseChecklistPfHold);
-    els.checklistBody.addEventListener("lostpointercapture", releaseChecklistPfHold);
   }
   if (els.mantModalClose) els.mantModalClose.addEventListener("click", closeMantenimiento);
   if (els.mantModal) {
@@ -4485,8 +4492,16 @@
     if (state) state.textContent = label;
   }
 
+  let lastPrefeederStatusAt = 0;
+  let prefeederPollBusy = false;
+
+  function freshChecklistPrefeeder(status) {
+    return Date.now() - lastPrefeederStatusAt < SENSOR_MAX_AGE_MS ? status : null;
+  }
+
   function applyPrefeederStatus(status) {
     if (!status) return;
+    lastPrefeederStatusAt = Date.now();
     lastPrefeederStatus = status;
     const tuneFromMaster = {};
     ["L", "R"].forEach(function (side) {
@@ -4588,16 +4603,28 @@
   }
 
   async function pollPrefeeder() {
+    if (prefeederPollBusy) return;
+    prefeederPollBusy = true;
     try {
       const res = await fetch("/api/prefeeder/status?force=1");
       const data = await res.json();
-      if (data.ok && data.status) applyPrefeederStatus(data.status);
+      if (data.ok === true && data.sent === true && data.status) {
+        applyPrefeederStatus(data.status);
+      } else {
+        lastPrefeederStatusAt = 0;
+      }
     } catch (err) {
-      /* sin puerto */
+      lastPrefeederStatusAt = 0;
+    } finally {
+      prefeederPollBusy = false;
+      if (document.getElementById("checklistHolguraIndicators")) {
+        syncChecklistHolguraIndicators(lastPrefeederStatus);
+      }
     }
   }
 
   function setPrefeederPoll(on) {
+    if (on && pfPollTimer) return;
     if (pfPollTimer) {
       window.clearInterval(pfPollTimer);
       pfPollTimer = null;
@@ -5077,10 +5104,10 @@
   }
 
   function syncChecklistStepPolls(paso) {
-    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (PF), 5=piezas
+    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (Motion+PF), 5=piezas
     const wantPlc = paso === 3;
     const wantPf = paso === 2 || paso === 4;
-    const wantMotion = paso === 2 || paso === 5;
+    const wantMotion = paso === 2 || paso === 4 || paso === 5;
     if (wantPlc) setPlcPoll(true);
     else if (!checklistTabPollActive("plc")) setPlcPoll(false);
     if (wantPf) setPrefeederPoll(true);
@@ -5094,7 +5121,7 @@
     if (!el) return;
     el.classList.toggle("is-on", !!on);
     const tag = el.querySelector(".checklist-sensors__tag, .checklist-air__tag");
-    if (tag) tag.textContent = on ? onText : offText;
+    if (tag) tag.textContent = on === null ? "Sin lectura" : on ? onText : offText;
   }
 
   function renderChecklistSensorRow(name, ledId) {
@@ -5116,9 +5143,12 @@
   }
 
   function checklistHolguraReady(status) {
-    const st = status || lastPrefeederStatus || {};
+    const st = status || {};
     return ["R", "L"].every(function (side) {
-      return !!(st[side] && st[side].sensors && st[side].sensors.holgura);
+      const block = st[side];
+      return !!(block && block.online === true && block.sensors &&
+        block.sensors.holgura === true &&
+        readSensorValue(checklistMotionReading, side, "material") === true);
     });
   }
 
@@ -5150,6 +5180,10 @@
     sideCol.className = "checklist-holgura__side";
     sideCol.appendChild(renderChecklistSensorRow("Holgura R", idPrefix + "R"));
     sideCol.appendChild(renderChecklistSensorRow("Holgura L", idPrefix + "L"));
+    if (options.showInlet) {
+      sideCol.appendChild(renderChecklistSensorRow("Entrada de material R", "checkMaterialR"));
+      sideCol.appendChild(renderChecklistSensorRow("Entrada de material L", "checkMaterialL"));
+    }
     const jogs = document.createElement("div");
     jogs.className = "checklist-jogs";
     ["R", "L"].forEach(function (side) {
@@ -5159,6 +5193,7 @@
       btn.setAttribute("data-check-pf-hold", side);
       btn.title = "Mantén pulsado para prealimentar " + side;
       btn.textContent = "Prealimentar (" + side + ")";
+      paintPfManualButton(btn);
       jogs.appendChild(btn);
     });
     sideCol.appendChild(jogs);
@@ -5172,6 +5207,7 @@
     return renderHolguraGuidePanel(meta, {
       wrapId: "checklistHolguraIndicators",
       idPrefix: "checkHolg",
+      showInlet: true,
     });
   }
 
@@ -5210,7 +5246,30 @@
     return !!(ch && ch.com_ok && checklistPrefeederLinksOk(ch));
   }
 
+  async function runChecklistAirTest(btn, extra) {
+    if (checklistAirPending) return;
+    checklistAirPending = true;
+    checklistAirError = "";
+    btn.disabled = true;
+    const live = document.getElementById("checklistLive");
+    if (live) live.textContent = checklistLiveText(lastChecklistState);
+    try {
+      const result = await sendAction("checklist", "checklist_aire", extra);
+      if (!result || result.ok !== true) {
+        checklistAirError = (result && result.error) || "No se pudo completar la prueba de aire.";
+      }
+    } finally {
+      checklistAirPending = false;
+      checklistViewKey = "";
+      if (lastChecklistState) renderChecklist(lastChecklistState);
+    }
+  }
+
   function checklistLiveText(view) {
+    if (view && view.checklist && view.checklist.paso === 3 && !view.checklist.aire_ok) {
+      if (checklistAirPending) return "Prueba de aire: holder/encoder activos 2 s…";
+      if (checklistAirError) return checklistAirError;
+    }
     const msg = String((view && view.mensaje) || "").trim();
     if (!msg) return "";
     // Durante una rutina del checklist sí mostrar progreso.
@@ -5560,6 +5619,12 @@
     const st = status || lastPrefeederStatus || {};
     const holgR = !!(st.R && st.R.sensors && st.R.sensors.holgura);
     const holgL = !!(st.L && st.L.sensors && st.L.sensors.holgura);
+    const fresh = freshChecklistPrefeeder(st);
+    function checklistSlacked(side) {
+      const block = fresh && fresh[side];
+      const value = block && block.online === true && block.sensors && block.sensors.holgura;
+      return block && block.online === true && typeof value === "boolean" ? value : null;
+    }
     paintChecklistLed(
       document.getElementById("recHolgR"),
       holgR,
@@ -5574,13 +5639,13 @@
     );
     paintChecklistLed(
       document.getElementById("checkHolgR"),
-      holgR,
+      checklistSlacked("R"),
       "Detectado",
       "Sin detección"
     );
     paintChecklistLed(
       document.getElementById("checkHolgL"),
-      holgL,
+      checklistSlacked("L"),
       "Detectado",
       "Sin detección"
     );
@@ -5588,8 +5653,16 @@
       '#checklistBody [data-check="checklist_holgura"]'
     );
     if (!btn) return;
+    ["R", "L"].forEach(function (side) {
+      paintChecklistLed(
+        document.getElementById("checkMaterial" + side),
+        readSensorValue(checklistMotionReading, side, "material"),
+        "Detectado",
+        "Sin detección"
+      );
+    });
     const busyLocked = btn.getAttribute("data-busy") === "1";
-    const ready = checklistHolguraReady(st) && !busyLocked;
+    const ready = checklistHolguraReady(fresh) && !busyLocked;
     btn.disabled = !ready;
     btn.classList.toggle("btn-start", ready);
     btn.classList.toggle("btn-config", !ready);
@@ -5657,31 +5730,110 @@
     );
   }
 
-  async function checklistPfHoldSet(side, on) {
-    if (side !== "L" && side !== "R") return;
-    if (on) {
-      if (checklistPfHoldSide && checklistPfHoldSide !== side) {
-        await checklistPfHoldSet(checklistPfHoldSide, false);
-      }
-      checklistPfHoldSide = side;
-    } else if (checklistPfHoldSide === side) {
-      checklistPfHoldSide = null;
-    }
-    document.querySelectorAll("[data-check-pf-hold]").forEach(function (btn) {
-      setButtonOn(
-        btn,
-        btn.getAttribute("data-check-pf-hold") === checklistPfHoldSide
-      );
-    });
+  function pfHoldSide(btn) {
+    return btn.getAttribute("data-pf-hold") || btn.getAttribute("data-check-pf-hold");
+  }
+
+  function paintPfManualButton(btn) {
+    const side = pfHoldSide(btn);
+    if (side !== "R" && side !== "L") return;
+    const status = pfManualStatus[side];
+    if (!btn.dataset.pfHoldLabel) btn.dataset.pfHoldLabel = btn.textContent;
+    const active = status === "on" || status === "releasing";
+    setButtonOn(btn, active);
+    btn.setAttribute("aria-busy", status === "starting" || status === "releasing" ? "true" : "false");
+    if (status === "unknown") btn.setAttribute("aria-pressed", "mixed");
+    const suffix = status === "unknown" ? " (parada sin confirmar)" :
+      status === "releasing" ? " (soltando…)" : status === "starting" ? " (activando…)" : "";
+    const label = btn.dataset.pfHoldLabel + suffix;
+    if (btn.textContent !== label) btn.textContent = label;
+  }
+
+  function setPfManualStatus(side, status) {
+    pfManualStatus[side] = status;
+    document.querySelectorAll(PF_HOLD_SELECTOR).forEach(paintPfManualButton);
+  }
+
+  async function postPfManual(side, on, renew) {
+    const controller = new AbortController();
+    const timeout = setTimeout(function () { controller.abort(); }, 1000);
+    const body = {op: "set_force_feed", side: side, on: on};
+    if (renew) body.renew = true;
     try {
-      await fetch("/api/prefeeder/cmd", {
+      const response = await fetch("/api/prefeeder/cmd", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ op: "set_force_feed", side: side, on: !!on }),
+        body: JSON.stringify(body),
+        signal: controller.signal,
+        keepalive: !on,
       });
-    } catch (err) {
-      /* sin servidor */
+      const data = await response.json();
+      if (!response.ok || data.ok !== true || data.op !== body.op ||
+          data.side !== side || data.on !== on) {
+        throw new Error(data.error || "El maestro no confirmó la orden.");
+      }
+    } finally {
+      clearTimeout(timeout);
     }
+  }
+
+  async function finishPfManualHold(hold) {
+    // Lock the gesture until OFF resolves so an old release cannot race a new start.
+    if (hold.finishing) return;
+    hold.finishing = true;
+    hold.wanted = false;
+    clearTimeout(hold.timer);
+    setPfManualStatus(hold.side, "releasing");
+    try {
+      await postPfManual(hold.side, false, false);
+      setPfManualStatus(hold.side, "");
+    } catch (err) {
+      setPfManualStatus(hold.side, "unknown");
+      const msg = "PreAlimentador " + hold.side + ": no se confirmó la orden de detener la alimentación manual.";
+      pushLocalEvent(msg, "error");
+      setPfHint(msg);
+    } finally {
+      if (pfManualHold === hold) pfManualHold = null;
+    }
+  }
+
+  async function renewPfManualHold(hold, renew) {
+    if (!hold.wanted || !hold.btn.isConnected || document.hidden || hold.btn.closest("[hidden]")) {
+      await finishPfManualHold(hold);
+      return;
+    }
+    hold.commandPending = true;
+    const startedAt = Date.now();
+    try {
+      await postPfManual(hold.side, true, renew);
+      if (hold.wanted) setPfManualStatus(hold.side, "on");
+    } catch (err) {
+      // Never re-arm automatically after a missed renewal or ambiguous reply.
+      if (hold.wanted) {
+        const msg = "PreAlimentador " + hold.side + ": " + (err.message || "no se confirmó alimentación manual.");
+        pushLocalEvent(msg, "error");
+        setPfHint(msg);
+      }
+      hold.wanted = false;
+    } finally {
+      hold.commandPending = false;
+    }
+    if (!hold.wanted) {
+      await finishPfManualHold(hold);
+      return;
+    }
+    hold.timer = setTimeout(function () {
+      renewPfManualHold(hold, true);
+    }, Math.max(0, PF_HOLD_RENEW_MS - (Date.now() - startedAt)));
+  }
+
+  function releasePfManualHold(ev) {
+    const hold = pfManualHold;
+    if (!hold || !hold.wanted || (ev && ev.pointerId !== hold.pointerId)) return;
+    hold.wanted = false;
+    clearTimeout(hold.timer);
+    setPfManualStatus(hold.side, "releasing");
+    if (!hold.commandPending) finishPfManualHold(hold);
   }
 
   function renderChecklist(state) {
@@ -5919,7 +6071,7 @@
         contAire.classList.remove("btn-config");
         actions.appendChild(contAire);
       } else {
-        const aireBtn = checkButton("Probar aire", "checklist_aire", busy);
+        const aireBtn = checkButton("Probar aire", "checklist_aire", busy || checklistAirPending);
         aireBtn.classList.add("checklist-aire-run");
         actions.appendChild(aireBtn);
       }
@@ -5933,10 +6085,10 @@
       hint.textContent =
         "Paso 4 de 6. Confirma la holgura en R y L (máx. " +
         ((meta && meta.holgura_limit_cm) || 17) +
-        " cm). Prealimenta si hace falta.";
+        " cm) y confirma material en ambas entradas. Prealimenta si hace falta.";
       step.appendChild(hint);
       step.appendChild(renderChecklistHolguraPanel(meta));
-      const contHolg = checkButton("Confirmo holgura", "checklist_holgura", true);
+      const contHolg = checkButton("Continuar", "checklist_holgura", true);
       contHolg.classList.add("checklist-continue");
       if (busy) contHolg.setAttribute("data-busy", "1");
       actions.appendChild(contHolg);
@@ -6075,9 +6227,7 @@
   function closeChecklist() {
     if (els.checklistModal) els.checklistModal.hidden = true;
     checklistViewKey = "";
-    if (checklistPfHoldSide) {
-      checklistPfHoldSet(checklistPfHoldSide, false);
-    }
+    releasePfManualHold();
     syncChecklistStepPolls(0);
     const title = document.getElementById("checklistModalTitle");
     if (title) title.textContent = "Revisión de arranque";
@@ -6376,39 +6526,37 @@
     });
   });
 
-  document.querySelectorAll("[data-pf-hold]").forEach(function (btn) {
-    const side = btn.getAttribute("data-pf-hold");
+  document.addEventListener("pointerdown", function (ev) {
+    const btn = ev.target.closest && ev.target.closest(PF_HOLD_SELECTOR);
+    if (!btn || btn.disabled || ev.button !== 0 || pfManualHold) return;
+    const side = pfHoldSide(btn);
     if (side !== "L" && side !== "R") return;
-    let held = false;
-    async function setForce(on) {
-      if (held === on) return;
-      held = on;
-      setButtonOn(btn, on);
-      try {
-        await fetch("/api/prefeeder/cmd", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ op: "set_force_feed", side: side, on: on }),
-        });
-      } catch (err) {
-        /* sin servidor */
-      }
+    ev.preventDefault();
+    try {
+      btn.setPointerCapture(ev.pointerId);
+    } catch (err) {
+      // Document-level pointerup/cancel and lease expiry still cover release.
     }
-    btn.addEventListener("pointerdown", function (ev) {
-      ev.preventDefault();
-      try {
-        btn.setPointerCapture(ev.pointerId);
-      } catch (e) {
-        /* ignore */
-      }
-      setForce(true);
+    const uncertainSide = ["R", "L"].find(function (key) {
+      return pfManualStatus[key] === "unknown";
     });
-    function release() {
-      setForce(false);
+    const hold = {side: uncertainSide || side, btn: btn, pointerId: ev.pointerId, wanted: true};
+    pfManualHold = hold;
+    if (uncertainSide) {
+      // This press confirms OFF only, not a restart after an uncertain release.
+      finishPfManualHold(hold);
+      return;
     }
-    btn.addEventListener("pointerup", release);
-    btn.addEventListener("pointercancel", release);
-    btn.addEventListener("lostpointercapture", release);
+    setPfManualStatus(side, "starting");
+    renewPfManualHold(hold, false);
+  });
+  ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (eventName) {
+    document.addEventListener(eventName, releasePfManualHold, true);
+  });
+  window.addEventListener("blur", function () { releasePfManualHold(); });
+  window.addEventListener("pagehide", function () { releasePfManualHold(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) releasePfManualHold();
   });
 
   document.querySelectorAll("[data-block]").forEach(function (container) {

@@ -2596,13 +2596,11 @@ _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
 _PF_FIELD_FAULTS = frozenset({"E093", "E095", "E096", "E098", "E099", "E100"})
 _PF_CYLINDER_CODES = frozenset({"E093", "E096"})
 _PF_WATCH_LOCK = threading.Lock()
-_RECOVERY_LINK_SOFT_RESET = frozenset({
-    "E017", "E018", "E019",
-    "E041", "E042", "E043",
-    "E070", "E071", "E072",
-    "E090", "E091", "E092",
-})
-_PF_MANUAL_HOLD = {"L": False, "R": False}
+# Los códigos secundarios no reemplazan el aviso original de la máquina.
+_RESET_SECONDARY_FAULTS: set[str] = set()  # protegido por _STATE_LOCK
+_PF_MANUAL_HOLD = {"L": 0.0, "R": 0.0}
+_PF_MANUAL_HOLD_S = 1.2
+_PF_MANUAL_COMMAND_S = 0.65
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
 _PF_UI_REFRESH_AT = 0.0
 _PLC_VALVES = ("holder", "encoder", "cutter_r", "cutter_l", "gripper")
@@ -2800,7 +2798,7 @@ def _open_prefeeder_serial_unlocked(port: str):
     raise OSError(f"No se pudo abrir {port}")
 
 
-def _send_prefeeder_serial(lines, *, force_reopen: bool = False):
+def _send_prefeeder_serial(lines, *, force_reopen: bool = False, deadline: float | None = None):
     port = _serial_port("prefeeder")
     if not port:
         return {
@@ -2821,6 +2819,8 @@ def _send_prefeeder_serial(lines, *, force_reopen: bool = False):
     global _prefeeder_serial, _PF_NEED_REOPEN
     try:
         with _prefeeder_serial_lock:
+            if deadline is not None and time.monotonic() >= deadline:
+                return {"sent": False, "replies": []}
             need_open = (
                 force_reopen
                 or _PF_NEED_REOPEN
@@ -2834,6 +2834,9 @@ def _send_prefeeder_serial(lines, *, force_reopen: bool = False):
             else:
                 ser = _prefeeder_serial
             for line in lines:
+                remaining = deadline - time.monotonic() if deadline is not None else _PF_SERIAL_REPLY_S
+                if remaining <= 0:
+                    return {"sent": False, "replies": []}
                 ser.write((line + "\n").encode("ascii", "replace"))
                 ser.flush()
                 try:
@@ -2841,7 +2844,7 @@ def _send_prefeeder_serial(lines, *, force_reopen: bool = False):
                 except (TypeError, json.JSONDecodeError):
                     expected_op = ""
                 if expected_op:
-                    got = _read_lines_until_op(ser, expected_op, _PF_SERIAL_REPLY_S)
+                    got = _read_lines_until_op(ser, expected_op, remaining)
                     replies.extend(got)
                     # Write “pasa” pero el handle está muerto tras Monitor Serial.
                     if not got:
@@ -3043,14 +3046,32 @@ def _prefeeder_clear_fault() -> bool:
     )
 
 
-def _prefeeder_set_force(side: str, on: bool) -> bool:
+def _prefeeder_set_force(
+    side: str, on: bool, *, renew: bool = False, deadline: float | None = None
+) -> bool:
     side = str(side or "").upper()
     if side not in ("L", "R"):
         return False
-    return _prefeeder_reply_ok(
-        _prefeeder_cmd({"op": "set_force_feed", "side": side, "on": bool(on)}),
-        "set_force_feed",
-    )
+    # El maestro anterior ignora renew y dejaría ON enclavado indefinidamente.
+    op = "set_force_feed_lease" if on else "set_force_feed"
+    payload = {"op": op, "side": side, "on": on}
+    if renew:
+        payload["renew"] = True
+    sent = _send_prefeeder_serial([_compact(payload)], deadline=deadline)
+    if sent.get("sent") is not True:
+        return False
+    for raw in reversed(sent.get("replies") or []):
+        try:
+            reply = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(reply, dict) and reply.get("op") == op:
+            return (
+                reply.get("ok") is True
+                and reply.get("side") == side
+                and reply.get("on") is on
+            )
+    return False
 
 
 def _prefeeder_side_idle_ok(block: dict | None) -> bool:
@@ -3149,6 +3170,8 @@ def _prefeeder_stop_now() -> None:
     """Frena alimentación manual y bloquea de inmediato."""
     if not _prefeeder_required():
         return
+    with _PF_MANUAL_HOLD_LOCK:
+        _PF_MANUAL_HOLD.update(L=0.0, R=0.0)
     _prefeeder_set_force("L", False)
     _prefeeder_set_force("R", False)
     _prefeeder_set_feed_lock(True)
@@ -4047,7 +4070,7 @@ def _recovery_lasers_clear_now() -> bool:
         block = mst.get("enc_" + side)
         if not isinstance(block, dict):
             return False
-        if block.get("laser") is True:
+        if block.get("laser") is not False:
             return False
     return True
 
@@ -4062,12 +4085,14 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
         if en_curso is None:
             en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
         if in_error or had_code:
+            _RESET_SECONDARY_FAULTS.update(error_codes.codes_from_text(msg) or [primary])
             need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
             if not in_error:
                 _MACHINE_STATE["estado"] = "error"
                 _MACHINE_STATE["estado_label"] = "Error"
             is_new = False
         else:
+            _RESET_SECONDARY_FAULTS.clear()
             need_recovery = True
             _MACHINE_STATE["post_error_purga"] = True
             _MACHINE_STATE["estado"] = "error"
@@ -4126,7 +4151,7 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
     # Relleno manual (force_feed): no enclavar HMI por cilindro abierto a propósito.
     if set(sig) <= _PF_CYLINDER_CODES:
         with _PF_MANUAL_HOLD_LOCK:
-            if _PF_MANUAL_HOLD["L"] or _PF_MANUAL_HOLD["R"]:
+            if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
                 return
     primary, msg = _machine_fault_message(sig)
     with _STATE_LOCK:
@@ -4134,6 +4159,7 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
         in_error = _MACHINE_STATE.get("estado") == "error"
         # Ya enclavado: no re-disparar el mismo evento.
         if existing or in_error:
+            _RESET_SECONDARY_FAULTS.update(sig)
             if not in_error and existing:
                 _MACHINE_STATE["estado"] = "error"
                 _MACHINE_STATE["estado_label"] = "Error"
@@ -6084,12 +6110,14 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
         need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
         # Error ya latched: no re-disparar (protege contra hilos concurrentes).
         if had_code:
+            _RESET_SECONDARY_FAULTS.update(error_codes.codes_from_text(msg) or [code])
             if not in_error:
                 _MACHINE_STATE["estado"] = "error"
                 _MACHINE_STATE["estado_label"] = "Error"
                 _MACHINE_STATE["ciclo_en_curso"] = True
             keep_existing = existing_code
         else:
+            _RESET_SECONDARY_FAULTS.clear()
             keep_lot = bool(_LOT.get("active") or _LOT.get("tray_wait") or was_en_curso)
             freeze_s = None
             if keep_lot and _PIECE_TICK0 is not None:
@@ -8725,12 +8753,44 @@ def _cycle_reset_error() -> tuple[bool, str]:
         _push_event("Reset — holder y pieza liberados; sigue la recuperación.")
         return True, ""
 
-    # Error de COM/enlace: no pedir pulso/status al módulo caído.
-    if (code in _RECOVERY_LINK_SOFT_RESET) or (not code and _MACHINE_STATE.get("estado") == "error"):
-        _pf_last_fault_sig = ()
-        _PF_ERROR_LATCH = False
-        if code in _RECOVERY_LINK_SOFT_RESET:
-            _push_event("Reset — error de enlace limpiado; sigue la recuperación.")
+    # El reset de enlace no ordena movimiento ni consulta al módulo caído.
+    # Si hay otro fallo físico/indeterminado conocido, conserva la ruta normal.
+    primary_codes = set(error_codes.codes_from_text(code or rec_now.get("code") or ""))
+    known_codes = set(primary_codes)
+    for text in (msg_now, rec_now.get("code"), rec_now.get("mensaje")):
+        known_codes.update(error_codes.codes_from_text(text or ""))
+    pf_field_codes = set(_prefeeder_fault_codes_active(_PF_CACHED_STATUS)) & _PF_FIELD_FAULTS
+    with _STATE_LOCK:
+        known_codes.update(_RESET_SECONDARY_FAULTS)
+        known_codes.update(pf_field_codes)
+        communication_only = bool(primary_codes) and all(
+            error_codes.CLASSIFICATION.get(c) == "Comunicación" for c in known_codes
+        )
+        communication_only = communication_only and not rec_now.get("kind")
+        if communication_only:
+            # No quitar el latch mientras un worker todavía lo usa para abortar.
+            if _cycle_thread_alive():
+                return False, "El ciclo está terminando de detenerse. Vuelve a pulsar Reset."
+            current_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+            if current_code != code or _MACHINE_STATE.get("estado") != "error":
+                return False, "Cambió la falla activa. Revisa el aviso antes de Reset."
+            keep = _keep_lot()
+            _MACHINE_STATE.update(
+                estado="paused" if keep else "idle",
+                estado_label="En pausa" if keep else "En espera",
+                mensaje="Falla de comunicación restablecida. Verifica la conexión antes de continuar.",
+                ciclo_error="",
+                ciclo_en_curso=keep,
+                post_error_purga=False,
+                recovery=_recovery_blank(),
+            )
+            _RESET_SECONDARY_FAULTS.clear()
+    if communication_only:
+        _feed_prime_clear()
+        _andon_publish_from_state()
+        _push_event("Reset — falla de comunicación limpiada, sin reanudar.")
+        return True, ""
+    if not known_codes and not code and _MACHINE_STATE.get("estado") == "error":
         return _finish_reset_to_purge(_keep_lot())
 
     # Pulso GPIO Reset PLC (borrar fallos) antes de validar condiciones físicas.
@@ -8738,12 +8798,7 @@ def _cycle_reset_error() -> tuple[bool, str]:
         sent = _cycle_plc_send({"op": "reset"})
         if not sent.get("sent"):
             fail_code = str(sent.get("code") or "E019")
-            # Si el pulso falla por COM, no dejar al operador atrapado.
-            if fail_code in _RECOVERY_LINK_SOFT_RESET:
-                _pf_last_fault_sig = ()
-                _PF_ERROR_LATCH = False
-                _push_event("Reset — sin respuesta PLC; se continúa la recuperación.")
-                return _finish_reset_to_purge(_keep_lot())
+            # Una falla física no se da por liberada si el PLC no confirmó el reset.
             return False, error_codes.format_message(fail_code)
         _plc_wait_ready(1.5)
 
@@ -10656,7 +10711,10 @@ def _checklist_holgura_sides_ok(status: dict | None) -> tuple[bool, str]:
     for side in ("R", "L"):
         block = status.get(side)
         sensors = block.get("sensors") if isinstance(block, dict) else None
-        if not (isinstance(sensors, dict) and sensors.get("holgura") is True):
+        if not (
+            isinstance(block, dict) and block.get("online") is True
+            and isinstance(sensors, dict) and sensors.get("holgura") is True
+        ):
             missing.append(side)
     if missing:
         return False, "Holgura sin detección en " + "/".join(missing) + "."
@@ -10666,14 +10724,21 @@ def _checklist_holgura_sides_ok(status: dict | None) -> tuple[bool, str]:
 def _checklist_holgura(_data=None) -> tuple[bool, str]:
     if _checklist_now().get("paso") != 4:
         return False, "La confirmación de holgura no corresponde a este paso."
-    if _prefeeder_required():
-        st = _prefeeder_refresh_cache() or _PF_CACHED_STATUS
-        ok_h, err_h = _checklist_holgura_sides_ok(st)
-        if not ok_h:
-            return False, err_h
-    _checklist_update(paso=5)
-    _push_event("Holgura confirmada por el operador.")
-    return True, "Holgura confirmada."
+    if not _prefeeder_required():
+        return False, "Sin COM del PreAlimentador."
+    ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
+    if not ok_h:
+        return False, err_h
+    if _material_motion_sides_on() != "LR":
+        return False, "Confirma presencia de material en ambas entradas (R/L)."
+    with _STATE_LOCK:
+        ch = dict(_MACHINE_STATE.get("checklist") or {})
+        if ch.get("paso") != 4:
+            return False, "La confirmación de holgura no corresponde a este paso."
+        ch["paso"] = 5
+        _MACHINE_STATE["checklist"] = ch
+    _push_event("Holgura y material confirmados en ambos lados.")
+    return True, "Holgura y material confirmados."
 
 
 def _checklist_actuadores_reset_progress() -> None:
@@ -12234,21 +12299,19 @@ def _encoder_from_status(replies):
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") != "status":
+        if not isinstance(msg, dict) or msg.get("op") != "status":
             continue
         for side in ("R", "L"):
             block = msg.get("enc_" + side)
             if not isinstance(block, dict):
+                reading[side] = None
                 continue
-            item = {}
-            if "laser" in block:
-                item["laser"] = bool(block.get("laser"))
-            if "material" in block:
-                item["material"] = bool(block.get("material"))
-            if "material_event" in block:
-                item["material_event"] = bool(block.get("material_event"))
-            if item:
-                reading[side] = item
+            item = {
+                key: block[key]
+                for key in ("laser", "material", "material_event")
+                if type(block.get(key)) is bool
+            }
+            reading[side] = item or None
     return reading
 
 
@@ -12635,31 +12698,48 @@ def prefeeder_status():
 
 @app.route("/api/prefeeder/cmd", methods=["POST"])
 def prefeeder_cmd():
-    body = request.get_json(silent=True) or {}
-    op = str(body.get("op") or "").strip()
-    if op == "set_force_feed":
-        side = str(body.get("side") or "").upper()
-        on = bool(body.get("on"))
-        if side not in ("L", "R"):
-            return jsonify({"ok": False, "error": "Lado no reconocido."}), 400
-        if not _prefeeder_required():
-            return jsonify({"ok": False, "error": "Sin COM del PreAlimentador."}), 400
-        ok = _prefeeder_set_force(side, on)
-        if ok:
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("op") != "set_force_feed":
+        return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
+    side = str(body.get("side") or "").upper()
+    on = body.get("on")
+    renew = body.get("renew", False)
+    if side not in ("L", "R") or type(on) is not bool or type(renew) is not bool or (renew and not on):
+        return jsonify({"ok": False, "error": "Orden de alimentación manual inválida."}), 400
+    if not _prefeeder_required():
+        return jsonify({"ok": False, "error": "Sin COM del PreAlimentador."}), 400
+    started = time.monotonic()
+    if not on:
+        with _PF_MANUAL_HOLD_LOCK:
+            _PF_MANUAL_HOLD[side] = 0.0
+    ok = _prefeeder_set_force(
+        side, on, renew=renew, deadline=started + _PF_MANUAL_COMMAND_S if on else None,
+    )
+    if not ok:
+        with _PF_MANUAL_HOLD_LOCK:
+            _PF_MANUAL_HOLD[side] = 0.0
+        return jsonify({"ok": False, "error": "El PreAlimentador no confirmó la orden."}), 503
+    with _PF_MANUAL_HOLD_LOCK:
+        if on:
+            _PF_MANUAL_HOLD[side] = started + _PF_MANUAL_HOLD_S
+        any_hold = any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values())
+    if not on and not any_hold:
+        def after_release():
             with _PF_MANUAL_HOLD_LOCK:
-                _PF_MANUAL_HOLD[side] = on
-                any_hold = _PF_MANUAL_HOLD["L"] or _PF_MANUAL_HOLD["R"]
-            if not on and not any_hold:
-                with _STATE_LOCK:
-                    in_cycle = bool(_MACHINE_STATE.get("ciclo_en_curso"))
-                    running = _MACHINE_STATE.get("estado") == "running"
-                    rutina = bool(_MACHINE_STATE.get("rutina"))
-                if not in_cycle and not running and not rutina:
-                    _prefeeder_set_feed_lock(True)
-                # Al soltar el relleno: si el cilindro sigue abierto, evaluar error.
-                _prefeeder_watch_once()
-        return jsonify({"ok": ok, "op": op, "side": side, "on": on})
-    return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
+                if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
+                    return
+            with _STATE_LOCK:
+                busy = (
+                    bool(_MACHINE_STATE.get("ciclo_en_curso"))
+                    or _MACHINE_STATE.get("estado") == "running"
+                    or bool(_MACHINE_STATE.get("rutina"))
+                )
+            if not busy:
+                _prefeeder_set_feed_lock(True)
+            _prefeeder_watch_once()
+        threading.Thread(target=after_release, daemon=True).start()
+    return jsonify({"ok": True, "op": "set_force_feed", "side": side, "on": on})
+
 
 
 @app.route("/api/serial", methods=["GET", "POST"])
@@ -12886,6 +12966,8 @@ def _action_rejected(err: str):
             head = (err.split(maxsplit=1)[0] if err else "") or ""
             if len(head) >= 4 and head[0] == "E" and head[1:].isdigit():
                 code = head
+                with _STATE_LOCK:
+                    _RESET_SECONDARY_FAULTS.clear()
                 _recovery_begin(code, err)
                 _set_machine_ui(
                     estado="error",

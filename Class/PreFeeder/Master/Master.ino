@@ -5,9 +5,11 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <esp_random.h>
 #include "config.h"
 #include "page.h"
 #include "../ErrorCode.h"
+#include "../ForceFeedLease.h"
 
 struct SideLive {
   PfSideParams cfg;
@@ -18,7 +20,9 @@ struct SideLive {
   bool cylinder = false;
   bool holgura = false;
   bool tension = false;
-  bool forceFeed = false;
+  ForceFeedLease forceFeed;
+  uint32_t forceLinkId = 0;
+  uint32_t forceLinkAt = 0;
   bool clearFault = false;  // pulso one-shot hacia el lado (Reset HMI)
 };
 
@@ -29,6 +33,25 @@ static uint32_t wifiRetryAt = 0;
 static bool gFeedLock = true;
 static SideLive liveL;
 static SideLive liveR;
+
+static bool forceLinkFresh(const SideLive& live, uint32_t now) {
+  return wifiUp && live.forceLinkId && (now - live.forceLinkAt < PF_FORCE_CONFIG_GAP_MS);
+}
+
+static uint32_t remainingForceFeed(const SideLive& live, uint32_t now) {
+  return forceLinkFresh(live, now) ? live.forceFeed.remaining(now) : 0;
+}
+
+static void expireForceFeed(SideLive& live, uint32_t now) {
+  if (!forceLinkFresh(live, now)) live.forceLinkId = 0;
+  if (!remainingForceFeed(live, now)) live.forceFeed.cancel();
+}
+
+static uint32_t newForceId(uint32_t previous) {
+  uint32_t id;
+  do { id = esp_random(); } while (!id || id == previous);
+  return id;
+}
 
 static SideLive* sideLive(char side) {
   if (side == 'L' || side == 'l') return &liveL;
@@ -123,7 +146,7 @@ static void appendCfg(String& j, const PfSideParams& c) {
   j += "}";
 }
 
-static String slaveConfigJson(SideLive& live) {
+static String slaveConfigJson(SideLive& live, uint32_t now) {
   String j;
   j.reserve(340);
   j += "{";
@@ -131,7 +154,12 @@ static String slaveConfigJson(SideLive& live) {
   j += ",\"feed_lock\":";
   j += gFeedLock ? "true" : "false";
   j += ",\"force_feed\":";
-  j += live.forceFeed ? "true" : "false";
+  const uint32_t remaining = remainingForceFeed(live, now);
+  j += remaining ? "true" : "false";
+  j += ",\"force_feed_id\":";
+  j += String(remaining ? live.forceFeed.id : 0);
+  j += ",\"force_feed_ms\":";
+  j += String(remaining);
   j += ",\"clear_fault\":";
   j += live.clearFault ? "true" : "false";
   // One-shot: se entrega en este GET y se apaga.
@@ -191,7 +219,7 @@ static void appendSide(String& j, const char* name, const SideLive& s, uint32_t 
   j += "},";
   appendCfg(j, s.cfg);
   j += ",\"force_feed\":";
-  j += s.forceFeed ? "true" : "false";
+  j += remainingForceFeed(s, now) ? "true" : "false";
   j += "}";
 }
 
@@ -356,7 +384,22 @@ static void handleConfigGet() {
     server.send(404, "text/plain", "side");
     return;
   }
-  server.send(200, "application/json", slaveConfigJson(*live));
+  const uint32_t now = millis();
+  expireForceFeed(*live, now);
+  uint32_t linkId = 0;
+  if (server.hasArg("force_link")) {
+    const String key = server.arg("force_link");
+    char* end = nullptr;
+    if (key.length() && key[0] >= '0' && key[0] <= '9') {
+      const unsigned long value = strtoul(key.c_str(), &end, 10);
+      if (end && !*end) linkId = (uint32_t)value;
+    }
+  }
+  // Cambio de enlace o firmware antiguo: una sesión nueva nunca retoma JOG.
+  if (linkId != live->forceLinkId || !linkId) live->forceFeed.cancel();
+  live->forceLinkId = linkId;
+  live->forceLinkAt = now;
+  server.send(200, "application/json", slaveConfigJson(*live, now));
 }
 
 static void replySetFeedLockSerial(const String& body) {
@@ -367,28 +410,53 @@ static void replySetFeedLockSerial(const String& body) {
   Serial.println(F("}"));
 }
 
-static void replySetForceSerial(const String& body) {
+static void printForceReply(const char* op, bool ok, char side, bool on) {
+  Serial.print(F("{\"op\":\""));
+  Serial.print(op);
+  Serial.print(ok ? F("\",\"ok\":true") : F("\",\"ok\":false"));
+  if (ok) {
+    Serial.print(F(",\"side\":\""));
+    Serial.print(side);
+    Serial.print(F("\",\"on\":"));
+    Serial.print(on ? "true" : "false");
+  }
+  Serial.println(F("}"));
+}
+
+static void replySetForceSerial(const String& body, bool leased) {
+  const char* op = leased ? "set_force_feed_lease" : "set_force_feed";
   char side = 0;
   if (!jsonSide(body, side)) {
-    Serial.println(F("{\"op\":\"set_force_feed\",\"ok\":false}"));
+    printForceReply(op, false, 0, false);
     return;
   }
   SideLive* live = sideLive(side);
   if (!live) {
-    Serial.println(F("{\"op\":\"set_force_feed\",\"ok\":false}"));
+    printForceReply(op, false, 0, false);
     return;
   }
   bool on = false;
-  if (!jsonBool(body, "on", on)) {
-    Serial.println(F("{\"op\":\"set_force_feed\",\"ok\":false}"));
+  // An old host cannot begin an unrenewed hold. OFF remains compatible.
+  if (!jsonBool(body, "on", on) || (on && !leased)) {
+    printForceReply(op, false, 0, false);
     return;
   }
-  live->forceFeed = on;
-  Serial.print(F("{\"op\":\"set_force_feed\",\"ok\":true,\"side\":\""));
-  Serial.print(side);
-  Serial.print(F("\",\"on\":"));
-  Serial.print(on ? "true" : "false");
-  Serial.println(F("}"));
+  bool renew = false;
+  jsonBool(body, "renew", renew);
+  const uint32_t now = millis();
+  expireForceFeed(*live, now);
+  if (!on) {
+    live->forceFeed.cancel();
+  } else if (!sideOnline(*live, now) || !forceLinkFresh(*live, now) ||
+             (renew && !remainingForceFeed(*live, now))) {
+    live->forceFeed.cancel();
+    printForceReply(op, false, 0, false);
+    return;
+  } else {
+    const uint32_t id = renew ? live->forceFeed.id : newForceId(live->forceFeed.id);
+    live->forceFeed.begin(id, now, PF_FORCE_MASTER_MS);
+  }
+  printForceReply(op, true, side, on);
 }
 
 static void replyClearFaultSerial() {
@@ -458,7 +526,11 @@ static void handleSerialLine(char* line) {
     return;
   }
   if (strstr(line, "\"op\":\"set_force_feed\"")) {
-    replySetForceSerial(String(line));
+    replySetForceSerial(String(line), false);
+    return;
+  }
+  if (strstr(line, "\"op\":\"set_force_feed_lease\"")) {
+    replySetForceSerial(String(line), true);
     return;
   }
   if (strstr(line, "\"op\":\"clear_fault\"")) {
@@ -505,8 +577,11 @@ void setup() {
 }
 
 void loop() {
+  wifiPoll();
+  const uint32_t now = millis();
+  expireForceFeed(liveL, now);
+  expireForceFeed(liveR, now);
   pollSerial();
   server.handleClient();
-  wifiPoll();
   delay(2);
 }

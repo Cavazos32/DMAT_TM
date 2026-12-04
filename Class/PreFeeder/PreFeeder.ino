@@ -3,9 +3,11 @@
 
 #include "config.h"
 #include "ErrorCode.h"
+#include "ForceFeedLease.h"
 #include <HTTPClient.h>
 #include "MotorControl.h"
 #include <WiFi.h>
+#include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -35,8 +37,29 @@ static SemaphoreHandle_t paramMux = nullptr;
 static bool gFeedLock = true;
 static volatile bool gCfgPollUrgent = false;
 static volatile bool gClearFaultReq = false;  // pulso desde maestro / Reset HMI
-static bool gForceFeed = false;  // HMI / maestro (set_force_feed)
+static ForceFeedLease gForceFeed;  // HMI / maestro (set_force_feed)
+static portMUX_TYPE gForceFeedMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t gForceLinkId = 0;  // Solo netTask; cambia si se interrumpe la comunicación.
 static bool gJogBtn = false;     // Botón físico JOG - L / JOG - R
+
+static bool remoteForceFeedActive() {
+  portENTER_CRITICAL(&gForceFeedMux);
+  const bool active = gForceFeed.remaining(millis()) != 0;
+  if (!active) gForceFeed.cancel();
+  portEXIT_CRITICAL(&gForceFeedMux);
+  return active;
+}
+
+static void cancelRemoteForceFeed() {
+  portENTER_CRITICAL(&gForceFeedMux);
+  gForceFeed.cancel();
+  portEXIT_CRITICAL(&gForceFeedMux);
+}
+
+static void invalidateForceFeedLink() {
+  cancelRemoteForceFeed();
+  gForceLinkId = 0;
+}
 
 static FeedParams paramsNow() {
   FeedParams p = gFeed;
@@ -112,9 +135,20 @@ static bool holguraStableOn = false;
 static bool sensorsReady = false;
 // Flanco de tensión (ISR) vs nivel actual (poll). El evento no se limpia en tryClearFault.
 static volatile bool gTensionRiseEvt = false;
+static portMUX_TYPE gTensionMux = portMUX_INITIALIZER_UNLOCKED;
 
 static void IRAM_ATTR onTensionRise() {
+  portENTER_CRITICAL_ISR(&gTensionMux);
   gTensionRiseEvt = true;
+  portEXIT_CRITICAL_ISR(&gTensionMux);
+}
+
+static bool takeTensionRise() {
+  portENTER_CRITICAL(&gTensionMux);
+  const bool captured = gTensionRiseEvt;
+  gTensionRiseEvt = false;
+  portEXIT_CRITICAL(&gTensionMux);
+  return captured;
 }
 
 static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
@@ -122,10 +156,13 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
     pinMode(PIN_CYLINDER, INPUT_PULLDOWN);
     pinMode(PIN_HOLGURA, INPUT_PULLUP);
     pinMode(PIN_TENSION, INPUT_PULLUP);
-    // Entrada ya activa al arrancar: RISING no dispara; sembrar el evento.
-    if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL)
-      gTensionRiseEvt = true;
     attachInterrupt(digitalPinToInterrupt(PIN_TENSION), onTensionRise, RISING);
+    // Entrada ya activa al arrancar: RISING no dispara; sembrar el evento.
+    if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL) {
+      portENTER_CRITICAL(&gTensionMux);
+      gTensionRiseEvt = true;
+      portEXIT_CRITICAL(&gTensionMux);
+    }
     sensorsReady = true;
   }
 
@@ -191,9 +228,9 @@ static void stopFeederDemand() {
   resetHolguraFeedState();
 }
 
-// HMI (gForceFeed) y botón físico (gJogBtn) son OR: soltar uno no corta si el otro sigue activo.
+// HMI y botón físico son OR: soltar uno no corta si el otro sigue activo.
 static bool forceFeedActive() {
-  return gForceFeed || gJogBtn;
+  return remoteForceFeedActive() || gJogBtn;
 }
 
 static bool feedMayRun() {
@@ -346,15 +383,6 @@ static void FeedingMode(uint32_t nowMs) {
     holguraOffStoppedSinceMs = 0;
   }
 
-  // Consumir flanco tras tryClearFault para no perder un pulso que coincida con Reset.
-  bool tensionRise = false;
-  noInterrupts();
-  if (gTensionRiseEvt) {
-    gTensionRiseEvt = false;
-    tensionRise = true;
-  }
-  interrupts();
-
   // Iniciar (feed_lock off): reintenta alimentación tras empty-idle.
   if (gFeedLockPrev && !gFeedLock) {
     gEmptyIdle = false;
@@ -366,18 +394,29 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
   }
-  // Límite de tensión: flanco ISR (pulso corto) o nivel ya activo (arranque / sostenido).
-  if (fault == FAULT_NONE && (tensionRise || s.tensionOn)) {
+  // Consumir solo cuando se puede registrar, después de Reset y de priorizar cilindro.
+  // Otro fault no descarta un pulso breve aunque el pin ya no esté activo.
+  if (fault == FAULT_NONE && (takeTensionRise() || s.tensionOn)) {
     enterFault(FAULT_TENSION);
   }
 
   // JOG (HMI o botón).
-  if (forceFeedActive()) {
+  static bool wasRemoteForceFeed = false;
+  const bool remote = remoteForceFeedActive();
+  if (remote || gJogBtn) {
+    wasRemoteForceFeed = remote;
     gEmptyIdle = false;
     holguraOffSinceMs = 0;
     feederDemand = true;
     FeedMotor(p.rpm);
     MotorPuller(p.pullerRpm);
+    return;
+  }
+  if (wasRemoteForceFeed) {
+    // No heredar la demanda de la HMI al vencer su concesión o recibir OFF.
+    wasRemoteForceFeed = false;
+    stopFeederDemand();
+    applyFeedOutputs(p);
     return;
   }
 
@@ -510,7 +549,16 @@ static String cfgJsonSlice(const String& body) {
   return body;
 }
 
-static void applyConfigJson(const String& body) {
+static uint32_t configUInt(const String& body, const char* key) {
+  const String needle = String("\"") + key + "\":";
+  const int at = body.indexOf(needle);
+  if (at < 0) return 0;
+  const char* start = body.c_str() + at + needle.length();
+  if (*start < '0' || *start > '9') return 0;
+  return (uint32_t)strtoul(start, nullptr, 10);
+}
+
+static void applyConfigJson(const String& body, uint32_t requestedAt) {
   const String cfg = cfgJsonSlice(body);
   FeedParams next = paramsNow();
   float v = 0;
@@ -520,9 +568,16 @@ static void applyConfigJson(const String& body) {
   if (jsonNum(cfg, "on_s", v)) next.onSec = v;
   bool bit = false;
   if (jsonBoolCfg(body, "feed_lock", bit)) gFeedLock = bit;
-  if (jsonBoolCfg(body, "force_feed", bit)) {
-    if (bit != gForceFeed) gCfgPollUrgent = true;
-    gForceFeed = bit;
+  const bool remote = jsonBoolCfg(body, "force_feed", bit) && bit;
+  const uint32_t forceId = remote ? configUInt(body, "force_feed_id") : 0;
+  const uint32_t forceMs = remote ? configUInt(body, "force_feed_ms") : 0;
+  const uint32_t now = millis();
+  portENTER_CRITICAL(&gForceFeedMux);
+  const bool wasActive = gForceFeed.remaining(now) != 0;
+  const bool active = gForceFeed.receive(forceId, forceMs, requestedAt, now);
+  portEXIT_CRITICAL(&gForceFeedMux);
+  if (active != wasActive) {
+    gCfgPollUrgent = true;
   }
   if (jsonBoolCfg(body, "clear_fault", bit) && bit) {
     gClearFaultReq = true;
@@ -574,15 +629,19 @@ static bool httpGetConfig() {
   HTTPClient http;
   http.setConnectTimeout(600);
   http.setTimeout(800);
-  const String url = String("http://") + PF_MASTER_HOST + PF_HTTP_CONFIG + "?side=" + PF_SIDE_TAG;
+  while (!gForceLinkId) gForceLinkId = esp_random();
+  const String url = String("http://") + PF_MASTER_HOST + PF_HTTP_CONFIG + "?side=" + PF_SIDE_TAG
+                   + "&force_link=" + String(gForceLinkId);
+  const uint32_t requestedAt = millis();
   if (!http.begin(url)) return false;
   const int code = http.GET();
   String body;
   if (code == 200) body = http.getString();
   http.end();
   if (code != 200) return false;
-  applyConfigJson(body);
-  return true;
+  const bool timely = millis() - requestedAt < PF_FORCE_CONFIG_GAP_MS;
+  applyConfigJson(body, requestedAt);
+  return timely;
 }
 
 static void netTask(void*) {
@@ -616,12 +675,14 @@ static void netTask(void*) {
           }
         }
       }
-      const bool quickCfg = gForceFeed || gCfgPollUrgent;
+      const bool quickCfg = remoteForceFeedActive() || gCfgPollUrgent;
       if (gCfgPollUrgent) gCfgPollUrgent = false;
       if (quickCfg || (int32_t)(now - nextCfgMs) >= 0) {
         nextCfgMs = now + (quickCfg ? 40u : 80u);
-        httpGetConfig();
+        if (!httpGetConfig()) invalidateForceFeedLink();
       }
+    } else {
+      invalidateForceFeedLink();
     }
     vTaskDelay(pdMS_TO_TICKS(40));
   }

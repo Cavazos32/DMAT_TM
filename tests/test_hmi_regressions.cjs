@@ -1,0 +1,178 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { test } = require("node:test");
+
+const source = fs.readFileSync(path.join(__dirname, "../static/js/main.js"), "utf8");
+function extract(name) {
+  const pattern = new RegExp("^  (?:async )?function " + name + "\\(", "m");
+  const start = source.search(pattern);
+  assert.notEqual(start, -1, name);
+  const end = source.indexOf("\n  }", start);
+  assert.notEqual(end, -1, name);
+  return source.slice(start, end + 4);
+}
+function load(names, values) {
+  return vm.createContext(values), vm.runInContext(names.map(extract).join("\n"), values), values;
+}
+
+test("Motion unavailable, stale or malformed cannot confirm lasers off", async function () {
+  const btn = { disabled: false };
+  const ledR = { classList: { toggle() {} } };
+  const ledL = { classList: { toggle() {} } };
+  let now = 5000;
+  const context = load([
+    "setRecoverySensorEl", "validMotionEncoder", "readSensorValue",
+    "recoveryLasersClear", "syncRecoveryLaserReading", "pollRecoverySensors",
+  ], {
+    SENSOR_MAX_AGE_MS: 1500,
+    Date: { now: () => now },
+    els: {
+      recoveryModal: { hidden: false, dataset: { sensorMode: "laser" } },
+      recoverySensors: { hidden: false },
+      recoverySensorR: ledR,
+      recoverySensorL: ledL,
+      recoveryActions: { querySelector: () => btn },
+    },
+    recoveryViewKey: "piezas",
+    recoveryPollBusy: false,
+    recoveryMotionReading: null,
+    readMotionStatus: async () => context.result,
+  });
+  context.result = {ok: true, sent: false, encoder: { R: null, L: null }};
+  await context.pollRecoverySensors();
+  assert.equal(ledR.textContent, "Sin lectura");
+  assert.equal(ledL.textContent, "Sin lectura");
+  assert.equal(btn.disabled, true);
+
+  context.result = {ok: true, sent: true, encoder: { R: {laser: false}, L: {laser: 0} }};
+  await context.pollRecoverySensors();
+  assert.equal(btn.disabled, true);
+  assert.equal(ledL.textContent, "Sin lectura");
+
+  context.result.encoder.L.laser = false;
+  await context.pollRecoverySensors();
+  assert.equal(btn.disabled, false);
+  assert.equal(ledL.textContent, "Apagado");
+
+  now += 1500;
+  context.syncRecoveryLaserReading();
+  assert.equal(btn.disabled, true);
+  assert.equal(ledL.textContent, "Sin lectura");
+});
+
+test("late state sample cannot overwrite action result or newer state sample", async function () {
+  const replies = [];
+  const received = [];
+  const reply = (estado) => ({json: async () => ({ok: true, estado})});
+  const context = load(["fetchState"], {
+    actionStateGeneration: 0,
+    requestedStatePoll: 0,
+    appliedStatePoll: 0,
+    fetch: () => new Promise((resolve) => replies.push(resolve)),
+    applyState: (data) => received.push(data.estado),
+    pushLocalEvent() {},
+  });
+
+  const earlier = context.fetchState();
+  // Model applyState's generation bump and committing the POST result.
+  context.actionStateGeneration += 1;
+  context.applyState({estado: "running"});
+  replies.shift()(reply("idle"));
+  await earlier;
+  assert.deepEqual(received, ["running"]);
+
+  const poll1 = context.fetchState();
+  const poll2 = context.fetchState();
+  const first = replies.shift();
+  replies.shift()(reply("paused"));
+  await poll2;
+  first(reply("idle"));
+  await poll1;
+  assert.deepEqual(received, ["running", "paused"]);
+});
+
+test("checklist requires each of the four actual, valid sensor readings", function () {
+  const context = load(["readSensorValue", "checklistHolguraReady"], {
+    SENSOR_MAX_AGE_MS: 1500,
+    Date: { now: () => 5000 },
+    checklistMotionReading: {at: 5000, encoder: {R: {material: true}, L: {material: true}}},
+  });
+  const pf = {R: {online: true, sensors: {holgura: true}}, L: {online: true, sensors: {holgura: true}}};
+  assert.equal(context.checklistHolguraReady(pf), true);
+  for (const side of ["R", "L"]) {
+    pf[side].sensors.holgura = false;
+    assert.equal(context.checklistHolguraReady(pf), false);
+    pf[side].sensors.holgura = true;
+    context.checklistMotionReading.encoder[side].material = null;
+    assert.equal(context.checklistHolguraReady(pf), false);
+    context.checklistMotionReading.encoder[side].material = true;
+  }
+  pf.L.online = false;
+  assert.equal(context.checklistHolguraReady(pf), false);
+  pf.L.online = true;
+  context.checklistMotionReading.at = 3000;
+  assert.equal(context.checklistHolguraReady(pf), false);
+});
+
+test("air-test failure clears pending lock and retains visible error", async function () {
+  let resolveAction;
+  let renders = 0;
+  const live = {textContent: ""};
+  const btn = { disabled: false };
+  const state = {checklist: {paso: 3}};
+  const vmData = load(["runChecklistAirTest", "checklistLiveText"], {
+    checklistAirPending: false,
+    checklistAirError: "",
+    checklistViewKey: "air",
+    lastChecklistState: state,
+    document: { getElementById: () => live },
+    sendAction: () => new Promise((resolve) => { resolveAction = resolve; }),
+    renderChecklist: () => { renders++; },
+  });
+  const action = vmData.runChecklistAirTest(btn, {});
+  assert.equal(btn.disabled, true);
+  assert.equal(vmData.checklistAirPending, true);
+  resolveAction({ok: false, error: "Sin conexión"});
+  await action;
+  assert.equal(vmData.checklistAirPending, false);
+  assert.equal(vmData.checklistViewKey, "");
+  assert.equal(renders, 1);
+  assert.equal(vmData.checklistLiveText(state), "Sin conexión");
+});
+
+test("manual release waits for outstanding ON and failed OFF stays unconfirmed", async function () {
+  const requests = [];
+  const statuses = [];
+  let completeOn;
+  const context = load(["renewPfManualHold", "releasePfManualHold", "finishPfManualHold"], {
+    pfManualHold: null,
+    PF_HOLD_RENEW_MS: 250,
+    Date,
+    document: {hidden: false},
+    clearTimeout() {},
+    setTimeout: () => assert.fail("Release must not schedule another renewal"),
+    setPfManualStatus: (_, status) => statuses.push(status),
+    postPfManual: (_side, on) => {
+      requests.push(on);
+      if (on) return new Promise((resolve) => { completeOn = resolve; });
+      return Promise.reject(new Error("No ACK"));
+    },
+    pushLocalEvent() {},
+    setPfHint() {},
+  });
+  const hold = {
+    wanted: true, side: "R", pointerId: 7,
+    btn: {isConnected: true, closest: () => null},
+  };
+  context.pfManualHold = hold;
+  const run = context.renewPfManualHold(hold, false);
+  context.releasePfManualHold({pointerId: 7});
+  assert.deepEqual(requests, [true]);
+  completeOn();
+  await run;
+  assert.deepEqual(requests, [true, false]);
+  assert.equal(statuses.at(-1), "unknown");
+  assert.equal(context.pfManualHold, null);
+});
