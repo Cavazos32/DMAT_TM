@@ -221,3 +221,41 @@ test("prefeeder standby is shown separately, but offline/errors prevail", functi
   context.pfPaintBanner(el, {online: true, standby: true, fault: 1});
   assert.equal(el.textContent, "Error");
 });
+
+
+test("material selector preserves Ambos through absent, old and restored sensor reads", function () {
+  const pills = ["R", "L", "LR"].map(value => ({value, disabled: false}));
+  const selector = {value: "LR", querySelectorAll: () => pills};
+  const cont = {disabled: false};
+  const ledR = {classList: {toggle() {}}}, ledL = {classList: {toggle() {}}};
+  const mk = (at, r, l) => ({at, encoder: {R: {material: r}, L: {material: l}}});
+  const context = load([
+    "setRecoverySensorEl", "readSensorValue", "recoveryMaterialAllowed", "syncRecoveryMaterialReading",
+  ], {
+    SENSOR_MAX_AGE_MS: 1500, Date: {now: () => 5000},
+    recoveryMotionReading: mk(5000, true, true),
+    recoveryMaterialReadingSince: 4900, recoveryMaterialSubmitting: false,
+    els: {
+      recoveryModal: {hidden: false, dataset: {sensorMode: "material"}},
+      recoverySensorR: ledR, recoverySensorL: ledL,
+      recoveryActions: {querySelector: (q) => q.includes("side-select") ? selector : cont},
+    },
+  });
+  assert.equal(context.syncRecoveryMaterialReading(), true);
+  for (const [sample, label] of [[mk(5000, true, null), "Sin lectura"],
+      [mk(5000, true, false), "Sin Material"], [mk(4899, true, true), "Sin lectura"]]) {
+    context.recoveryMotionReading = sample;
+    assert.equal(context.syncRecoveryMaterialReading(), false);
+    assert.equal(selector.value, "LR");
+    assert.equal(pills[2].disabled, true);
+    assert.equal(ledL.textContent, label);
+    assert.equal(cont.disabled, true);
+  }
+  context.recoveryMotionReading = mk(5000, true, true);
+  assert.equal(context.syncRecoveryMaterialReading(), true);
+  assert.equal(selector.value, "LR");
+  assert.equal(pills[2].disabled, false);
+  assert.equal(cont.disabled, false);
+  context.recoveryMaterialSubmitting = true;
+  assert.equal(context.syncRecoveryMaterialReading(), false);
+});

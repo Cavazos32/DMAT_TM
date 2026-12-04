@@ -183,6 +183,9 @@
   let recoveryViewKey = "";
   let recoveryWantOpen = false;
   let recoveryAutoKey = "";
+  let recoveryMaterialChoice = "";
+  let recoveryMaterialSubmitting = false;
+  let recoveryMaterialReadingSince = 0;
   /** "conexion" | "recovery" | "checklist" — destino del botón Abrir del banner. */
   let bannerOpenTarget = "recovery";
   let lastBannerErrorCode = "";
@@ -1152,9 +1155,11 @@
   function readMotionStatus() {
     if (motionStatusRequest) return motionStatusRequest;
     const controller = new AbortController();
+    const requestedAt = Date.now();
     const timeout = setTimeout(function () { controller.abort(); }, 2200);
     motionStatusRequest = fetch("/api/motion/status", { signal: controller.signal })
       .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) { return data && Object.assign({}, data, { requestedAt: requestedAt }); })
       .catch(function () { return null; })
       .finally(function () {
         clearTimeout(timeout);
@@ -1165,7 +1170,7 @@
 
   function validMotionEncoder(data) {
     return data && data.ok === true && data.sent === true && data.encoder
-      ? { at: Date.now(), encoder: data.encoder }
+      ? { at: Number.isFinite(data.requestedAt) ? data.requestedAt : Date.now(), encoder: data.encoder }
       : null;
   }
 
@@ -1184,6 +1189,7 @@
     if (!els.recoveryModal || els.recoveryModal.hidden) return;
     const currentMode = String(els.recoveryModal.dataset.sensorMode || "");
     if (currentMode === "laser") syncRecoveryLaserReading();
+    if (currentMode === "material") syncRecoveryMaterialReading();
     if (recoveryPollBusy) return;
     recoveryPollBusy = true;
     try {
@@ -1198,80 +1204,44 @@
             viewKey !== recoveryViewKey) return;
         recoveryMotionReading = validMotionEncoder(data);
         if (mode === "laser") syncRecoveryLaserReading();
-        if (mode === "material") {
-          const busy = els.recoveryModal.dataset.recoveryBusy === "1";
-          const onR = readSensorValue(recoveryMotionReading, "R", "material");
-          const onL = readSensorValue(recoveryMotionReading, "L", "material");
-          setRecoverySensorEl(els.recoverySensorR, onR, mode);
-          setRecoverySensorEl(els.recoverySensorL, onL, mode);
-          const sel = els.recoveryActions
-            ? els.recoveryActions.querySelector("[data-recovery-side-select]")
-            : null;
-          const contMat = els.recoveryActions
-            ? els.recoveryActions.querySelector(
-                '[data-recovery="material_continue"]'
-              )
-            : null;
-          if (sel) {
-            const pills = sel.querySelectorAll
-              ? sel.querySelectorAll("[data-side-value]")
-              : [];
-            if (pills && pills.length) {
-              Array.prototype.forEach.call(pills, function (btn) {
-                const v = String(btn.getAttribute("data-side-value") || "").toUpperCase();
-                let allow = false;
-                if (v === "R") allow = !!onR;
-                else if (v === "L") allow = !!onL;
-                else if (v === "LR") allow = !!(onR && onL);
-                btn.disabled = !!busy || !allow;
-                if (!allow && btn.classList.contains("is-selected")) {
-                  btn.classList.remove("is-selected");
-                  btn.setAttribute("aria-pressed", "false");
-                }
-              });
-              if (!sel.value) {
-                const fallback = Array.prototype.find.call(pills, function (b) {
-                  return !b.disabled;
-                });
-                if (fallback) {
-                  fallback.classList.add("is-selected");
-                  fallback.setAttribute("aria-pressed", "true");
-                }
-              }
-            } else if (sel.options) {
-              Array.prototype.forEach.call(sel.options, function (opt) {
-                const v = String(opt.value || "").toUpperCase();
-                if (v === "R") opt.disabled = !onR;
-                else if (v === "L") opt.disabled = !onL;
-                else if (v === "LR") opt.disabled = !(onR && onL);
-              });
-              const curOpt = sel.options[sel.selectedIndex];
-              if (curOpt && curOpt.disabled) {
-                const fallback = Array.prototype.find.call(
-                  sel.options,
-                  function (o) {
-                    return !o.disabled;
-                  }
-                );
-                if (fallback) sel.value = fallback.value;
-              }
-            }
-          }
-          if (contMat) {
-            const want = sel ? String(sel.value || "").toUpperCase() : "";
-            let okSel = false;
-            if (want === "R") okSel = !!onR;
-            else if (want === "L") okSel = !!onL;
-            else if (want === "LR") okSel = !!(onR && onL);
-            contMat.disabled = busy || !okSel;
-          }
-        }
+        if (mode === "material") syncRecoveryMaterialReading();
       }
     } catch (e) {
       /* ignore */
     } finally {
       recoveryPollBusy = false;
     }
+  }
+
+  function recoveryMaterialAllowed(choice, right, left) {
+    if (choice === "R") return right === true;
+    if (choice === "L") return left === true;
+    return choice === "LR" && right === true && left === true;
+  }
+
+  function syncRecoveryMaterialReading() {
+    const modal = els.recoveryModal;
+    if (!modal || modal.hidden || modal.dataset.sensorMode !== "material") return false;
+    const valid = recoveryMotionReading && recoveryMotionReading.at >= recoveryMaterialReadingSince
+      ? recoveryMotionReading : null;
+    const right = readSensorValue(valid, "R", "material");
+    const left = readSensorValue(valid, "L", "material");
+    setRecoverySensorEl(els.recoverySensorR, right, "material");
+    setRecoverySensorEl(els.recoverySensorL, left, "material");
+    const actions = els.recoveryActions;
+    if (!actions) return false;
+    const selector = actions.querySelector("[data-recovery-side-select]");
+    const cont = actions.querySelector('[data-recovery="material_continue"]');
+    const busy = modal.dataset.recoveryBusy === "1" || recoveryMaterialSubmitting;
+    if (selector) {
+      selector.querySelectorAll("[data-side-value]").forEach(function (pill) {
+        pill.disabled = busy || !recoveryMaterialAllowed(pill.value, right, left);
+      });
+    }
+    // Una lectura ausente o un lado OFF no cambia la elección del operador.
+    const ok = !busy && !!selector && recoveryMaterialAllowed(selector.value, right, left);
+    if (cont) cont.disabled = !ok;
+    return ok;
   }
 
   function syncRecoveryLaserReading() {
@@ -1449,7 +1419,7 @@
     sel.setAttribute("data-recovery-side-select", "");
     sel.setAttribute("role", "group");
     sel.setAttribute("aria-label", "Lado con material");
-    const pref =
+    const pref = recoveryMaterialChoice ||
       (els.recoveryModal && els.recoveryModal.dataset.selectedSides) || "";
     [
       ["L", "Izquierdo"],
@@ -1462,7 +1432,7 @@
       btn.value = opt[0];
       btn.textContent = opt[1];
       btn.setAttribute("data-side-value", opt[0]);
-      btn.disabled = !!busy;
+      btn.disabled = true; // hasta confirmar una lectura válida
       if (pref === opt[0]) {
         btn.classList.add("is-selected");
         btn.setAttribute("aria-pressed", "true");
@@ -1478,12 +1448,8 @@
             other.setAttribute("aria-pressed", other === btn ? "true" : "false");
           }
         );
-        const contMat = els.recoveryActions
-          ? els.recoveryActions.querySelector(
-              '[data-recovery="material_continue"]'
-            )
-          : null;
-        if (contMat) contMat.disabled = !!busy || btn.disabled;
+        recoveryMaterialChoice = opt[0];
+        syncRecoveryMaterialReading();
       });
       sel.appendChild(btn);
     });
@@ -1508,7 +1474,7 @@
     });
     row.appendChild(sel);
     const cont = recoveryPrimaryButton("Continuar", "btn-start", "material_continue");
-    cont.disabled = !!busy || !sel.value;
+    cont.disabled = true;
     row.appendChild(cont);
     required.appendChild(row);
     els.recoveryActions.appendChild(required);
@@ -1696,6 +1662,8 @@
     }
 
     if (!active && !enError) {
+      recoveryMaterialChoice = "";
+      recoveryMaterialReadingSince = 0;
       setRecoveryPoll(false);
       if (els.recoverySkipLink) els.recoverySkipLink.hidden = true;
       if (els.recoveryModal && !els.recoveryModal.hidden) {
@@ -1720,6 +1688,7 @@
       "|" +
       String(viewStep || "");
     if (autoKey !== recoveryAutoKey) {
+      if (viewStep === "error" || rec.kind !== "material") recoveryMaterialChoice = "";
       recoveryAutoKey = autoKey;
       if (active && step && step !== "listo" && !linkCom) {
         recoveryWantOpen = true;
@@ -1916,6 +1885,7 @@
       recoveryMotionReading = null;
       recoveryViewKey = key;
       renderRecoveryActions(viewStep, rutina);
+      syncRecoveryMaterialReading();
       if (showSensors || showHolguraGuide) pollRecoverySensors();
     } else {
       syncRecoverySkipLink(viewStep, rutina);
@@ -3722,17 +3692,24 @@
       return;
     }
     if (op === "material_continue") {
-      if (btn) btn.disabled = true;
-      const sel = els.recoveryActions
-        ? els.recoveryActions.querySelector("[data-recovery-side-select]")
-        : null;
-      const sides = sel ? String(sel.value || "").toUpperCase() : "";
-      await sendAction("operacion_manual", "recovery_material_continue", {
-        sides: sides,
-      });
+      if (!syncRecoveryMaterialReading()) return;
+      const selector = els.recoveryActions.querySelector("[data-recovery-side-select]");
+      const sides = String(selector.value || "").toUpperCase();
+      recoveryMaterialChoice = sides;
+      recoveryMaterialSubmitting = true;
+      syncRecoveryMaterialReading();
+      try {
+        await sendAction("operacion_manual", "recovery_material_continue", { sides: sides });
+      } finally {
+        recoveryMaterialSubmitting = false;
+      }
+      recoveryMaterialReadingSince = Date.now();
+      recoveryMotionReading = null;
+      syncRecoveryMaterialReading();
       recoveryWantOpen = true;
       openRecoveryModal();
       fetchState();
+      pollRecoverySensors();
       return;
     }
     if (op === "piezas") {
@@ -5885,7 +5862,7 @@
     const meta = view.checklist_meta || {};
     const logLen = Array.isArray(view.checklist_log) ? view.checklist_log.length : 0;
     const title = document.getElementById("checklistModalTitle");
-    if (title) title.textContent = "Revisión de arranque";
+    if (title) title.textContent = "Revisión de arranque: Ambos lados";
     const airSample = ch.aire_sample || null;
     const airKey = airSample
       ? [

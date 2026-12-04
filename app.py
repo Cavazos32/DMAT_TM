@@ -1488,12 +1488,16 @@ def _build_cut_plan(length: float, params: dict | None, sides: str) -> dict:
 def _cut_mm_of(length: float, params: dict | None = None) -> float:
     """Última posición de corte (referencia de depósito/despeje)."""
     src = params if isinstance(params, dict) else _load_cycle_params()
-    plan = _build_cut_plan(length, src, _feed_sides_of(src))
+    sides = "LR" if _MACHINE_STATE.get("rutina") == "checklist" else _feed_sides_of(src)
+    plan = _build_cut_plan(length, src, sides)
     return float(plan["last_mm"])
 
 
 def _active_cut_plan() -> dict | None:
     """Plan de corte del ciclo en curso. None si no hay longitud."""
+    if _MACHINE_STATE.get("rutina") == "checklist":
+        length = _target_length_mm()
+        return _build_cut_plan(length, _load_cycle_params(), "LR") if length > 0 else None
     if _LOT["active"]:
         length = float(_LOT.get("length_mm") or 0.0)
         if length <= 0:
@@ -1700,8 +1704,20 @@ def _lm_cut_and_discharge(params: dict) -> tuple[float, float] | None:
     return cut, cut + gap
 
 
+def _checklist_dual_active() -> bool:
+    """La revisión de arranque usa ambos lados sin modificar feed_sides de producción."""
+    routine = _MACHINE_STATE.get("rutina")
+    if routine == "checklist" or (routine == "purga" and _ROUTINE.get("checklist_dual")):
+        return True
+    if (routine or _LOT.get("active") or _LOT.get("tray_wait") or _MACHINE_STATE.get("ciclo_en_curso")
+        or (_MACHINE_STATE.get("recovery") or {}).get("active")):
+        return False
+    check = _MACHINE_STATE.get("checklist") or {}
+    return bool(check.get("empleado") and not check.get("ok") and not _checklist_bypassed())
+
+
 def _run_sides() -> str:
-    if _MACHINE_STATE.get("rutina") == "checklist":
+    if _checklist_dual_active():
         return "LR"
     if _LOT["active"]:
         sides = _lot_cycle_sides_now()
@@ -3507,19 +3523,15 @@ def _material_sides_validate_want(want: str) -> tuple[bool, str]:
     want_s = str(want or "").strip().upper()
     if want_s not in ("R", "L", "LR"):
         return False, "Elige Derecho, Izquierdo o Ambos."
-    mat_on = _material_motion_sides_on()
-    if want_s == "R" and mat_on not in ("R", "LR"):
-        return False, "Falta material en el lado derecho (R)."
-    if want_s == "L" and mat_on not in ("L", "LR"):
-        return False, "Falta material en el lado izquierdo (L)."
-    if want_s == "LR" and mat_on != "LR":
-        missing = []
-        if "R" not in mat_on:
-            missing.append("derecho (R)")
-        if "L" not in mat_on:
-            missing.append("izquierdo (L)")
-        if len(missing) == 2:
-            return False, "Falta material en ambos lados (R y L)."
+    readings = _material_motion_sensor_readings()
+    labels = {"R": "derecho (R)", "L": "izquierdo (L)"}
+    unknown = [labels[side] for side in ("R", "L") if side in want_s and readings[side] is None]
+    if unknown:
+        return False, f"Sin lectura actual de material en {' y '.join(unknown)}. Reintenta."
+    missing = [labels[side] for side in ("R", "L") if side in want_s and readings[side] is False]
+    if len(missing) == 2:
+        return False, "Falta material en ambos lados (R y L)."
+    if missing:
         return False, f"Falta material en el lado {missing[0]}."
     return True, ""
 
@@ -3771,26 +3783,23 @@ def _material_guide_seleccionar() -> str:
     )
 
 
+def _material_motion_sensor_readings() -> dict[str, bool | None]:
+    """None indica lectura ausente/inválida, no material físicamente ausente."""
+    status = _motion_status_get()
+    out: dict[str, bool | None] = {"R": None, "L": None}
+    if isinstance(status, dict):
+        for side in out:
+            block = status.get("enc_" + side)
+            value = block.get("material") if isinstance(block, dict) else None
+            if type(value) is bool:
+                out[side] = value
+    return out
+
+
 def _material_motion_sides_on() -> str:
     """Máscara de sensores de material ON: '', 'R', 'L' o 'LR'."""
-    mst = _motion_status_get()
-    if not isinstance(mst, dict):
-        return ""
-    r = False
-    l = False
-    br = mst.get("enc_R")
-    bl = mst.get("enc_L")
-    if isinstance(br, dict) and br.get("material") is True:
-        r = True
-    if isinstance(bl, dict) and bl.get("material") is True:
-        l = True
-    if r and l:
-        return "LR"
-    if r:
-        return "R"
-    if l:
-        return "L"
-    return ""
+    readings = _material_motion_sensor_readings()
+    return "".join(side for side in ("L", "R") if readings[side] is True)
 
 
 def _lot_credit_one_side(side: str) -> bool:
@@ -5770,13 +5779,14 @@ def _public_machine_state() -> dict:
         params = dict(params)
         comps = _cut_comp_params_of(params)
         state["feed_sides"] = _feed_sides_of(params)
+        state["checklist_dual"] = _checklist_dual_active()
         state["cut_comp_mode"] = True
         state["cut_comp_dual_mm"] = comps["cut_comp_dual_mm"]
         state["cut_comp_r_mm"] = comps["cut_comp_r_mm"]
         state["cut_comp_l_mm"] = comps["cut_comp_l_mm"]
         length = _num(state.get("longitud_modelo_mm"), 0.0)
         if length > 0:
-            plan = _build_cut_plan(length, params, state["feed_sides"])
+            plan = _build_cut_plan(length, params, "LR" if state["checklist_dual"] else state["feed_sides"])
             dual = float(comps["cut_comp_dual_mm"])
             state["cut_base_mm"] = plan["base_mm"]
             state["cut_mm_r"] = plan["base_mm"] + dual + comps["cut_comp_r_mm"]
@@ -6131,7 +6141,7 @@ def _motion_status_get() -> dict | None:
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") == "status":
+        if isinstance(msg, dict) and msg.get("op") == "status":
             return msg
     return None
 
@@ -6581,8 +6591,9 @@ def _cycle_feeder_servo(on: bool, side: str | None = None) -> bool:
 
 def _enable_feeder_for_purga(side: str | None = None) -> None:
     """Antes de purgar/alimentar: Enable del lado pedido o de los feed_sides activos."""
-    s = str(side or _recovery_get().get("side") or "").strip().upper()
-    if s == "RL":
+    default = "RL" if side is None and _checklist_dual_active() else ""
+    s = str(side or default or _recovery_get().get("side") or "").strip().upper()
+    if s in ("RL", "LR"):
         _enable_feeder_for_purga("R")
         _enable_feeder_for_purga("L")
         return
@@ -9683,6 +9694,7 @@ def _purga_finish(cancelled: bool) -> None:
         if _MACHINE_STATE.get("rutina") != "purga":
             return
     _ROUTINE["soft_stop"] = False
+    _ROUTINE.pop("checklist_dual", None)
     # Corta cualquier feed async que siga corriendo al salir de purga.
     _send_motion_urgent(['{"op":"feeder_stop"}'])
     _feed_prime_clear()
@@ -9810,7 +9822,7 @@ def _purga_prepare() -> None:
     )
 
 
-def _purga_start(_data=None) -> tuple[bool, str]:
+def _purga_start(_data=None, *, checklist: bool = False) -> tuple[bool, str]:
     if _MACHINE_STATE.get("rutina") == "purga":
         return False, "Ya hay una purga en curso."
     if _MACHINE_STATE.get("estado") == "error" or _MACHINE_STATE.get("ciclo_error"):
@@ -9822,7 +9834,9 @@ def _purga_start(_data=None) -> tuple[bool, str]:
         return False, err
     # En ruta post-error se conserva el paso pausado; no rearmar a paso 1 al terminar.
     recovery = bool(_MACHINE_STATE.get("post_error_purga"))
-    _enable_feeder_for_purga()
+    dual = bool(not recovery and (checklist or _checklist_dual_active()))
+    _ROUTINE["checklist_dual"] = dual
+    _enable_feeder_for_purga("LR" if dual else None)
     _ROUTINE["from_lote"] = bool(_MACHINE_STATE.get("ciclo_en_curso")) and not recovery
     _set_routine_ui(
         rutina="purga",
@@ -9834,6 +9848,7 @@ def _purga_start(_data=None) -> tuple[bool, str]:
     ok, err = _start_routine(_purga_prepare)
     if not ok:
         _ROUTINE["from_lote"] = False
+        _ROUTINE.pop("checklist_dual", None)
         _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
         return False, err
     return True, "Purga iniciada."
@@ -10171,9 +10186,11 @@ def _purga_limpiar_run(side: str | None = None) -> None:
 
 
 def _purga_limpiar_action(data=None) -> tuple[bool, str]:
+    side = str((data or {}).get("side") or "").strip().upper()
+    if side in ("R", "L") and _MACHINE_STATE.get("rutina") == "purga" and _ROUTINE.get("checklist_dual"):
+        return False, "En la purga del checklist usa Expulsar ambos lados."
     if not _purga_claim("limpiar"):
         return False, "La purga no está en espera."
-    side = str((data or {}).get("side") or "").strip().upper()
     if side not in ("R", "L"):
         side = None
     # Expulsar necesita Enable del lado que se va a mover.
@@ -10381,7 +10398,7 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
 
 
 def _checklist_motion_free() -> str:
-    if _MACHINE_STATE.get("ciclo_en_curso"):
+    if _MACHINE_STATE.get("ciclo_en_curso") or _LOT.get("active") or _LOT.get("tray_wait"):
         return "Termina el ciclo antes de este paso de la revisión."
     if _MACHINE_STATE.get("rutina"):
         return "Hay una rutina en curso."
@@ -10426,13 +10443,12 @@ def _checklist_nueva(_data=None) -> tuple[bool, str]:
 
 
 def _checklist_prefeeder_side_map(status: dict | None) -> dict:
-    """R/L: online según el maestro; watched según feed_sides activos."""
-    watched = set(_active_feed_sides())
+    """En el checklist ambos enlaces son requeridos, independientemente de producción."""
     out: dict = {}
     for side in ("R", "L"):
         block = status.get(side) if isinstance(status, dict) else None
         online = bool(isinstance(block, dict) and block.get("online"))
-        out[side] = {"online": online, "watched": side in watched}
+        out[side] = {"online": online, "watched": True}
     return out
 
 
@@ -11118,7 +11134,10 @@ def _checklist_purga(_data=None) -> tuple[bool, str]:
     if blocked:
         return False, blocked
     _checklist_update(awaiting_purga=True, purga_ok=False)
-    return _purga_start()
+    ok, msg = _purga_start(checklist=True)
+    if not ok:
+        _checklist_update(awaiting_purga=False)
+    return ok, msg
 
 
 def _checklist_purga_hecha(_data=None) -> tuple[bool, str]:
@@ -11193,6 +11212,17 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
     ready, err = _require_links()
     if not ready:
         return False, err
+    both_material, err = _material_sides_validate_want("LR")
+    if not both_material:
+        return False, err
+    if _prefeeder_required():
+        st = _prefeeder_refresh_cache()
+        if not isinstance(st, dict) or not all(
+            isinstance(st.get(side), dict) and st[side].get("online") is True
+            and not _prefeeder_side_in_standby(side, st)
+            for side in ("R", "L")
+        ) or error_codes.prefeeder_fault_codes(st):
+            return False, "Confirma ambos lados del PreAlimentador antes de cortar las piezas."
     _checklist_update(modelo_id=modelo_id)
     ok, err = _start_routine(_checklist_piezas_run)
     if not ok:
@@ -11458,9 +11488,10 @@ def _recovery_material_select_sides(data=None) -> tuple[bool, str]:
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("seleccionar", "purga_error"):
         return False, "Primero termina Abrir grippers / Inspección."
-    want = _feed_sides_of(
-        {"feed_sides": str((data or {}).get("sides") or (data or {}).get("feed_sides") or "")}
-    )
+    raw = (data or {}).get("sides") or (data or {}).get("feed_sides") or ""
+    want = str(raw).strip().upper()
+    if want == "RL":
+        want = "LR"
     ok_mat, err_mat = _material_sides_validate_want(want)
     if not ok_mat:
         return False, err_mat
@@ -12487,7 +12518,7 @@ def motion_status():
             status_reply = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if status_reply.get("op") == "status":
+        if isinstance(status_reply, dict) and status_reply.get("op") == "status":
             lm_servo_on = status_reply.get("lm_servo_on")
             lm_homed = status_reply.get("lm_homed")
             feeder_ready["R"] = status_reply.get("feeder_r_ready")
@@ -12503,7 +12534,7 @@ def motion_status():
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") == "status":
+        if isinstance(msg, dict) and msg.get("op") == "status":
             status_reply = msg
             break
     if status_reply:
