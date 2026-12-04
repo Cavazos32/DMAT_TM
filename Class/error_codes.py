@@ -186,8 +186,8 @@ INSTRUCTIONS: dict[str, str] = {
     "E096": "Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo.",
     "E097": "Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión.",
     "E098": "Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera.",
-    "E099": "Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla.",
-    "E100": "Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla.",
+    "E099": "Insuficiencia de holgura para trabajar. Recupere la holgura desde los botones físicos o de la pantalla. Apóyese en la imagen de referencia (ayuda visual) para dejar la holgura correcta.",
+    "E100": "Insuficiencia de holgura para trabajar. Recupere la holgura desde los botones físicos o de la pantalla. Apóyese en la imagen de referencia (ayuda visual) para dejar la holgura correcta.",
 }
 
 _CODE_RE = re.compile(r"\bE\d{3}\b", re.IGNORECASE)

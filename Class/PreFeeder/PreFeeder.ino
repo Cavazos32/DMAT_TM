@@ -30,7 +30,6 @@ struct StatusPod {
   uint8_t cylinder = 0;
   uint8_t holgura = 0;
   uint8_t tension = 0;
-  bool standby = false;
   bool manualStopped = false;
   bool moving = false;
 };
@@ -157,22 +156,67 @@ static uint32_t holgHighMs = 0;
 static uint32_t holgLowMs = 0;
 static bool holguraStableOn = false;
 static bool sensorsReady = false;
-// Flanco de tensión (ISR) vs nivel actual (poll). El evento no se limpia en tryClearFault.
-static volatile bool gTensionRiseEvt = false;
+// Tensión: ISR mide ancho del HIGH; el loop solo acepta si >= TENSION_MIN_PULSE_US.
+static volatile uint32_t gTensionRiseUs = 0;
+static volatile bool gTensionHighPending = false;
+static volatile bool gTensionPulseReady = false;
+static volatile uint32_t gTensionPulseUs = 0;
 static portMUX_TYPE gTensionMux = portMUX_INITIALIZER_UNLOCKED;
 
-static void IRAM_ATTR onTensionRise() {
+static void IRAM_ATTR onTensionChange() {
+  const bool high = digitalRead(PIN_TENSION) == TENSION_ON_LEVEL;
+  const uint32_t nowUs = micros();
   portENTER_CRITICAL_ISR(&gTensionMux);
-  gTensionRiseEvt = true;
+  if (high) {
+    gTensionRiseUs = nowUs;
+    gTensionHighPending = true;
+  } else if (gTensionHighPending) {
+    gTensionPulseUs = nowUs - gTensionRiseUs;
+    gTensionPulseReady = true;
+    gTensionHighPending = false;
+  }
   portEXIT_CRITICAL_ISR(&gTensionMux);
 }
 
-static bool takeTensionRise() {
+static void clearTensionPulseState() {
   portENTER_CRITICAL(&gTensionMux);
-  const bool captured = gTensionRiseEvt;
-  gTensionRiseEvt = false;
+  gTensionHighPending = false;
+  gTensionPulseReady = false;
+  gTensionPulseUs = 0;
   portEXIT_CRITICAL(&gTensionMux);
-  return captured;
+}
+
+// true = pulso (o HIGH sostenido) lo bastante largo para FAULT_TENSION.
+static bool takeTensionPulseConfirmed() {
+  bool ready = false;
+  uint32_t widthUs = 0;
+  bool highPending = false;
+  uint32_t riseUs = 0;
+  portENTER_CRITICAL(&gTensionMux);
+  if (gTensionPulseReady) {
+    ready = true;
+    widthUs = gTensionPulseUs;
+    gTensionPulseReady = false;
+    gTensionPulseUs = 0;
+  }
+  highPending = gTensionHighPending;
+  riseUs = gTensionRiseUs;
+  portEXIT_CRITICAL(&gTensionMux);
+
+  if (ready && widthUs >= TENSION_MIN_PULSE_US) return true;
+
+  // HIGH sostenido sin flanco de bajada todavía.
+  if (highPending) {
+    const uint32_t heldUs = micros() - riseUs;
+    if (heldUs >= TENSION_MIN_PULSE_US) {
+      portENTER_CRITICAL(&gTensionMux);
+      gTensionHighPending = false;
+      gTensionPulseReady = false;
+      portEXIT_CRITICAL(&gTensionMux);
+      return true;
+    }
+  }
+  return false;
 }
 
 static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
@@ -180,11 +224,12 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
     pinMode(PIN_CYLINDER, INPUT_PULLDOWN);
     pinMode(PIN_HOLGURA, INPUT_PULLUP);
     pinMode(PIN_TENSION, INPUT_PULLUP);
-    attachInterrupt(digitalPinToInterrupt(PIN_TENSION), onTensionRise, RISING);
-    // Entrada ya activa al arrancar: RISING no dispara; sembrar el evento.
+    attachInterrupt(digitalPinToInterrupt(PIN_TENSION), onTensionChange, CHANGE);
+    // Entrada ya activa al arrancar: no hay flanco; arrancar medición de ancho.
     if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL) {
       portENTER_CRITICAL(&gTensionMux);
-      gTensionRiseEvt = true;
+      gTensionRiseUs = micros();
+      gTensionHighPending = true;
       portEXIT_CRITICAL(&gTensionMux);
     }
     sensorsReady = true;
@@ -207,7 +252,7 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
   }
   gSnap.holguraOn = holguraStableOn;
 
-  // Nivel físico actual (clear / status). La activación por pulso corto va por ISR.
+  // Nivel físico actual (clear / status). Activación por pulso filtrado en el loop.
   gSnap.tensionOn = digitalRead(PIN_TENSION) == TENSION_ON_LEVEL;
   return gSnap;
 }
@@ -228,10 +273,11 @@ static bool holguraSawOn = false;
 static uint32_t holguraOffSinceMs = 0;
 static bool holguraOffMoving = false;
 static uint32_t holguraOffStoppedSinceMs = 0;  // OFF + feeder quieto
-static bool gEmptyIdle = false;  // material agotado: stand-by local hasta rearm explícito
+static bool gEmptyIdle = false;  // material agotado: idle enclavado hasta rearm explícito
 static bool gManualStopped = false;
 
-static bool autoStandby() {
+// Vacío (8 s girando sin holgura) o paro manual: idle, sin reiniciar feed hasta rearm.
+static bool feedIdleLatched() {
   return gEmptyIdle || gManualStopped;
 }
 
@@ -279,16 +325,18 @@ static void enterFault(SystemFault f) {
 }
 
 // Solo limpia si la condición física ya no está activa. Si sigue mal, el fault permanece.
-// FAULT_TENSION: usa el nivel del pin; no consume ni descarta gTensionRiseEvt.
 static void tryClearFault(const SensorSnapshot& s) {
   if (fault == FAULT_NONE) return;
   if (fault == FAULT_CYLINDER && !s.cylinderOpen) fault = FAULT_NONE;
   else if (fault == FAULT_HOLGURA && s.holguraOn) fault = FAULT_NONE;
-  else if (fault == FAULT_TENSION && !s.tensionOn) fault = FAULT_NONE;
+  else if (fault == FAULT_TENSION && !s.tensionOn) {
+    fault = FAULT_NONE;
+    clearTensionPulseState();
+  }
 }
 
 static void beginHolguraFeed(const SensorSnapshot& s) {
-  if (autoStandby() || s.holguraOn) return;
+  if (feedIdleLatched() || s.holguraOn) return;
   feederMode = FEED_HOLGURA;
   holguraSawOn = false;
   holguraSettleEndMs = 0;
@@ -307,7 +355,7 @@ static void stopHolguraFeedCycle(const SensorSnapshot& s) {
   holguraSawOn = false;
 }
 
-// Solo motor girando + holgura OFF en automático cuentan hacia stand-by.
+// Solo motor girando + holgura OFF en automático: tras 8 s → idle enclavado.
 static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
   if (s.holguraOn || !feederDemand || !feedOutputMoving()) {
     resetHolguraEmptyTimer();
@@ -320,24 +368,6 @@ static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
   if ((nowMs - holguraOffSinceMs) < HOLGURA_EMPTY_IDLE_MS) return;
   gEmptyIdle = true;
   stopFeederDemand();
-}
-
-// Holgura OFF desbloqueado y feeder quieto → FAULT_HOLGURA
-static void serviceHolguraWatchdog(uint32_t nowMs, const SensorSnapshot& s) {
-  if (fault != FAULT_NONE || autoStandby()) {
-    holguraOffStoppedSinceMs = 0;
-    return;
-  }
-  if (s.holguraOn || FeedMotorMoving()) {
-    holguraOffStoppedSinceMs = 0;
-    return;
-  }
-  if (!holguraOffStoppedSinceMs) holguraOffStoppedSinceMs = nowMs;
-  // Con demanda: espera arranque del RMT. Sin demanda: falla pronto.
-  const uint32_t stopLim =
-      feederDemand ? HOLGURA_STOPPED_SPINUP_MS : HOLGURA_STOPPED_FAULT_MS;
-  if ((nowMs - holguraOffStoppedSinceMs) >= stopLim)
-    enterFault(FAULT_HOLGURA);
 }
 
 static void serviceHolguraFeed(uint32_t nowMs, const SensorSnapshot& s, const FeedParams& p) {
@@ -404,7 +434,7 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_CYLINDER && !s.cylinderOpen)
     fault = FAULT_NONE;
 
-  // Reset HMI solo limpia la falla física; el stand-by requiere Rearm explícito.
+  // Reset HMI solo limpia la falla física; idle enclavado (vacío/paro) requiere Rearm.
   // tryClearFault mira el nivel del pin, no el flanco latcheado.
   if (gClearFaultReq) {
     gClearFaultReq = false;
@@ -426,9 +456,9 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
   }
-  // Consumir solo cuando se puede registrar, después de Reset y de priorizar cilindro.
-  // Otro fault no descarta un pulso breve aunque el pin ya no esté activo.
-  if (fault == FAULT_NONE && (takeTensionRise() || s.tensionOn)) {
+  // Pulso de tensión confirmado por ancho mínimo (ISR); el nivel solo no dispara.
+  if (fault == FAULT_NONE && takeTensionPulseConfirmed()) {
+    clearTensionPulseState();
     enterFault(FAULT_TENSION);
   }
 
@@ -453,7 +483,7 @@ static void FeedingMode(uint32_t nowMs) {
     return;
   }
 
-  if (automatic.locked || autoStandby() || fault != FAULT_NONE) {
+  if (automatic.locked || feedIdleLatched() || fault != FAULT_NONE) {
     stopFeederDemand();
     holguraOffStoppedSinceMs = 0;
     applyFeedOutputs(p);
@@ -466,7 +496,7 @@ static void FeedingMode(uint32_t nowMs) {
 
   serviceHolguraEmptyIdle(nowMs, s);
   applyFeedOutputs(p);
-  serviceHolguraWatchdog(nowMs, s);
+  // Holgura OFF: no FAULT. Vacío → idle enclavado; error solo por tensión.
 }
 
 // --- HTTP hacia el maestro. No corre en el lazo de alimentación. ---
@@ -488,10 +518,9 @@ static void markStatusDirty() {
 static void publishStatus() {
   StatusPod n;
   n.fault = (uint8_t)fault;
-  n.standby = autoStandby();
   n.manualStopped = gManualStopped;
   n.moving = gJogBtn || feederDemand || FeedMotorMoving() || feedOutputMoving();
-  n.state = (uint8_t)pfResolveState(fault, feederDemand, n.standby);
+  n.state = (uint8_t)pfResolveState(fault, feederDemand);
   n.cylinder = gSnap.cylinderOpen;
   n.holgura = gSnap.holguraOn;
   n.tension = gSnap.tensionOn;
@@ -499,7 +528,7 @@ static void publishStatus() {
   if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
     if (n.state != gStatus.state || n.fault != gStatus.fault || n.cylinder != gStatus.cylinder
         || n.holgura != gStatus.holgura || n.tension != gStatus.tension
-        || n.standby != gStatus.standby || n.manualStopped != gStatus.manualStopped
+        || n.manualStopped != gStatus.manualStopped
         || n.moving != gStatus.moving) {
       gStatus = n;
       statusDirty = true;
@@ -656,8 +685,8 @@ static bool httpPostStatus(const StatusPod& pod) {
   body += PF_SIDE_TAG;
   body += "\",\"state\":\"";
   body += pfStateName(state);
-  body += "\",\"standby\":";
-  body += pod.standby ? "true" : "false";
+  // Compat protocolo maestro: campo presente, siempre false (no hay modo standby).
+  body += "\",\"standby\":false";
   body += ",\"manual_stopped\":";
   body += pod.manualStopped ? "true" : "false";
   body += ",\"moving\":";

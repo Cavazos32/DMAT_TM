@@ -191,7 +191,7 @@ static uint8_t sideReportedFault(const SideLive& s) {
 }
 
 static bool sideEffectiveIdle(const SideLive& s) {
-  return !s.moving && (strcmp(s.state, "idle") == 0 || strcmp(s.state, "standby") == 0);
+  return !s.moving && strcmp(s.state, "idle") == 0;
 }
 
 static bool masterStable(uint32_t now) {
@@ -224,8 +224,7 @@ static void appendSide(String& j, const char* name, const SideLive& s, uint32_t 
   j += on ? "true" : "false";
   j += ",\"state\":\"";
   j += s.state;
-  j += "\",\"standby\":";
-  j += on && s.standby ? "true" : "false";
+  j += "\",\"standby\":false";
   j += ",\"manual_stopped\":";
   j += on && s.manualStopped ? "true" : "false";
   j += ",\"moving\":";
@@ -374,19 +373,20 @@ static void handleStatusPost() {
   const int st = body.indexOf("\"state\":\"");
   if (st >= 0) {
     const String name = body.substring(st + 9, body.indexOf('"', st + 9));
+    // Compat: firmware viejo podía mandar "standby"; se trata como idle.
     if (name == "idle" || name == "busy" || name == "error" || name == "standby") {
-      strncpy(live->state, name.c_str(), sizeof(live->state) - 1);
+      strncpy(live->state, name == "standby" ? "idle" : name.c_str(), sizeof(live->state) - 1);
       live->state[sizeof(live->state) - 1] = 0;
     }
   }
   live->standby = false;
   live->manualStopped = false;
   live->moving = false;
-  const bool hasStandby = jsonBool(body, "standby", live->standby);
+  bool ignoredStandby = false;
+  const bool hasStandby = jsonBool(body, "standby", ignoredStandby);
   const bool hasManualStop = jsonBool(body, "manual_stopped", live->manualStopped);
   const bool hasMoving = jsonBool(body, "moving", live->moving);
   live->autoControlSupported = hasStandby && hasManualStop && hasMoving;
-  if (live->manualStopped) live->standby = true;
   if (live->fault != FAULT_NONE) strncpy(live->state, "error", sizeof(live->state));
   live->lastMs = millis();
   live->seen = true;

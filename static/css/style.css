@@ -496,6 +496,22 @@ html[data-theme="light"] body {
   background: rgba(34, 197, 94, 0.08);
 }
 
+.status-banner--done {
+  border-left-color: var(--start);
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.status-banner--done .status-banner__label {
+  color: var(--start);
+  font-weight: 800;
+}
+
+.status-banner--done .status-banner__dot {
+  background: var(--start);
+  box-shadow: 0 0 12px var(--start);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
 .status-banner--paused {
   border-left-color: var(--pause);
   background: rgba(234, 179, 8, 0.1);
@@ -3356,14 +3372,81 @@ html[data-theme="light"] body {
 }
 
 .modal--recovery {
-  width: min(44rem, 96vw);
-  max-width: 44rem;
+  width: min(48rem, 96vw);
+  max-width: 48rem;
+}
+
+.modal--recovery .modal__header h2 {
+  font-size: 1.35rem;
+}
+
+.modal--recovery.is-holgura {
+  width: min(70rem, 96vw);
+  max-width: 70rem;
+  max-height: calc(100vh - 1.5rem);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .recovery-body {
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
+}
+
+.modal--recovery.is-holgura .recovery-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(16.5rem, 21rem);
+  gap: 0.65rem 0.9rem;
+  align-items: start;
+  justify-items: stretch;
+}
+
+.modal--recovery.is-holgura .recovery-step-row,
+.modal--recovery.is-holgura .recovery-lead,
+.modal--recovery.is-holgura .recovery-error-box,
+.modal--recovery.is-holgura .recovery-text,
+.modal--recovery.is-holgura .recovery-sensors {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot,
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura,
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__layout {
+  display: contents;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__ref {
+  grid-column: 1;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__side {
+  grid-column: 2;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__side > .recovery-actions {
+  margin-top: 0;
+  gap: 0.45rem;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__side > .recovery-actions .recovery-actions__group--required {
+  gap: 0.35rem;
 }
 
 .recovery-body > [hidden],
@@ -3385,25 +3468,13 @@ html[data-theme="light"] body {
 }
 
 .recovery-step {
-  margin: 0 0 0 auto;
+  margin: 0;
+  margin-right: auto;
   flex: 0 0 auto;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--text-muted);
-}
-
-.recovery-error-desc {
-  margin: 0;
-  min-width: 0;
-  font-size: 0.95rem;
-  font-weight: 700;
-  line-height: 1.35;
-  color: var(--text);
-}
-
-.recovery-error-desc[hidden] {
-  display: none !important;
 }
 
 .recovery-skip-link {
@@ -3412,7 +3483,7 @@ html[data-theme="light"] body {
   border: 0;
   background: none;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.9rem;
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3451,7 +3522,7 @@ html[data-theme="light"] body {
 
 .recovery-text {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.12rem;
   line-height: 1.45;
   color: var(--text);
 }
@@ -3459,14 +3530,14 @@ html[data-theme="light"] body {
 .recovery-text.is-checklist-style {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.85rem 1rem;
+  gap: 0.4rem;
+  padding: 1rem 1.15rem;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--navy, #1e3a5f) 18%, var(--border));
   border-left: 4px solid var(--navy, #1e3a5f);
   background: color-mix(in srgb, var(--navy, #1e3a5f) 7%, var(--surface));
   color: var(--navy, var(--text));
-  font-size: 1.08rem;
+  font-size: 1.15rem;
   font-weight: 700;
   line-height: 1.45;
 }
@@ -3477,7 +3548,7 @@ html[data-theme="light"] body {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--navy, var(--text));
-  font-size: 0.78rem;
+  font-size: 0.86rem;
 }
 
 .recovery-text__body {
@@ -3534,21 +3605,36 @@ html[data-theme="light"] body {
 
 .recovery-error-box {
   margin: 0;
-  padding: 0.55rem 0.85rem;
-  width: fit-content;
+  padding: 0.85rem 1.05rem;
+  width: 100%;
   max-width: 100%;
-  align-self: flex-start;
+  box-sizing: border-box;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-elevated);
 }
 
+.recovery-error-box__title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--navy, var(--text));
+  line-height: 1.25;
+}
+
 .recovery-error-box__code {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: 1.12rem;
   font-weight: 800;
   letter-spacing: 0.02em;
   color: var(--error);
+  line-height: 1.35;
 }
 
 .recovery-sensor {
@@ -3556,23 +3642,23 @@ html[data-theme="light"] body {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.85rem 1rem;
+  padding: 1rem 1.15rem;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-elevated);
 }
 
 .recovery-sensor__name {
-  font-size: 1rem;
+  font-size: 1.08rem;
   font-weight: 700;
 }
 
 .recovery-sensor__state {
-  font-size: 1rem;
+  font-size: 1.05rem;
   font-weight: 800;
-  min-width: 5.5rem;
+  min-width: 5.75rem;
   text-align: center;
-  padding: 0.35rem 0.65rem;
+  padding: 0.4rem 0.75rem;
   border-radius: 8px;
 }
 
@@ -3631,7 +3717,7 @@ html[data-theme="light"] body {
 
 .recovery-actions__label {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: 0.82rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3654,14 +3740,14 @@ html[data-theme="light"] body {
 
 .recovery-actions .btn {
   width: 100%;
-  min-height: 3rem;
-  font-size: 1.05rem;
+  min-height: 3.25rem;
+  font-size: 1.12rem;
   font-weight: 800;
 }
 
 .recovery-actions__group--required .btn {
-  min-height: 3.15rem;
-  font-size: 1.1rem;
+  min-height: 3.4rem;
+  font-size: 1.18rem;
 }
 
 .recovery-actions__group--meta .btn {
@@ -3778,10 +3864,6 @@ html[data-theme="light"] body {
   display: none !important;
 }
 
-#recoveryHolguraSlot .checklist-holgura__ref img {
-  max-height: min(42vh, 360px);
-}
-
 .checklist-holgura {
   padding: 0.15rem 0;
 }
@@ -3799,6 +3881,75 @@ html[data-theme="light"] body {
   min-width: 0;
 }
 
+.checklist-holgura__sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto auto auto;
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.checklist-holgura__sides--inlet {
+  grid-template-rows: auto auto auto auto;
+}
+
+.checklist-holgura__col {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.checklist-holgura__sides--inlet .checklist-holgura__col {
+  grid-row: span 4;
+}
+
+.checklist-holgura__col-title {
+  display: flex;
+  align-items: center;
+  min-height: 1.35rem;
+  font-size: 0.88rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.checklist-holgura__col .checklist-sensors__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.65rem;
+  flex-wrap: nowrap;
+  min-height: 1.7rem;
+}
+
+.checklist-holgura__col .checklist-sensors__name {
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+
+.checklist-holgura__col .checklist-sensors__led {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.checklist-holgura .checklist-jogs--side {
+  margin: 0;
+  align-self: stretch;
+}
+
+.checklist-holgura .checklist-jogs--side .btn {
+  width: 100%;
+}
+
 .checklist-holgura__ref {
   margin: 0;
   padding: 0;
@@ -3811,10 +3962,11 @@ html[data-theme="light"] body {
 .checklist-holgura__ref img {
   display: block;
   width: 100%;
+  height: auto;
   max-height: min(72vh, 620px);
   object-fit: contain;
   object-position: center;
-  background: #0b1220;
+  background: transparent;
 }
 
 .checklist-holgura__ref figcaption {
@@ -3833,9 +3985,87 @@ html[data-theme="light"] body {
   flex: 1 1 auto;
 }
 
+/* Recuperación holgura: imagen izq. / lados + acciones der. */
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__ref img {
+  max-height: min(58vh, 520px);
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+  background: transparent;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__sides {
+  grid-template-columns: 1fr;
+  grid-template-rows: none;
+  gap: 0.5rem;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__col {
+  display: flex;
+  flex-direction: column;
+  grid-row: auto;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__col-title {
+  margin: 0;
+  padding-bottom: 0.15rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__col .checklist-sensors__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.85rem;
+}
+
+.modal--recovery.is-holgura #recoveryHolguraSlot .checklist-jogs--side {
+  margin-top: 0.1rem;
+}
+
+@media (max-width: 900px) {
+  .modal--recovery.is-holgura {
+    width: min(44rem, 96vw);
+    max-width: 44rem;
+  }
+
+  .modal--recovery.is-holgura .recovery-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .modal--recovery.is-holgura #recoveryHolguraSlot,
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura,
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__layout {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__ref,
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__side,
+  .modal--recovery.is-holgura .recovery-actions {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__sides {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 520px) {
   .checklist-holgura__ref img {
     max-height: min(58vh, 460px);
+  }
+
+  .checklist-holgura__sides,
+  .modal--recovery.is-holgura #recoveryHolguraSlot .checklist-holgura__sides {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -73,8 +73,8 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E096 | PreAlimentador R | Error | Falla de cilindro. | Verifica el estado del cilindro derecho; solicita revisión antes de manipular el mecanismo. |
 | E097 | PreAlimentador R | Comunicación | El lado no respondió. | Verifica el enlace WiFi del PreAlimentador R con el maestro; si persiste, solicita revisión. |
 | E098 | PreAlimentador R | Error | Holgura no confirmada. | Verifica el suministro de material y el indicador de holgura derecho; solicita revisión si no se recupera. |
-| E099 | PreAlimentador L | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla. |
-| E100 | PreAlimentador R | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar, recupere la holgura desde los botones físicos o desde los botones de la pantalla. |
+| E099 | PreAlimentador L | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar. Recupere la holgura desde los botones físicos o de la pantalla. Apóyese en la imagen de referencia (ayuda visual) para dejar la holgura correcta. |
+| E100 | PreAlimentador R | Error | Insuficiencia de holgura para trabajar. | Insuficiencia de holgura para trabajar. Recupere la holgura desde los botones físicos o de la pantalla. Apóyese en la imagen de referencia (ayuda visual) para dejar la holgura correcta. |
 
 ## 4. Guías por etapa y rutas existentes
 

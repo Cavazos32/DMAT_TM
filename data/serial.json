@@ -24,7 +24,7 @@
     "prefeeder": {
       "port": "COM18",
       "ok": true,
-      "message": "Maestro en l\u00ednea; lados L con enlace."
+      "message": "Maestro en l\u00ednea; lados L/R con enlace."
     }
   }
 }

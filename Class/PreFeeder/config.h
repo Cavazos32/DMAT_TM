@@ -59,14 +59,16 @@ constexpr float PULLER_RPM = 60.0f;
 // SensorMonitor
 constexpr uint32_t HOLGURA_ON_STABLE_MS = 50;
 constexpr uint32_t HOLGURA_OFF_STABLE_MS = 100;
-// Tensión: flanco por ISR en PreFeeder.ino (sin debounce de activación).
+// Tensión: flanco por ISR; solo cuenta si el HIGH dura al menos este tiempo (ruido << 1 ms).
+constexpr uint32_t TENSION_MIN_PULSE_US = 2000;
 // FeedingMode. Valores hasta que el maestro manda los suyos.
 constexpr uint16_t HOLGURA_SETTLE_MS = 150;
 constexpr uint16_t HOLGURA_SETTLE_MS_MIN = 10;
 constexpr uint16_t HOLGURA_SETTLE_MS_MAX = 500;
 constexpr float HOLGURA_ON_FEED_SEC = 2.0f;
-// Holgura OFF y feeder quieto → FAULT_HOLGURA (gracia si ya hay demanda de giro).
+// (Reservado) Antes: holgura OFF + quieto → FAULT_HOLGURA. Ya no aplica:
+// insuficiencia de holgura de error solo por FAULT_TENSION (pin tensión).
 constexpr uint32_t HOLGURA_STOPPED_FAULT_MS = 500;
 constexpr uint32_t HOLGURA_STOPPED_SPINUP_MS = 2000;
-// Automático: motor girando + holgura OFF continuo → stand-by local, sin falla.
+// Automático: motor girando + holgura OFF continuo → para a idle (enclavado), sin falla.
 constexpr uint32_t HOLGURA_EMPTY_IDLE_MS = 8000;

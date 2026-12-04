@@ -11,7 +11,7 @@
  *   error / tecnico = LED rojo + buzzer
  *   falta_material / materialista = LED amarillo
  *   jefe            = buzzer
- *   terminado       = LED verde parpadeando + buzzer (~10 s)
+ *   terminado       = LED verde parpadeando + buzzer (~10 s); luego todo off
  *   presostato HIGH = LED rojo + buzzer (prioridad)
  *   mute_buzzer     = silencia solo el buzzer (LEDs siguen)
  */
@@ -112,8 +112,11 @@ static void applyIndicators() {
   } else if (gState == ANDON_JEFE) {
     buzz = true;
   } else if (gState == ANDON_TERMINADO) {
-    blink_green = true;
-    buzz = (millis() - gTerminadoSinceMs) < PARAM_TERMINADO_BUZZ_MS;
+    /* Tras ~10 s se apagan LED y buzzer; el estado latched sigue siendo terminado. */
+    if ((millis() - gTerminadoSinceMs) < PARAM_TERMINADO_BUZZ_MS) {
+      blink_green = true;
+      buzz = true;
+    }
   } else if (
       gState == ANDON_FALTA_MATERIAL || gState == ANDON_MATERIALISTA) {
     yellow = true;

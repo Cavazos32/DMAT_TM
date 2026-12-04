@@ -69,6 +69,9 @@ CHECKLIST_HOLGURA_LIMIT_CM = 17
 CHECKLIST_AIRE_HOLD_MS = 2000  # holder/encoder sostenidos en firmware antes de validar
 CHECKLIST_ACT_IDEAL_MM = 55.0
 CHECKLIST_ACT_TOL_MM = 0.5
+# Piezas de prueba del checklist (paso 5): longitud fija, no la del modelo.
+CHECKLIST_PIEZAS_MM = 200.0
+CHECKLIST_PIEZAS_TOL_MM = 3.0
 LMGUIDE_STEPS_PER_MM = (770.0 / 45.0) * (550.0 / 548.0) # ServoLMGuide.h: fábrica 770 PUU / 45 mm; campo 550 mm pedido → 548 mm reales.
 LMGUIDE_PUU_SIGN = -1 # El sentido de trabajo es PUU negativo.
 # Igual a PARAM_LM_MOVE_TOLERANCE_MM (0.10): snap de consignas = tolerancia de llegada.
@@ -177,6 +180,8 @@ _CYCLE_LATCH = {
     "cut_done": False,
     "discharge_done": False,
 }
+# Tras purga automática: la siguiente alimentación de ciclo usa flanco OFF→ON.
+_FEED_EDGE_NEXT = False
 # Espejo de salidas PLC: lo actualiza la reply/push del esclavo, no un status pedido.
 _PLC_MIRROR = {
     "known": False,
@@ -216,6 +221,7 @@ _LOT = {
     "active": False,
     "tray_wait": False,
     "home_before": False,
+    "purge_before": False,
     "log_id": 0,
     "cycles_total": 0,
     "cycles_done": 0,
@@ -803,7 +809,13 @@ _DEFAULT_CYCLE_PARAMS = {
 }
 
 # Persistidos en cycle.json junto al ciclo (no son tiempos del orquestador).
-_HMI_CYCLE_EXTRA_KEYS = ("cantidad", "numero_modelo", "longitud_modelo_mm", "modelo_desc")
+_HMI_CYCLE_EXTRA_KEYS = (
+    "cantidad",
+    "numero_modelo",
+    "longitud_modelo_mm",
+    "modelo_desc",
+    "modelo_color",
+)
 
 # Estado inicial (orquestador + UI)
 _MACHINE_STATE = {
@@ -820,6 +832,7 @@ _MACHINE_STATE = {
     "ciclo_feed": {"R": None, "L": None},
     "numero_modelo": "",
     "modelo_desc": "",
+    "modelo_color": None,
     "cantidad": 1,
     "longitud_modelo_mm": None,
     "compensacion_medicion_mm": 0.0,  # legado; ya no se edita ni interviene en el corte
@@ -831,6 +844,7 @@ _MACHINE_STATE = {
     "rutina_fase": "",
     "rutina_manos": False,
     "post_error_purga": False,
+    "lote_terminado_until": 0.0,  # epoch: banner/Andon "Lote terminado" hasta esta hora
     "recovery": {
         "active": False,
         "step": "",
@@ -1739,6 +1753,18 @@ def _run_sides() -> str:
     return ready
 
 
+def _purge_uses_both_sides() -> bool:
+    """Purga/calibración de limpieza: ambos lados, aunque producción sea un solo lado.
+
+    Un lado inhabilitado (poco material) puede seguir con tubo; hay que poder
+    alimentarlo y cortarlo al purgar.
+    """
+    rutina = str(_MACHINE_STATE.get("rutina") or "")
+    if rutina in ("purga", "cal_feeder"):
+        return True
+    return bool(_ROUTINE.get("checklist_dual"))
+
+
 def _cycle_piece_prefix() -> str:
     if not _LOT["active"]:
         return ""
@@ -2624,6 +2650,8 @@ _PF_MANUAL_COMMAND_S = 0.65
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
 _PF_CONTROL_LOCK = threading.RLock()
 _PF_OPERATOR_STOP = False
+# ACK del stop_feed; el latch preventivo no implica paro físico confirmado.
+_PF_OPERATOR_STOP_ACK = False
 _PF_UI_REFRESH_AT = 0.0
 _PLC_VALVES = ("holder", "encoder", "cutter_r", "cutter_l", "gripper")
 _load_serial_cfg()
@@ -3083,9 +3111,9 @@ def _prefeeder_control_reply(sent: dict, op: str, **expected) -> bool:
 
 
 def _prefeeder_side_in_standby(side: str, status=None) -> bool:
-    st = _PF_CACHED_STATUS if status is None else status
-    v = st.get(side) if isinstance(st, dict) else None
-    return isinstance(v, dict) and v.get("standby") is True
+    # Standby eliminado: vacío/paro manual reportan idle. Se conserva el helper
+    # por llamadas existentes; siempre False.
+    return False
 
 
 def _prefeeder_wait_control_status(check, deadline: float) -> dict | None:
@@ -3114,14 +3142,67 @@ def _prefeeder_reported_stopped(status: dict, sides=("L", "R")) -> bool:
     return True
 
 
+def _prefeeder_stop_missing_sides(status: dict | None, sides=("L", "R")) -> list[str]:
+    """Lados sin paro físico reportado. No usa el latch como prueba."""
+    if not isinstance(status, dict):
+        return list(sides)
+    missing: list[str] = []
+    for side in sides:
+        row = status.get(side)
+        if not isinstance(row, dict) or row.get("online") is not True:
+            missing.append(side)
+            continue
+        if row.get("manual_stopped") is not True or row.get("moving") is not False:
+            missing.append(side)
+    if status.get("feed_lock") is not True and not missing:
+        return list(sides)
+    return missing
+
+
+def _prefeeder_stop_has_reading(status: dict | None) -> bool:
+    return isinstance(status, dict) and any(
+        isinstance(status.get(side), dict) for side in ("L", "R")
+    )
+
+
+def _prefeeder_operator_stop_view(status: dict | None = None) -> dict:
+    """Vista HMI del paro dedicado. El bloqueo preventivo no prueba el paro físico."""
+    latched = bool(_PF_OPERATOR_STOP)
+    st = _PF_CACHED_STATUS if status is None else status
+    ack = bool(_PF_OPERATOR_STOP_ACK)
+    reading = _prefeeder_stop_has_reading(st)
+    missing = _prefeeder_stop_missing_sides(st) if reading else ["L", "R"]
+    physical = bool(reading and _prefeeder_reported_stopped(st))
+    confirmed = bool(latched and ack and physical)
+    if not latched:
+        label = ""
+    elif confirmed:
+        label = "Detenido"
+    elif not reading:
+        label = "Paro sin confirmar. Sin lectura."
+    elif missing:
+        label = f"Paro sin confirmar. Falta confirmar lado {'/'.join(missing)}."
+    else:
+        label = "Paro sin confirmar."
+    return {
+        "latched": latched,
+        "ack": ack,
+        "confirmed": confirmed,
+        "reading": reading,
+        "missing": missing if latched and not confirmed else [],
+        "label": label,
+    }
+
+
 def _prefeeder_operator_stop() -> tuple[bool, str]:
-    global _PF_OPERATOR_STOP
+    global _PF_OPERATOR_STOP, _PF_OPERATOR_STOP_ACK, _PF_CACHED_STATUS
     if not _prefeeder_required():
         return False, "Sin COM del PreAlimentador."
     with _CYCLE_SPAWN_LOCK:
         _CYCLE_CTRL["stop_epoch"] = _CYCLE_CTRL.get("stop_epoch", 0) + 1
         with _PF_CONTROL_LOCK:
             _PF_OPERATOR_STOP = True
+            _PF_OPERATOR_STOP_ACK = False
         running = _cycle_thread_alive()
         if running:
             _CYCLE_CTRL["pause_after_step"].set()
@@ -3132,31 +3213,52 @@ def _prefeeder_operator_stop() -> tuple[bool, str]:
             ['{"op":"stop_feed","side":"RL"}'], deadline=time.monotonic() + 1.0
         )
         accepted = _prefeeder_control_reply(sent, "stop_feed", side="RL")
-        stopped = accepted and _prefeeder_wait_control_status(
-            _prefeeder_reported_stopped, time.monotonic() + 2.0
+        _PF_OPERATOR_STOP_ACK = bool(accepted)
+        final_status = None
+        if accepted:
+            final_status = _prefeeder_wait_control_status(
+                _prefeeder_reported_stopped, time.monotonic() + 2.0
+            )
+            if final_status is None:
+                final_status = _PF_CACHED_STATUS
+        else:
+            # Lectura breve solo para el aviso HMI; no desbloquea ni rearma.
+            final_status = _prefeeder_wait_control_status(
+                lambda st: isinstance(st, dict), time.monotonic() + 0.4
+            ) or _PF_CACHED_STATUS
+        if isinstance(final_status, dict):
+            _PF_CACHED_STATUS = final_status
+        stopped = bool(
+            accepted
+            and isinstance(final_status, dict)
+            and _prefeeder_reported_stopped(final_status)
         )
     if not stopped:
-        msg = "No se confirmó la detención de ambos lados del PreAlimentador."
+        msg = _prefeeder_operator_stop_view(final_status)["label"] or "Paro sin confirmar."
         _push_event(msg, "warn")
         return False, msg
-    msg = "PreAlimentador detenido. El lote se conserva. Pulsa Iniciar o Reanudar para continuar."
+    msg = "Detenido. El lote se conserva. Pulsa Iniciar o Reanudar para continuar."
     if running and _cycle_thread_alive():
-        msg = "PreAlimentador detenido. El ciclo terminará el paso en curso y quedará en pausa."
+        msg = "Detenido. El ciclo terminará el paso en curso y quedará en pausa."
     _push_event(msg, "warn")
     return True, msg
 
 
 def _prefeeder_prepare_operator_rearm(sides: str) -> tuple[bool, str]:
-    """Iniciar/Reanudar: rearmar sin alimentar hasta superar el resto de interbloqueos."""
-    global _PF_OPERATOR_STOP
+    """Iniciar/Reanudar: rearmar sin alimentar hasta superar el resto de interbloqueos.
+
+    Siempre rearma los lados pedidos. Tras holgura ON→OFF (~8 s alimentando)
+    el ESP enclava idle (gEmptyIdle) y solo un rearm lo suelta; ese enclave ya
+    no se reporta como standby, así que omitir el rearm deja el lado muerto
+    aunque la holgura vuelva a ON y no haya error en HMI.
+    """
+    global _PF_OPERATOR_STOP, _PF_OPERATOR_STOP_ACK
     if not _prefeeder_required():
         return True, ""
     with _PF_CONTROL_LOCK:
         targets = tuple(x for x in ("R", "L") if x in sides)
         if not targets:
             return False, "No hay un lado seleccionado para rearmar."
-        if not _PF_OPERATOR_STOP and not any(_prefeeder_side_in_standby(x) for x in targets):
-            return True, ""
         if _cycle_thread_alive():
             return False, "Espera a que el ciclo termine de ponerse en pausa."
         if not _prefeeder_set_feed_lock(True, rearm_side="".join(targets)):
@@ -3175,6 +3277,7 @@ def _prefeeder_prepare_operator_rearm(sides: str) -> tuple[bool, str]:
         if not _prefeeder_wait_control_status(ready, time.monotonic() + 2.0):
             return False, "No se confirmó el rearme del PreAlimentador."
         _PF_OPERATOR_STOP = False
+        _PF_OPERATOR_STOP_ACK = False
         return True, ""
 
 
@@ -3226,9 +3329,9 @@ def _prefeeder_side_idle_ok(block: dict | None, *, accept_standby: bool = False)
     if fault:
         return False
     state = str(block.get("state") or "").strip().lower()
-    if block.get("standby") is True or state == "standby":
-        # Para estabilizar podemos confirmar que está parado; para producir no está listo.
-        return accept_standby and block.get("moving") is False
+    # Compat firmware viejo: "standby" se acepta como idle parado.
+    if state == "standby":
+        return block.get("moving") is False
     return state == "idle"
 
 
@@ -3458,6 +3561,33 @@ def _material_side_from_feed_error(error_name: str) -> str:
     return ""
 
 
+def _material_side_guess_from_sensors(mst: dict | None = None) -> str:
+    """Lado(s) sin material / con flanco de terminado (para stopped→E053..055)."""
+    status = mst
+    if status is None:
+        try:
+            status = _motion_status_get()
+        except Exception:
+            status = None
+    sides = [
+        s
+        for s in _poll_material_events_from_status(status)
+        if _material_side_enabled_for_prod(s)
+    ]
+    if not sides and isinstance(status, dict):
+        run = _run_sides() or _sides_ready_mask() or "LR"
+        for s in ("R", "L"):
+            if s not in run or not _material_side_enabled_for_prod(s):
+                continue
+            block = status.get("enc_" + s)
+            if isinstance(block, dict) and block.get("material") is False:
+                sides.append(s)
+    out = ""
+    for s in sides:
+        out = _merge_side(out, s)
+    return out
+
+
 def _merge_side(a: str, b: str) -> str:
     sides = set()
     for s in (a, b):
@@ -3630,9 +3760,9 @@ def _sides_block_next_piece() -> bool:
 
 def _valve_allowed_for_ready_sides(valve: str) -> str | None:
     """None = omitir. Puede reducir cutters al lado listo."""
-    # Checklist piezas: misma regla que _run_sides (LR forzado) — no omitir corte
-    # por candado SIDE_READY/both_empty_lock heredado de producción.
-    if _MACHINE_STATE.get("rutina") == "checklist":
+    # Checklist / purga de limpieza: ambos cortadores (no heredar un solo lado
+    # de producción; el lado inhabilitado también debe poder vaciarse).
+    if _MACHINE_STATE.get("rutina") == "checklist" or _purge_uses_both_sides():
         ready = "LR"
     else:
         ready = _sides_ready_mask()
@@ -3771,15 +3901,19 @@ def _material_guide_liberar(side: str) -> str:
 
 def _material_guide_liberar_done(side: str) -> str:
     lab = _material_side_label(side)
-    return (
+    base = (
         f"Retira el material sobrante y revisa la pieza afectada"
         + (f" del lado {lab}." if lab else ".")
     )
+    return base + " Pulsa Continuar cuando el área esté libre."
 
 
 def _material_guide_inspeccion(classifiable: str) -> str:
     lab = _material_side_label(classifiable)
-    return f"Clasifica la pieza del lado {lab}: Good suma al lote; NG no."
+    return (
+        f"Clasifica la pieza del lado {lab}: "
+        "Longitud correcta suma al lote; Longitud incorrecta no."
+    )
 
 
 def _material_guide_seleccionar() -> str:
@@ -3874,7 +4008,7 @@ def _material_apply_inspect_credit(mode: str, side: str = "") -> tuple[bool, str
     rec = _recovery_get()
     mode_s = str(mode or "").strip().lower()
     if mode_s not in ("good", "ng"):
-        return False, "Usa Good o NG."
+        return False, "Usa Longitud correcta o Longitud incorrecta."
     clas = str(rec.get("classifiable") or _MATERIAL_REC.get("classifiable") or "")
     pending = _material_inspect_pending(rec)
     side_s = str(side or "").strip().upper()
@@ -4557,6 +4691,7 @@ def _error_reset_blocked_message() -> str:
 
 def _prefeeder_public_summary() -> dict:
     """Resumen para el HMI (sin consultar COM si no hay caché)."""
+    stop_view = _prefeeder_operator_stop_view()
     if not _prefeeder_required():
         return {
             "com": False,
@@ -4565,9 +4700,14 @@ def _prefeeder_public_summary() -> dict:
             "feed_lock": None,
             "label": "Sin puerto",
             "tone": "muted",
+            "operator_stop": stop_view["latched"],
+            "stop_confirmed": stop_view["confirmed"],
+            "stop_label": stop_view["label"],
+            "stop_missing": list(stop_view["missing"]),
         }
     st = _PF_CACHED_STATUS
     if not st:
+        stop_view = _prefeeder_operator_stop_view(None)
         return {
             "com": True,
             "ready": False,
@@ -4575,13 +4715,24 @@ def _prefeeder_public_summary() -> dict:
             "feed_lock": True,
             "label": "Sin enlace al maestro",
             "tone": "warn",
+            "operator_stop": stop_view["latched"],
+            "stop_confirmed": stop_view["confirmed"],
+            "stop_label": stop_view["label"],
+            "stop_missing": list(stop_view["missing"]),
         }
+    stop_view = _prefeeder_operator_stop_view(st)
     faults = _prefeeder_fault_codes_active(st)
     feed_lock = bool(st.get("feed_lock"))
     ready = _prefeeder_status_ready(st)
     offline = _prefeeder_offline_sides(st)
     stable = _prefeeder_sides_online(st) and not faults
-    if faults:
+    if stop_view["latched"] and stop_view["confirmed"]:
+        tone = "warn"
+        label = "Detenido"
+    elif stop_view["latched"]:
+        tone = "warn"
+        label = stop_view["label"] or "Paro sin confirmar"
+    elif faults:
         tone = "warn"
         label = "Bloqueado"
     elif offline:
@@ -4610,6 +4761,10 @@ def _prefeeder_public_summary() -> dict:
         "feed_lock": feed_lock,
         "label": label,
         "tone": tone,
+        "operator_stop": stop_view["latched"],
+        "stop_confirmed": stop_view["confirmed"],
+        "stop_label": stop_view["label"],
+        "stop_missing": list(stop_view["missing"]),
     }
 
 
@@ -5324,8 +5479,42 @@ def _deep_merge_motion_tune(base: dict, patch: dict) -> None:
             base[key] = val
 
 
+# Colores de catálogo (pruebas). Nombre → hex de presentación HMI.
+_BOM_COLOR_HEX = {
+    "BLACK": "#343C49",
+    "GRAY": "#627985",
+    "WHITE": "#E8E5DC",
+    "GREEN": "#3BA36A",
+    "BROWN": "#AF704C",
+    "CYAN": "#4CBADC",
+    "PURPLE": "#8D6CC0",
+    "BLUE": "#3558A8",
+    "RED": "#D64052",
+    "YELLOW": "#E7B53D",
+}
+_BOM_HEX_COLOR = {hex_v: name for name, hex_v in _BOM_COLOR_HEX.items()}
+
+
+def _resolve_bom_color(raw_color) -> tuple[str | None, str | None]:
+    """Devuelve (nombre, hex). Acepta nombre de catálogo o #RRGGBB."""
+    if not isinstance(raw_color, str):
+        return None, None
+    token = raw_color.strip().upper()
+    if not token:
+        return None, None
+    if token in _BOM_COLOR_HEX:
+        return token, _BOM_COLOR_HEX[token]
+    if (
+        len(token) == 7
+        and token.startswith("#")
+        and all(c in "0123456789ABCDEF" for c in token[1:])
+    ):
+        return _BOM_HEX_COLOR.get(token), token
+    return None, None
+
+
 def _normalize_modelo_entry(raw) -> dict | None:
-    """Unifica BOM {item, desc, longitud} y legado {modelo, longitud_mm}."""
+    """Unifica BOM {item, desc, longitud, color, qty} y legado {modelo, longitud_mm}."""
     if not isinstance(raw, dict):
         return None
     modelo = str(raw.get("item") or raw.get("modelo") or "").strip()
@@ -5340,11 +5529,22 @@ def _normalize_modelo_entry(raw) -> dict | None:
     except (TypeError, ValueError):
         longitud_mm = None
     # Campo visual del catálogo. No se usa como ID del sensor ni viaja a Motion.
-    color = raw.get("color")
-    color = color.strip().upper() if isinstance(color, str) else ""
-    if len(color) != 7 or not color.startswith("#") or any(c not in "0123456789ABCDEF" for c in color[1:]):
-        color = None
-    return {"modelo": modelo, "desc": desc, "longitud_mm": longitud_mm, "color": color}
+    color_name, color_hex = _resolve_bom_color(raw.get("color"))
+    qty = raw.get("qty")
+    try:
+        qty_n = int(qty) if qty is not None and str(qty).strip() != "" else None
+    except (TypeError, ValueError):
+        qty_n = None
+    if qty_n is not None and qty_n < 1:
+        qty_n = None
+    return {
+        "modelo": modelo,
+        "desc": desc,
+        "longitud_mm": longitud_mm,
+        "color": color_name,
+        "color_hex": color_hex,
+        "qty": qty_n,
+    }
 
 
 def _load_modelos():
@@ -5376,7 +5576,12 @@ def _find_modelo(modelo_id: str):
     return None
 
 
-def _apply_modelo_selection(modelo_id: str, longitud_mm=None, desc: str | None = None) -> tuple[bool, str]:
+def _apply_modelo_selection(
+    modelo_id: str,
+    longitud_mm=None,
+    desc: str | None = None,
+    apply_qty: bool = False,
+) -> tuple[bool, str]:
     """Aplica modelo/longitud al estado. longitud_mm permite entrada manual o override."""
     mid = str(modelo_id or "").strip()
     entry = _find_modelo(mid) if mid else None
@@ -5397,8 +5602,13 @@ def _apply_modelo_selection(modelo_id: str, longitud_mm=None, desc: str | None =
         _MACHINE_STATE["numero_modelo"] = entry["modelo"]
         _MACHINE_STATE["modelo_desc"] = str(use_desc or "").strip()
         _MACHINE_STATE["longitud_modelo_mm"] = length
+        _MACHINE_STATE["modelo_color"] = entry.get("color")
         _MOTION_DATA["modelo_id"] = entry["modelo"]
         _MOTION_DATA["target_length_mm"] = length
+        if apply_qty and entry.get("qty") is not None:
+            with _CYCLE_SPAWN_LOCK:
+                if not (_LOT["active"] or _LOT["tray_wait"]):
+                    _MACHINE_STATE["cantidad"] = int(entry["qty"])
         # Fuerza set_data en el próximo sync / solape (fingerprint distinto).
         if _MOTION_CFG.get("data_fp") != _motion_data_fingerprint():
             _MOTION_CFG["data_fp"] = ""
@@ -5408,6 +5618,7 @@ def _apply_modelo_selection(modelo_id: str, longitud_mm=None, desc: str | None =
         _MACHINE_STATE["numero_modelo"] = ""
         _MACHINE_STATE["modelo_desc"] = ""
         _MACHINE_STATE["longitud_modelo_mm"] = None
+        _MACHINE_STATE["modelo_color"] = None
         _MOTION_DATA["modelo_id"] = ""
         _MOTION_DATA["target_length_mm"] = None
         _MOTION_CFG["data_fp"] = ""
@@ -5419,10 +5630,62 @@ def _apply_modelo_selection(modelo_id: str, longitud_mm=None, desc: str | None =
     _MACHINE_STATE["numero_modelo"] = mid
     _MACHINE_STATE["modelo_desc"] = str(desc or "").strip()
     _MACHINE_STATE["longitud_modelo_mm"] = length
+    _MACHINE_STATE["modelo_color"] = None
     _MOTION_DATA["modelo_id"] = mid or f"L{length:g}"
     _MOTION_DATA["target_length_mm"] = length
     if _MOTION_CFG.get("data_fp") != _motion_data_fingerprint():
         _MOTION_CFG["data_fp"] = ""
+    return True, ""
+
+
+def _save_bom_entry_fields(modelo_id: str, color=None, qty=None) -> tuple[bool, str]:
+    """Actualiza color/qty de un ítem en bom_longitudes.json (pruebas)."""
+    mid = str(modelo_id or "").strip()
+    if not mid:
+        return False, "Falta el modelo."
+    if not BOM_LONGITUDES_PATH.exists():
+        return False, "No hay catálogo BOM."
+    color_name = None
+    if color is not None:
+        color_name, _hex = _resolve_bom_color(color)
+        if color_name is None:
+            return False, "Color no válido."
+    qty_n = None
+    if qty is not None and str(qty).strip() != "":
+        try:
+            qty_n = int(qty)
+        except (TypeError, ValueError):
+            return False, "La cantidad tiene que ser un entero."
+        if qty_n < 1:
+            return False, "La cantidad tiene que ser al menos 1."
+    try:
+        with BOM_LONGITUDES_PATH.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False, "No se pudo leer el catálogo BOM."
+    if not isinstance(data, list):
+        return False, "Catálogo BOM inválido."
+    found = False
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("item") or row.get("modelo") or "").strip() != mid:
+            continue
+        if color_name is not None:
+            row["color"] = color_name
+        if qty_n is not None:
+            row["qty"] = qty_n
+        found = True
+        break
+    if not found:
+        return False, "Modelo no encontrado en el BOM."
+    try:
+        BOM_LONGITUDES_PATH.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        return False, "No se pudo guardar el catálogo BOM."
     return True, ""
 
 
@@ -5477,6 +5740,8 @@ def _save_hmi_cycle_extras() -> None:
             params["cantidad"] = 1
         params["numero_modelo"] = str(_MACHINE_STATE.get("numero_modelo") or "").strip()
         params["modelo_desc"] = str(_MACHINE_STATE.get("modelo_desc") or "").strip()
+        color_name, _color_hex = _resolve_bom_color(_MACHINE_STATE.get("modelo_color"))
+        params["modelo_color"] = color_name
         length = _MACHINE_STATE.get("longitud_modelo_mm")
         try:
             params["longitud_modelo_mm"] = float(length) if length is not None else None
@@ -5510,12 +5775,15 @@ def _hydrate_hmi_from_cycle() -> None:
     modelo_id = str(params.get("numero_modelo") or "").strip()
     saved_len = params.get("longitud_modelo_mm")
     saved_desc = str(params.get("modelo_desc") or "").strip()
+    saved_color, _ = _resolve_bom_color(params.get("modelo_color"))
     if not modelo_id and saved_len is None:
         return
     try:
         ok, _err = _apply_modelo_selection(modelo_id, saved_len, saved_desc or None)
     except (OSError, json.JSONDecodeError):
         ok = False
+    if ok and saved_color:
+        _MACHINE_STATE["modelo_color"] = saved_color
     if not ok and modelo_id:
         # Catálogo no disponible: conserva lo persistido si hay longitud.
         try:
@@ -5526,6 +5794,7 @@ def _hydrate_hmi_from_cycle() -> None:
             return
         _MACHINE_STATE["numero_modelo"] = modelo_id
         _MACHINE_STATE["modelo_desc"] = saved_desc
+        _MACHINE_STATE["modelo_color"] = saved_color
         _MACHINE_STATE["longitud_modelo_mm"] = length
         _MOTION_DATA["modelo_id"] = modelo_id
         _MOTION_DATA["target_length_mm"] = length
@@ -5594,33 +5863,49 @@ def _clear_event_log() -> int:
         return _EVENTS_REV
 
 
-# Atención amarilla: timeout de láser (Material ya es error común).
-_ANDON_YELLOW_CODES = frozenset({"E033", "E034"})
 _ANDON_CALLS = frozenset({"materialista", "jefe", "tecnico"})
+# Misma ventana que Andon.ino PARAM_TERMINADO_BUZZ_MS (verde parpadeante + buzzer).
+_ANDON_TERMINADO_S = 10.0
+
+
+def _lote_terminado_active(machine: dict | None = None) -> bool:
+    src = machine if isinstance(machine, dict) else _MACHINE_STATE
+    until = float(src.get("lote_terminado_until") or 0)
+    return until > 0 and time.time() < until
+
+
+def _clear_lote_terminado_banner_if_due() -> bool:
+    """Al apagarse el Andon (fin de ventana), quita el banner Lote terminado."""
+    with _STATE_LOCK:
+        until = float(_MACHINE_STATE.get("lote_terminado_until") or 0)
+        if until <= 0 or time.time() < until:
+            return False
+        _MACHINE_STATE["lote_terminado_until"] = 0
+        if str(_MACHINE_STATE.get("estado_label") or "") == "Lote terminado":
+            _MACHINE_STATE["estado_label"] = "En espera"
+        msg = str(_MACHINE_STATE.get("mensaje") or "")
+        if msg.startswith("Lote terminado"):
+            _MACHINE_STATE["mensaje"] = ""
+    return True
 
 
 def _andon_desired(machine: dict) -> str:
-    """Estado torre Andon. Prioridad: error > llamada > kanban > atención > ciclo > idle."""
+    """Estado torre Andon. Prioridad: error > recuperación > llamada > kanban > ciclo > idle."""
     code = str(machine.get("ciclo_error") or "").strip()
     call = str(machine.get("andon_call") or "").strip()
-    yellow_attn = code in _ANDON_YELLOW_CODES
+    rec = machine.get("recovery") if isinstance(machine.get("recovery"), dict) else {}
+    recovery_open = bool(rec.get("active")) or bool(machine.get("post_error_purga"))
 
-    if code and code not in _ANDON_YELLOW_CODES:
-        return "error"
-    if machine.get("estado") == "error" and not yellow_attn:
+    # Todo error de ciclo / recuperación: rojo + buzzer (incluye E033/E034).
+    if code or machine.get("estado") == "error" or recovery_open:
         return "error"
     if call in _ANDON_CALLS:
         return call
-    if (
-        not machine.get("ciclo_en_curso")
-        and int(machine.get("ciclo_paso_indice") or 0) >= len(CYCLE_STEPS)
-    ):
+    # Lote terminado: verde parpadeante ~10 s; luego simple (torreta apagada).
+    if _lote_terminado_active(machine):
         return "terminado"
-    if yellow_attn:
-        return "falta_material"
-    if machine.get("estado") == "running" or (
-        machine.get("ciclo_en_curso") and machine.get("estado") == "paused"
-    ):
+    # Solo verde fijo con ciclo en marcha. En pausa torreta apagada.
+    if machine.get("estado") == "running":
         return "trabajando"
     return "simple"
 
@@ -5714,6 +5999,8 @@ def _andon_mute_buzzer_toggle() -> bool:
 
 
 def _public_machine_state() -> dict:
+    if _clear_lote_terminado_banner_if_due():
+        _andon_publish_from_state()
     estimado_s, corriendo_s = _lot_times_now()
     with _STATE_LOCK:
         state = dict(_MACHINE_STATE)
@@ -5725,6 +6012,7 @@ def _public_machine_state() -> dict:
         state["charola_llena"] = bool(_LOT["tray_wait"])
         state["charola_ciclos"] = int(_LOT["deposits_per_tray"] or 0) if _LOT["tray_wait"] else 0
         state["lote_activo"] = bool(_LOT["active"] or _LOT["tray_wait"])
+        state["lote_terminado"] = _lote_terminado_active(state)
         done_c = int(_LOT["cycles_done"] or 0)
         total_c = int(_LOT["cycles_total"] or 0)
         state["lote_ciclos_hechos"] = done_c
@@ -5829,12 +6117,17 @@ def _public_machine_state() -> dict:
         "max_travel_mm": _checklist_max_travel_mm(),
         "act_ideal_mm": CHECKLIST_ACT_IDEAL_MM,
         "act_tol_mm": CHECKLIST_ACT_TOL_MM,
+        "piezas_mm": CHECKLIST_PIEZAS_MM,
+        "piezas_tol_mm": CHECKLIST_PIEZAS_TOL_MM,
         "max_cycles": CHECKLIST_MAX_CYCLES,
         "pasos": 7,
     }
     state["mantenimiento_log"] = _mant_log_read()
     state["prefeeder"] = _prefeeder_public_summary()
     state["plc_outputs"] = _plc_mirror_public()
+    color_name, color_hex = _resolve_bom_color(state.get("modelo_color"))
+    state["modelo_color"] = color_name
+    state["modelo_color_hex"] = color_hex
     return state
 
 
@@ -6439,7 +6732,6 @@ def _read_feed_stage(sent: dict):
 
 
 def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = None) -> None:
-    _ = feed
     if _OVERLAP.get("feed_done"):
         return
     if _cycle_should_stop():
@@ -6447,10 +6739,26 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
     err = (error_name or "").strip() or "feed_no_reply"
     if err == "ok":
         err = "unknown"
-    warn_key = (warn or err).strip().lower()
-    mat_side = _material_side_from_feed_error(warn_key) or _material_side_from_feed_error(err)
+    warn_key = (warn or "").strip().lower()
+    mat_side = (
+        _material_side_from_feed_error(warn_key)
+        or _material_side_from_feed_error(err)
+        or _feed_stage_material_side(feed, "LR")
+    )
+    # feeder_stop por material OFF → Motion reporta "stopped" (E045). Tratarlo
+    # como insuficiencia de material (E053/E054/E055), no como paro genérico.
+    if not mat_side and err == "stopped":
+        mat_side = _material_side_guess_from_sensors()
     if mat_side:
-        _material_fail(mat_side)
+        origin = (
+            "overlap"
+            if _OVERLAP.get("on") and not _OVERLAP.get("feed_done")
+            else "current"
+        )
+        _material_fail(mat_side, origin=origin)
+        return
+    rec = _recovery_get()
+    if err == "stopped" and rec.get("kind") == "material" and rec.get("active"):
         return
     code = error_codes.feed_stage_code(err)
     if code == "E038":
@@ -6609,7 +6917,11 @@ def _cycle_feeder_servo(on: bool, side: str | None = None) -> bool:
 
 def _enable_feeder_for_purga(side: str | None = None) -> None:
     """Antes de purgar/alimentar: Enable del lado pedido o de los feed_sides activos."""
-    default = "RL" if side is None and _checklist_dual_active() else ""
+    default = (
+        "RL"
+        if side is None and (_checklist_dual_active() or _purge_uses_both_sides())
+        else ""
+    )
     s = str(side or default or _recovery_get().get("side") or "").strip().upper()
     if s in ("RL", "LR"):
         _enable_feeder_for_purga("R")
@@ -6727,9 +7039,9 @@ def _cycle_apply_before_cut(params: dict) -> bool:
 
 
 def _cycle_run_step(step_id: str, params: dict) -> bool:
+    global _CYCLE_SET_DATA_ON_HOME, _FEED_EDGE_NEXT
     # Step 1. Start — set_data (omitido si ya viajó en el home de arranque fresco).
     if step_id == "1":
-        global _CYCLE_SET_DATA_ON_HOME
         if _CYCLE_SET_DATA_ON_HOME:
             _CYCLE_SET_DATA_ON_HOME = False
             return True
@@ -6747,7 +7059,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 not _SIDE_READY.get("R") and not _SIDE_READY.get("L")
             ):
                 msg = (
-                    "Lados inhabilitados. Usa «Habilitar lado» con material presente."
+                    "Lados inhabilitados. Usa «Seleccionar lado» con material presente."
                 )
             else:
                 msg = "Se requiere material en ambos lados"
@@ -6758,9 +7070,12 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 en_curso=bool(_LOT.get("active")),
             )
             return False
+        use_edge = bool(_FEED_EDGE_NEXT)
+        _FEED_EDGE_NEXT = False
         payload = _feed_stage_payload(
             sides if sides in ("R", "L") else None,
             with_tune=not bool(_MOTION_CFG.get("ok")),
+            edge=use_edge,
         )
         side_name = {"R": "derecho", "L": "izquierdo", "LR": "L y R"}.get(sides, sides)
         _set_machine_ui(mensaje=_cycle_piece_prefix() + f"Alimentación {side_name}.")
@@ -7886,7 +8201,7 @@ def _overlap_handoff() -> tuple[int, float | None]:
 
 
 def _finish_piece_idle(mensaje: str) -> None:
-    global _LAST_PIECE_S, _PIECE_TICK0, _LOT_T0
+    global _LAST_PIECE_S, _PIECE_TICK0, _LOT_T0, _FEED_EDGE_NEXT
     lot_elapsed = 0.0
     if _LOT_T0 is not None:
         lot_elapsed = max(0.0, time.time() - _LOT_T0)
@@ -7899,12 +8214,16 @@ def _finish_piece_idle(mensaje: str) -> None:
     _LOT["active"] = False
     _LOT["tray_wait"] = False
     _LOT["home_before"] = False
+    _LOT["purge_before"] = False
+    _FEED_EDGE_NEXT = False
     _CYCLE_CTRL["step_mode"] = False
     _PIECE_TICK0 = None
     _LOT_T0 = None
+    lote_banner = lot_done and str(mensaje or "").startswith("Lote terminado")
+    label = "Lote terminado" if lote_banner else "En espera"
     _set_machine_ui(
         estado="idle",
-        estado_label="En espera",
+        estado_label=label,
         mensaje=mensaje,
         en_curso=False,
         ciclo_error="",
@@ -7917,6 +8236,13 @@ def _finish_piece_idle(mensaje: str) -> None:
     )
     with _STATE_LOCK:
         _MACHINE_STATE["tiempo_estimado_s"] = 0 if lot_done else None
+        if lote_banner:
+            _MACHINE_STATE["lote_terminado_until"] = time.time() + _ANDON_TERMINADO_S
+        else:
+            _MACHINE_STATE["lote_terminado_until"] = 0.0
+    # Republish Andon ya con la ventana de terminado activa.
+    if lote_banner:
+        _andon_publish_from_state()
     _overlap_reset()
     _cycle_latch_reset()
     _prefeeder_lock_after_cycle_async()
@@ -7928,13 +8254,10 @@ def _enter_tray_wait(deposits: int) -> None:
     lot_elapsed = 0.0
     if _LOT_T0 is not None:
         lot_elapsed = max(0.0, time.time() - _LOT_T0)
-    primed = " Material ya alimentado." if _feed_prime_ready() else ""
     _set_machine_ui(
         estado="paused",
         estado_label="Charola llena",
-        mensaje=(
-            f"Charola llena — {deposits} ciclos. Vacía la charola y confirma.{primed}"
-        ),
+        mensaje=f"Charola llena — {deposits} ciclos. Vacía la charola y confirma.",
         en_curso=True,
         step_id="",
         step_index=0,
@@ -8088,7 +8411,7 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
                     label = "Paso a paso"
                     event = f"Paso a paso — paso {step_id} completado."
                 else:
-                    msg = "Ciclo en pausa. Reanudar para continuar."
+                    msg = ""
                     label = "Pausa"
                     event = "Pausa — paso actual completado."
                 pause_elapsed = round(max(0.0, elapsed), 1)
@@ -8133,6 +8456,52 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
         while True:
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                 return
+            # Arranque de lote: purga automática y continúa sin pasos extra.
+            if (
+                lot_mode
+                and index == 0
+                and int(_LOT.get("cycles_done") or 0) == 0
+                and _LOT.get("purge_before")
+            ):
+                _ROUTINE["stop"].clear()
+                dual = str(_LOT.get("sides") or _lot_cycle_sides_now() or "").upper() in (
+                    "LR",
+                    "RL",
+                    "BOTH",
+                    "AMBOS",
+                )
+                _set_machine_ui(
+                    estado_label="Ciclo en marcha",
+                    mensaje="Purga inicial…",
+                )
+                ok_purge = _auto_purge_core(dual=dual)
+                if not _cycle_worker_is_current(gen) or _cycle_should_abort():
+                    return
+                if not ok_purge or _ROUTINE["stop"].is_set():
+                    _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+                    if _ROUTINE["stop"].is_set() or _cycle_should_stop():
+                        return
+                    _set_machine_ui(
+                        estado="paused",
+                        estado_label="Purga pendiente",
+                        mensaje="La purga inicial no se completó. Pulsa Reanudar.",
+                        en_curso=True,
+                        step_id="1",
+                        step_index=0,
+                    )
+                    return
+                _LOT["purge_before"] = False
+                _sides_refresh_ready(mark_purge_ok=True)
+                _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+                _set_machine_ui(
+                    estado="running",
+                    estado_label=(
+                        "Paso a paso"
+                        if _CYCLE_CTRL.get("step_mode")
+                        else "Ciclo en marcha"
+                    ),
+                    mensaje="Secuencia automática iniciada.",
+                )
             if lot_mode and index == 0 and any(_prefeeder_side_in_standby(s) for s in ("R", "L")):
                 next_sides = _lot_next_cycle_sides()
                 if not next_sides:
@@ -8151,7 +8520,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             _mant_add_cycle()
             if not lot_mode:
                 if _cycle_worker_is_current(gen):
-                    _finish_piece_idle("Ciclo completado. Listo para siguiente Start.")
+                    _finish_piece_idle("Ciclo completado.")
                 return
             if not _cycle_worker_is_current(gen) or _cycle_should_abort() or not _LOT["active"]:
                 return
@@ -8217,11 +8586,8 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     _finish_piece_idle("Prueba paso a paso terminada.")
                 else:
                     _feed_prime_prepare_after_segment()
-                    primed = " Material listo para el siguiente Start." if _feed_prime_ready() else ""
                     _push_event(f"Lote terminado. QTY {qty} | R{pr}/L{pl}.")
-                    _finish_piece_idle(
-                        f"Lote terminado. QTY {qty} | R{pr}/L{pl}.{primed}"
-                    )
+                    _finish_piece_idle("Lote terminado")
                 return
             if deposits and done % deposits == 0:
                 _feed_prime_prepare_after_segment()
@@ -8246,7 +8612,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                 _set_machine_ui(
                     estado="paused",
                     estado_label="Pausa",
-                    mensaje="Ciclo en pausa. Reanudar para continuar.",
+                    mensaje="",
                     en_curso=True,
                     step_id=step["id"],
                     step_index=index,
@@ -8471,6 +8837,10 @@ def _cycle_start(
         _LOT["log_id"] = _LOT_SEQ
         _LOT["tray_wait"] = False
         _LOT["home_before"] = False
+        _MACHINE_STATE["lote_terminado_until"] = 0.0
+        # Purga automática al arrancar el lote; el worker la ejecuta y sigue.
+        # Paso a paso / pieza de prueba: sin purga previa (evita un ciclo de más).
+        _LOT["purge_before"] = not bool(step_mode)
         _LOT["cycles_total"] = cycles
         _LOT["cycles_done"] = 0
         _lot_init_piece_targets(qty, sides)
@@ -8770,12 +9140,14 @@ def _charola_vacia(_data=None) -> tuple[bool, str]:
 
 def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Iniciar.") -> None:
     """Solo Detener (o el finally del hilo tras Detener) debe llegar aquí y borrar el lote."""
-    global _STEP4_CLOSES, _PIECE_TICK0, _LOT_T0
+    global _STEP4_CLOSES, _PIECE_TICK0, _LOT_T0, _FEED_EDGE_NEXT
     global _PREV_PIECE_END_T, _CADENCE_T0, _CADENCE_INTERRUPTED, _CADENCE_RECORDED
     _STEP4_CLOSES = False
     _LOT["active"] = False
     _LOT["tray_wait"] = False
     _LOT["home_before"] = False
+    _LOT["purge_before"] = False
+    _FEED_EDGE_NEXT = False
     _LOT["cycles_done"] = 0
     _LOT["cycles_total"] = 0
     _LOT["qty_total"] = 0
@@ -8919,6 +9291,11 @@ def _cycle_reset_error() -> tuple[bool, str]:
             _set_machine_ui(estado="paused", estado_label="Recuperación", ciclo_error="")
             return True, "Sigue la recuperación de material."
         return False, "Usa las acciones del aviso de recuperación de material."
+    # Holgura: Confirmar = Reset; exige sensores OK en R/L antes de avanzar.
+    if rec_now.get("kind") == "holgura":
+        ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
+        if not ok_h:
+            return False, err_h
     def _keep_lot() -> bool:
         return bool(
             _MACHINE_STATE.get("ciclo_en_curso")
@@ -9657,7 +10034,13 @@ def _feeder_test(side: str, tune: dict) -> dict:
 
 
 def _purge_feed_side() -> str | None:
-    """Lado de purga según feed_sides activos. None = ambos."""
+    """Lado de purga. None = ambos.
+
+    En purga de limpieza no se limita a SIDE_READY de producción: el lado
+    inhabilitado también debe poder vaciarse.
+    """
+    if _purge_uses_both_sides():
+        return None
     sides = _run_sides()
     return sides if sides in ("R", "L") else None
 
@@ -9683,6 +10066,44 @@ def _purga_feed_ok_msg() -> str:
 
 def _purga_continuar_banner() -> tuple[str, str]:
     return "Proceso de limpieza en curso", "NO INTRODUCIR MANOS"
+
+
+def _auto_purge_core(*, dual: bool = False) -> bool:
+    """Purga automática: park + holder + feed láser + corte. True si completa.
+
+    No llama _purga_finish ni abre menú. Usa _ROUTINE['stop'] para abortar.
+    Si completa, marca _FEED_EDGE_NEXT para la siguiente alimentación de ciclo.
+    """
+    global _FEED_EDGE_NEXT
+    if _ROUTINE["stop"].is_set():
+        return False
+    if not _routine_plc_off_confirmed():
+        return False
+    _gripper_holding_set(False)
+    _enable_feeder_for_purga("LR" if dual else None)
+    label, aviso = _purga_continuar_banner()
+    _set_routine_ui(estado_label=label, mensaje=aviso, rutina_manos=True)
+    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
+        return False
+    if not _purga_close_holder() or _ROUTINE["stop"].is_set():
+        return False
+    ok_feed, code, _feed = _feed_laser()
+    if _ROUTINE["stop"].is_set():
+        return False
+    if not ok_feed:
+        if code:
+            _push_event(error_codes.format_message(code), "error")
+        return False
+    try:
+        ok_cut = _purge_cut()
+    except Exception as exc:
+        _push_event(f"Purga automática: error en corte ({exc}).", "error")
+        return False
+    if bool(ok_cut) and not _ROUTINE["stop"].is_set():
+        # Misma regla que tras corte: ON heredado no cuenta; OFF→ON mide la pieza.
+        _FEED_EDGE_NEXT = True
+        return True
+    return False
 
 
 def _purga_error_action_guide(code: str = "", *, fallback: str = "") -> str:
@@ -9840,7 +10261,10 @@ def _purga_finish(cancelled: bool) -> None:
         _MACHINE_STATE["rutina_manos"] = False
         from_lote = bool(_ROUTINE.get("from_lote"))
         _ROUTINE["from_lote"] = False
-        recovery = bool(_MACHINE_STATE.get("post_error_purga"))
+        rec_now = dict(_MACHINE_STATE.get("recovery") or {})
+        recovery = bool(_MACHINE_STATE.get("post_error_purga")) or bool(
+            rec_now.get("active")
+        )
         keep = bool(
             _MACHINE_STATE.get("ciclo_en_curso")
             or _LOT.get("active")
@@ -9868,17 +10292,10 @@ def _purga_finish(cancelled: bool) -> None:
         _push_event("Purga terminada.")
         msg = "Purga terminada."
         if recovery:
+            # Sin paso 4: cierra recuperación, banner en pausa; Andon apaga solo.
             with _STATE_LOCK:
                 _MACHINE_STATE["post_error_purga"] = False
-                rec = dict(_MACHINE_STATE.get("recovery") or _recovery_blank())
-                if rec.get("active"):
-                    rec["step"] = "listo"
-                    rec["busy"] = False
-                    rec["guide"] = (
-                        "Purga terminada. Pulsa Volver a pantalla principal y reanudar. "
-                        "Esta pieza no suma al contador."
-                    )
-                    _MACHINE_STATE["recovery"] = rec
+            _recovery_clear()
             if keep:
                 if _LOT.get("tray_wait"):
                     deposits = int(_LOT.get("deposits_per_tray") or 0)
@@ -9886,7 +10303,7 @@ def _purga_finish(cancelled: bool) -> None:
                         estado="paused",
                         estado_label="Charola llena",
                         mensaje=(
-                            f"Purga terminada. Charola llena — {deposits} ciclos. "
+                            f"Charola llena — {deposits} ciclos. "
                             "Vacía la charola y confirma."
                         ),
                         en_curso=True,
@@ -9894,31 +10311,20 @@ def _purga_finish(cancelled: bool) -> None:
                     )
                 else:
                     # Pieza incompleta: se reintenta desde el 1. cycles_done intacto.
-                    if _LOT.get("active"):
-                        piece = int(_LOT.get("cycles_done") or 0) + 1
-                        total = int(_LOT.get("cycles_total") or 0)
-                        rearm_msg = (
-                            f"Listo. Pieza {piece} de {total} se reintenta desde el inicio. "
-                            "Puedes Reanudar."
-                        )
-                    else:
-                        rearm_msg = (
-                            "Listo. La pieza se reintenta desde el inicio. Puedes Reanudar."
-                        )
-                    _rearm_piece(rearm_msg)
+                    _rearm_piece("")
             else:
                 _set_machine_ui(
                     estado="idle",
-                    estado_label="Listo para trabajar",
+                    estado_label="En espera",
                     mensaje="",
                     en_curso=False,
                 )
             return
     if from_lote:
-        _rearm_piece(msg + " El ciclo queda en pausa y la pieza vuelve al paso 1.")
+        _rearm_piece("")
         return
     if cancelled:
-        _set_machine_ui(estado="idle", estado_label="En espera", mensaje=msg, en_curso=False)
+        _set_machine_ui(estado="idle", estado_label="En espera", mensaje="", en_curso=False)
     else:
         _set_machine_ui(
             estado="idle",
@@ -11292,19 +11698,68 @@ def _checklist_purga_hecha(_data=None) -> tuple[bool, str]:
     return True, "Purga de revisión lista."
 
 
+def _checklist_push_target_length(mm: float) -> bool:
+    """Publica target_length a Motion sin marcar fallo de ciclo de producción."""
+    _MOTION_DATA["target_length_mm"] = float(mm)
+    sent = _cycle_motion_send(_motion_data_flat(_MOTION_DATA), timeout_s=2.0)
+    if not sent.get("sent") or not _motion_cmd_ok(sent, "set_data"):
+        return False
+    _MOTION_CFG["data_fp"] = _motion_data_fingerprint()
+    return True
+
+
 def _checklist_piezas_run() -> None:
-    """Un ciclo LR: 1 pieza por lado (2 en total). Desbloquea Prefeeder y lo vuelve a bloquear."""
+    """Purga automática y luego 1 pieza por lado a CHECKLIST_PIEZAS_MM."""
+    prev_len = _MOTION_DATA.get("target_length_mm")
     _set_routine_ui(
         rutina="checklist",
         rutina_fase="piezas",
-        mensaje="Cortando 2 piezas (1 por lado)…",
+        rutina_manos=True,
+        mensaje="Hacer piezas de prueba: purga automática…",
     )
     _prefeeder_unlock_for_cycle()
     try:
         if _ROUTINE["stop"].is_set():
-            _set_routine_ui(rutina="", rutina_fase="", mensaje="Piezas de prueba detenidas.")
+            _set_routine_ui(
+                rutina="", rutina_fase="", rutina_manos=False,
+                mensaje="Piezas de prueba detenidas.",
+            )
+            return
+        # Primero purga; luego las piezas de prueba, todo en automático.
+        if not _auto_purge_core(dual=True):
+            _set_routine_ui(
+                rutina="",
+                rutina_fase="",
+                rutina_manos=False,
+                mensaje=(
+                    "Piezas de prueba detenidas."
+                    if _ROUTINE["stop"].is_set()
+                    else "La purga de prueba no se completó."
+                ),
+            )
+            return
+        if _ROUTINE["stop"].is_set():
+            _set_routine_ui(
+                rutina="", rutina_fase="", rutina_manos=False,
+                mensaje="Piezas de prueba detenidas.",
+            )
+            return
+        _set_routine_ui(
+            rutina="checklist",
+            rutina_fase="piezas",
+            rutina_manos=True,
+            mensaje=f"Hacer piezas de prueba: cortando {CHECKLIST_PIEZAS_MM:.0f} mm…",
+        )
+        if not _checklist_push_target_length(CHECKLIST_PIEZAS_MM):
+            _set_routine_ui(
+                rutina="",
+                rutina_fase="",
+                rutina_manos=False,
+                mensaje="No se pudo fijar la longitud de prueba en Motion.",
+            )
             return
         _cycle_latch_reset()
+        _overlap_reset()
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
         _set_machine_ui(ciclo_error="", feed={"R": None, "L": None})
@@ -11315,15 +11770,34 @@ def _checklist_piezas_run() -> None:
             _SIDE_READY["need_purge_" + s] = False
             _SIDE_READY["purge_ok_" + s] = False
         _SIDE_READY["both_empty_lock"] = False
-        # _run_sides() fuerza LR con rutina=checklist → 1 pieza R + 1 pieza L.
-        _cycle_worker(0)
-        if _MACHINE_STATE.get("ciclo_error") or _MACHINE_STATE.get("estado") != "idle":
+        # Una sola pasada R+L. Si quedó un lote de producción active, el worker
+        # seguiría con más ciclos y acreditaría piezas de 200 mm al pedido.
+        saved_lot = {
+            "active": bool(_LOT.get("active")),
+            "tray_wait": bool(_LOT.get("tray_wait")),
+            "purge_before": bool(_LOT.get("purge_before")),
+            "home_before": bool(_LOT.get("home_before")),
+        }
+        _LOT["active"] = False
+        _LOT["tray_wait"] = False
+        _LOT["purge_before"] = False
+        _LOT["home_before"] = False
+        try:
+            # _run_sides() fuerza LR con rutina=checklist → 1 pieza R + 1 pieza L.
+            _cycle_worker(0)
+        finally:
+            _LOT["active"] = saved_lot["active"]
+            _LOT["tray_wait"] = saved_lot["tray_wait"]
+            _LOT["purge_before"] = saved_lot["purge_before"]
+            _LOT["home_before"] = saved_lot["home_before"]
+        if _MACHINE_STATE.get("ciclo_error") or _ROUTINE["stop"].is_set():
             failed = bool(_MACHINE_STATE.get("ciclo_error"))
             _cycle_latch_reset()
             _set_machine_ui(en_curso=False, step_id="", step_index=0, progreso_pct=0)
             _set_routine_ui(
                 rutina="",
                 rutina_fase="",
+                rutina_manos=False,
                 mensaje=(
                     "La pieza de prueba no se completó."
                     if failed
@@ -11332,8 +11806,21 @@ def _checklist_piezas_run() -> None:
             )
             return
         _checklist_update(piezas_cortadas=True)
-        _set_routine_ui(rutina="", rutina_fase="", mensaje="")
+        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False, mensaje="")
     finally:
+        # Restaura la longitud del modelo; la prueba no debe dejar 200 mm en Motion.
+        restore = prev_len
+        if restore is None:
+            try:
+                restore = float(_MACHINE_STATE.get("longitud_modelo_mm") or 0.0) or None
+            except (TypeError, ValueError):
+                restore = None
+        if restore is not None:
+            if not _checklist_push_target_length(float(restore)):
+                _push_event(
+                    "Checklist: no se restauró la longitud del modelo en Motion.",
+                    "warn",
+                )
         # Deja el Prefeeder estabilizado/bloqueado; evita quedar desbloqueado tras el checklist.
         if _prefeeder_required():
             ok_pf, msg_pf = _prefeeder_stabilize_and_lock()
@@ -11352,7 +11839,7 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
-    if not modelo_id or _target_length_mm() <= 0 or not _find_modelo(modelo_id):
+    if not modelo_id or not _find_modelo(modelo_id):
         return False, "Selecciona un modelo."
     ready, err = _require_links()
     if not ready:
@@ -11372,7 +11859,7 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
     ok, err = _start_routine(_checklist_piezas_run)
     if not ok:
         return False, err
-    return True, "Cortando 2 piezas (1 por lado)."
+    return True, "Hacer piezas de prueba: purga y corte en automático."
 
 
 def _checklist_medicion(data) -> tuple[bool, str]:
@@ -11384,11 +11871,12 @@ def _checklist_medicion(data) -> tuple[bool, str]:
         mm_r = float(data.get("mm_r"))
     except (TypeError, ValueError):
         return False, "Anota las dos longitudes en milímetros."
-    expected = _target_length_mm()
-    # Referencia visual HMI ±3 mm (no es parámetro de ciclo).
-    tol = 3.0
+    expected = CHECKLIST_PIEZAS_MM
+    tol = CHECKLIST_PIEZAS_TOL_MM
     if abs(mm_l - expected) > tol or abs(mm_r - expected) > tol:
-        return False, f"Fuera de tolerancia. Se espera {expected:.1f} mm ±3."
+        return False, (
+            f"Fuera de tolerancia. Se espera {expected:.0f} mm ±{tol:.0f}."
+        )
     modelo_id = str(
         ch.get("modelo_id")
         or _MOTION_DATA.get("modelo_id")
@@ -11609,7 +12097,7 @@ def _recovery_material_inspect(data=None) -> tuple[bool, str]:
     mode = str((data or {}).get("result") or (data or {}).get("inspect") or "").strip().lower()
     side = str((data or {}).get("side") or "").strip().upper()
     if mode not in ("good", "ng"):
-        return False, "Elige Good o NG."
+        return False, "Elige Longitud correcta o Longitud incorrecta."
     ok, err = _material_apply_inspect_credit(mode, side)
     if not ok:
         return False, err
@@ -12056,63 +12544,6 @@ def _recovery_purga_start(_data=None) -> tuple[bool, str]:
     return _recovery_start_auto_purga()
 
 
-def _recovery_safe_zone_run() -> None:
-    """Funciones Extras · Zona segura: eje a Park y abre holder/encoder."""
-    rec = _recovery_get()
-    _recovery_set_guide("Zona segura: moviendo el eje. Espera.")
-    _set_machine_ui(mensaje=_recovery_banner_hint())
-    ok_park = (not _ROUTINE["stop"].is_set()) and _routine_move_lm_mm(PURGE_PARK_MM)
-    if not ok_park:
-        _recovery_set(busy=False, lm_at_park=bool(rec.get("lm_at_park")))
-        _recovery_set_guide("Zona segura: no se alcanzó la posición. Reintenta.")
-        _set_machine_ui(mensaje=_recovery_banner_hint())
-        return
-    _recovery_set_guide("Zona segura: abriendo sujeciones…")
-    _set_machine_ui(mensaje=_recovery_banner_hint())
-    ok_hw, code = _plc_accept_valve(
-        _cycle_plc_send({"op": "valve", "name": "holder_encoder", "on": False}),
-        {"holder": False, "encoder": False},
-    )
-    _recovery_set(busy=False, lm_at_park=True)
-    if _ROUTINE["stop"].is_set():
-        _recovery_set_guide("Zona segura: posición ok, pero no se abrieron las sujeciones. Reintenta.")
-        _set_machine_ui(mensaje=_recovery_banner_hint())
-        return
-    if not ok_hw:
-        _recovery_set_guide(
-            "Zona segura: posición ok, pero las sujeciones no confirmaron"
-            + (f" ({code})." if code else ".")
-            + " Reintenta."
-        )
-    else:
-        _recovery_set_guide(
-            "Zona segura lista. Retira material hasta Apagado y pulsa Confirmar."
-        )
-        _recovery_set(step="piezas", sensors_confirmed=False)
-    _set_machine_ui(mensaje=_recovery_banner_hint())
-
-
-def _recovery_safe_zone(_data=None) -> tuple[bool, str]:
-    rec = _recovery_get()
-    if not rec.get("active"):
-        return False, "No hay una recuperación en curso."
-    if rec.get("step") not in ("piezas", "manguera"):
-        return False, "Zona segura aplica en el paso de sensores láser."
-    if rec.get("busy"):
-        return False, "Espera a que termine Zona segura."
-    if _MACHINE_STATE.get("rutina"):
-        return False, "Hay una rutina en curso."
-    ready, err = _require_links()
-    if not ready:
-        return False, err
-    _recovery_set(busy=True, step="piezas")
-    ok, start_err = _start_routine(_recovery_safe_zone_run)
-    if not ok:
-        _recovery_set(busy=False)
-        return False, start_err
-    return True, "Zona segura…"
-
-
 def _recovery_retry_purga(_data=None) -> tuple[bool, str]:
     rec = _recovery_get()
     if not rec.get("active"):
@@ -12243,17 +12674,8 @@ def _recovery_skip(data=None) -> tuple[bool, str]:
                 en_curso=True,
                 ciclo_error="",
             )
-        elif _LOT.get("active"):
-            piece = int(_LOT.get("cycles_done") or 0) + 1
-            total = int(_LOT.get("cycles_total") or 0)
-            _rearm_piece(
-                f"Pieza {piece} de {total} se reintenta desde el inicio. "
-                "Puedes Reanudar."
-            )
         else:
-            _rearm_piece(
-                "La pieza se reintenta desde el inicio. Puedes Reanudar."
-            )
+            _rearm_piece("")
     else:
         _set_machine_ui(
             estado="idle",
@@ -12337,7 +12759,6 @@ _ROUTINE_ACTIONS = {
     "recovery_confirm_manguera": _recovery_confirm_manguera,
     "recovery_invalidate_sensors": _recovery_invalidate_sensors,
     "recovery_purga_start": _recovery_purga_start,
-    "recovery_safe_zone": _recovery_safe_zone,
     "recovery_retry_purga": _recovery_retry_purga,
     "recovery_cancel_purga": _recovery_cancel_purga,
     "recovery_skip": _recovery_skip,
@@ -12363,7 +12784,14 @@ def get_modelos():
         modelos = _load_modelos()
     except (OSError, json.JSONDecodeError):
         return jsonify({"ok": False, "modelos": [], "error": "No se pudo leer el catálogo de modelos"}), 500
-    return jsonify({"ok": True, "modelos": modelos})
+    return jsonify({
+        "ok": True,
+        "modelos": modelos,
+        "colores": [
+            {"name": name, "hex": hex_v}
+            for name, hex_v in _BOM_COLOR_HEX.items()
+        ],
+    })
 
 
 @app.route("/api/modelo", methods=["POST"])
@@ -12376,14 +12804,51 @@ def set_modelo():
     longitud = data.get("longitud_mm")
     if longitud is None:
         longitud = data.get("longitud")
+    apply_qty = bool(data.get("apply_qty", True)) if modelo_id else False
     try:
-        ok, err = _apply_modelo_selection(modelo_id, longitud, desc)
+        ok, err = _apply_modelo_selection(
+            modelo_id, longitud, desc, apply_qty=apply_qty
+        )
     except (OSError, json.JSONDecodeError):
         return jsonify({"ok": False, "error": "No se pudo leer el catálogo de modelos"}), 500
     if not ok:
         return jsonify({"ok": False, "error": err}), 404 if "no encontrado" in err.lower() else 400
+    color_in = data.get("color")
+    if color_in is not None and str(color_in).strip() != "":
+        color_name, _hex = _resolve_bom_color(color_in)
+        if color_name is None:
+            return jsonify({"ok": False, "error": "Color no válido."}), 400
+        _MACHINE_STATE["modelo_color"] = color_name
     _save_hmi_cycle_extras()
     return jsonify({"ok": True, "state": _public_machine_state(), "motion_data": dict(_MOTION_DATA)})
+
+
+@app.route("/api/modelo/color", methods=["POST"])
+def set_modelo_color():
+    """Color de presentación HMI (pruebas). Opcionalmente persiste en el BOM."""
+    data = request.get_json(silent=True) or {}
+    color_name, color_hex = _resolve_bom_color(data.get("color"))
+    if color_name is None:
+        return jsonify({"ok": False, "error": "Color no válido."}), 400
+    _MACHINE_STATE["modelo_color"] = color_name
+    persist = bool(data.get("persist", True))
+    modelo_id = str(
+        data.get("modelo")
+        or data.get("item")
+        or _MACHINE_STATE.get("numero_modelo")
+        or ""
+    ).strip()
+    if persist and modelo_id:
+        ok, err = _save_bom_entry_fields(modelo_id, color=color_name)
+        if not ok:
+            return jsonify({"ok": False, "error": err}), 400
+    _save_hmi_cycle_extras()
+    return jsonify({
+        "ok": True,
+        "color": color_name,
+        "color_hex": color_hex,
+        "state": _public_machine_state(),
+    })
 
 
 @app.route("/api/cantidad", methods=["POST"])
@@ -12399,6 +12864,18 @@ def set_cantidad():
         if _LOT["active"] or _LOT["tray_wait"]:
             return jsonify({"ok": False, "error": "No se cambia la cantidad con un lote en curso."}), 400
         _MACHINE_STATE["cantidad"] = n
+    persist_bom = bool(data.get("persist_bom", False))
+    if persist_bom:
+        modelo_id = str(
+            data.get("modelo")
+            or data.get("item")
+            or _MACHINE_STATE.get("numero_modelo")
+            or ""
+        ).strip()
+        if modelo_id:
+            ok, err = _save_bom_entry_fields(modelo_id, qty=n)
+            if not ok:
+                return jsonify({"ok": False, "error": err}), 400
     _save_hmi_cycle_extras()
     return jsonify({"ok": True, "state": _public_machine_state()})
 
@@ -13032,9 +13509,39 @@ def prefeeder_cmd():
     body = request.get_json(silent=True)
     if isinstance(body, dict) and body.get("op") == "stop_prefeeder":
         ok, msg = _prefeeder_operator_stop()
-        if not ok:
-            return jsonify({"ok": False, "error": msg}), 503
-        return jsonify({"ok": True, "message": msg, "state": _public_machine_state()})
+        state = _public_machine_state()
+        stop_view = _prefeeder_operator_stop_view()
+        if ok:
+            # Congela la confirmación del comando aunque un refresh concurrente
+            # deje el espejo incompleto un instante.
+            stop_view = {
+                **stop_view,
+                "latched": True,
+                "ack": True,
+                "confirmed": True,
+                "reading": True,
+                "missing": [],
+                "label": "Detenido",
+            }
+            pf = dict(state.get("prefeeder") or {})
+            pf.update(
+                operator_stop=True,
+                stop_confirmed=True,
+                stop_label="Detenido",
+                stop_missing=[],
+                label="Detenido",
+            )
+            state["prefeeder"] = pf
+        payload = {
+            "ok": ok,
+            "state": state,
+            "prefeeder_stop": stop_view,
+        }
+        if ok:
+            payload["message"] = msg
+            return jsonify(payload)
+        payload["error"] = msg
+        return jsonify(payload), 503
     if not isinstance(body, dict) or body.get("op") != "set_force_feed":
         return jsonify({"ok": False, "error": "Orden no reconocida."}), 400
     side = str(body.get("side") or "").upper()

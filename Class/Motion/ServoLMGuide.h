@@ -351,6 +351,8 @@ static bool lmguideIssueMove(int32_t targetPuu, LmMoveProfile profile) {
 // Moves cortos (2º corte dual ~0.25–1 mm) a veces no bajan TPOS: aceptar
 // con TPOS+tol solo si hubo flanco OFF o recorrido ≥50 % del delta pedido.
 // No aceptar TPOS+tol pegado en la partida (falso “llegué” sin moverse).
+// Lectura Modbus fallida: reintentar hasta timeout (como release_part). Un
+// CRC/turno RS485 puntual no debe abortar el move → E044 intermitente.
 static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
                                  int32_t startPuu, bool haveStart) {
   uint32_t t0 = millis();
@@ -360,7 +362,13 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
     if (lmAbortRequested()) return false;
     if (lmSafetyActive()) return false;
     uint16_t dwo = 0;
-    if (!modbusReadReg16(ASDA_REG_P0_046, &dwo)) return false;
+    if (!modbusReadReg16(ASDA_REG_P0_046, &dwo)) {
+      for (uint8_t s = 0; s < 5; s++) {
+        lmPoll();
+        delay(1);
+      }
+      continue;
+    }
     if ((dwo & ASDA_DO_BIT_TPOS) == 0) {
       sawLeave = true;
       // 1 ms + lmPoll: el feed async del solape debe tickear (láser/V2);
@@ -372,7 +380,13 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
       continue;
     }
     int32_t pos = 0;
-    if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) return false;
+    if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) {
+      for (uint8_t s = 0; s < 5; s++) {
+        lmPoll();
+        delay(1);
+      }
+      continue;
+    }
     if (!lmPositionWithinTol(pos, targetPuu, tolMm)) {
       for (uint8_t s = 0; s < 5; s++) {
         lmPoll();
@@ -535,6 +549,9 @@ static bool lmguideHome() {
   if (!modbusWriteReg32(ASDA_REG_P6_001, 0)) return false;
   if (!modbusWriteReg16(ASDA_REG_P5_007, 0)) return false;
 
+  /* Tras disparar home: HOME+ZSPD pueden seguir latcheados del ciclo previo
+   * con PUU≠0 (aún no arrancó el movimiento). No fallar ahí: esperar a que
+   * el home nuevo deje PUU≈0 con HOME+ZSPD, o al timeout. */
   uint32_t t0 = millis();
   while (millis() - t0 < PARAM_LM_HOME_DONE_TIMEOUT_MS) {
     lmPoll();
@@ -559,10 +576,11 @@ static bool lmguideHome() {
     if (modbusReadReg16(ASDA_REG_P0_046, &dwo)) {
       if ((dwo & ASDA_DO_BIT_HOME) && (dwo & ASDA_DO_BIT_ZSPD)) {
         int32_t posEnd = 0;
-        if (!modbusReadReg32(ASDA_REG_P5_016, &posEnd)) return false;
-        if (!lmPositionWithinTol(posEnd, 0, PARAM_LM_HOME_TOLERANCE_MM)) return false;
-        gLmRt->lmguideHomed = true;
-        return true;
+        if (modbusReadReg32(ASDA_REG_P5_016, &posEnd) &&
+            lmPositionWithinTol(posEnd, 0, PARAM_LM_HOME_TOLERANCE_MM)) {
+          gLmRt->lmguideHomed = true;
+          return true;
+        }
       }
     }
     delay(50);

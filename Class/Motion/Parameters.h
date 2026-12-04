@@ -166,7 +166,8 @@ static const uint16_t PARAM_LM_HOME_TIME_MS       = 150;
 static const float    PARAM_LM_HOME_SPEED_RPM     = 10.0f;
 static const uint16_t PARAM_LM_HOME_METHOD_FWD    = 0x0029;
 static const uint16_t PARAM_LM_HOME_METHOD_REV    = 0x002A;
-static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 2000;
+/* Alineado con timeout host lmguide_home (40 s): home físico no es inmediato. */
+static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 35000;
 
 static const uint32_t PARAM_SERIAL_BAUD         = 115200;
 

@@ -829,7 +829,20 @@ static bool feedStageTick() {
   }
 
   if (gLmAbortRequested || gFeedAbortRequested) {
-    gFeedFail = FEED_STAGE_ERR_STOP;
+    // Si el abort fue por material OFF, reportar material_* (no "stopped"/E045).
+    FeedStageError matErr = feedStageWarnToError(
+        gFeedSideWarn[MOTION_SIDE_R], gFeedSideWarn[MOTION_SIDE_L], gFeedReq.useR,
+        gFeedReq.useL);
+    if (matErr == FEED_STAGE_OK && !gFeedReq.ignoreMaterial) {
+      if (gFeedReq.useR && !materialIsOn(MOTION_SIDE_R) && gMaterialGoneEvent[MOTION_SIDE_R])
+        feedStageWarnSide(MOTION_SIDE_R, FEED_WARN_MATERIAL);
+      if (gFeedReq.useL && !materialIsOn(MOTION_SIDE_L) && gMaterialGoneEvent[MOTION_SIDE_L])
+        feedStageWarnSide(MOTION_SIDE_L, FEED_WARN_MATERIAL);
+      matErr = feedStageWarnToError(
+          gFeedSideWarn[MOTION_SIDE_R], gFeedSideWarn[MOTION_SIDE_L], gFeedReq.useR,
+          gFeedReq.useL);
+    }
+    gFeedFail = (matErr != FEED_STAGE_OK) ? matErr : FEED_STAGE_ERR_STOP;
   } else if (safetyIsActive()) {
     gFeedFail = FEED_STAGE_ERR_SAFETY;
   } else if (!gFeedReq.ignoreMaterial && gFeedReq.useR &&

@@ -235,5 +235,104 @@
     "modelo_id": "trial",
     "mm_l": 710.0,
     "mm_r": 710.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 08:19:05",
+    "resultado": "ok",
+    "ciclos_mant": 2591,
+    "ciclos_mant_r": 1578,
+    "ciclos_mant_l": 1706,
+    "modelo_id": "030-1470-A-T-TUBE-M",
+    "mm_l": 510.0,
+    "mm_r": 509.5
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 10:36:03",
+    "resultado": "ok",
+    "ciclos_mant": 2632,
+    "ciclos_mant_r": 1588,
+    "ciclos_mant_l": 1746,
+    "modelo_id": "030-2780-1-A-T-TUBE-M",
+    "mm_l": 603.0,
+    "mm_r": 603.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 10:50:24",
+    "resultado": "ok",
+    "ciclos_mant": 2633,
+    "ciclos_mant_r": 1588,
+    "ciclos_mant_l": 1746,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 201.0,
+    "mm_r": 201.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 11:03:29",
+    "resultado": "ok",
+    "ciclos_mant": 2636,
+    "ciclos_mant_r": 1590,
+    "ciclos_mant_l": 1748,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 11:48:06",
+    "resultado": "ok",
+    "ciclos_mant": 2637,
+    "ciclos_mant_r": 1590,
+    "ciclos_mant_l": 1748,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 12:40:45",
+    "resultado": "ok",
+    "ciclos_mant": 2640,
+    "ciclos_mant_r": 1592,
+    "ciclos_mant_l": 1750,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 13:59:54",
+    "resultado": "ok",
+    "ciclos_mant": 2652,
+    "ciclos_mant_r": 1603,
+    "ciclos_mant_l": 1757,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 14:12:42",
+    "resultado": "ok",
+    "ciclos_mant": 2659,
+    "ciclos_mant_r": 1609,
+    "ciclos_mant_l": 1762,
+    "modelo_id": "030-2510-1-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-04 14:51:12",
+    "resultado": "ok",
+    "ciclos_mant": 2680,
+    "ciclos_mant_r": 1629,
+    "ciclos_mant_l": 1783,
+    "modelo_id": "030-6670-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
   }
 ]

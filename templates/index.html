@@ -208,7 +208,6 @@
             <button type="button" class="btn btn-feeder" data-pf-hold="R" data-action="alimentar_derecha">Prealimentar (R)</button>
             <button type="button" class="btn btn-feeder" data-pf-hold="L" data-action="alimentar_izquierda">Prealimentar (L)</button>
             <button type="button" class="btn btn-config" id="btnStopPrefeeder">Detener pre-feeder</button>
-            <p class="motion-params__note" id="prefeederStopStatus" role="status"></p>
           </div>
         </section>
         <section class="panel panel--andon" data-block="andon">
@@ -868,12 +867,12 @@
       </header>
       <div class="modal__body recovery-body">
         <div class="recovery-step-row" hidden>
-          <p class="recovery-error-desc" id="recoveryErrorDesc" hidden>Descripción del error</p>
           <p class="recovery-step" id="recoveryStepLabel" hidden></p>
           <button type="button" class="recovery-skip-link" id="recoverySkipLink" data-recovery="skip" hidden>Skip</button>
         </div>
         <p class="recovery-lead" id="recoveryLead" hidden></p>
         <div class="recovery-error-box" id="recoveryErrorBox" hidden>
+          <p class="recovery-error-box__title" id="recoveryErrorDesc">Descripción del error</p>
           <p class="recovery-error-box__code" id="recoveryCode"></p>
         </div>
         <p class="recovery-text" id="recoveryText"></p>
