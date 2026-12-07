@@ -3446,9 +3446,52 @@
   function setLinkStatus(el, text, ok) {
     if (!el) return;
     el.textContent = text;
+    el.title = text;
     el.classList.toggle("is-error", ok === false);
     el.classList.toggle("is-ok", ok === true);
     el.classList.toggle("is-offline", ok == null);
+  }
+
+  function shortComStatus(state, message) {
+    const linkState =
+      state === "online" || state === "error" || state === "testing"
+        ? state
+        : "offline";
+    if (linkState === "online") return "Online";
+    if (linkState === "testing") return "Probando…";
+    if (linkState === "offline") return "Offline";
+    const msg = String(message || "").toLowerCase();
+    if (!msg || msg.indexOf("sin puerto") >= 0) return "Error — sin puerto";
+    if (msg.indexOf("ausente") >= 0) return "Error — puerto ausente";
+    if (
+      msg.indexOf("timeout") >= 0 ||
+      msg.indexOf("agotado") >= 0 ||
+      msg.indexOf("espera") >= 0 ||
+      msg.indexOf("no responde") >= 0 ||
+      msg.indexOf("sin respuesta") >= 0
+    ) {
+      return "Error — tiempo de espera agotado";
+    }
+    if (msg.indexOf("ocupado") >= 0 || msg.indexOf("busy") >= 0) {
+      return "Error — ocupado";
+    }
+    if (
+      msg.indexOf("incorrecto") >= 0 ||
+      msg.indexOf("respondió como") >= 0 ||
+      msg.indexOf("wrong") >= 0
+    ) {
+      return "Error — módulo incorrecto";
+    }
+    if (msg.indexOf("abrir") >= 0 || msg.indexOf("open") >= 0) {
+      return "Error — al abrir el puerto";
+    }
+    if (msg.indexOf("pánico") >= 0 || msg.indexOf("guru") >= 0) {
+      return "Error — pánico del MCU";
+    }
+    if (msg.indexOf("firmware") >= 0 || msg.indexOf("flash") >= 0) {
+      return "Error — firmware inválido";
+    }
+    return "Error";
   }
 
   function setModuleLinkState(mod, state, detail) {
@@ -3470,15 +3513,7 @@
               ? "Probando"
               : "Offline";
     }
-    const assign = serialUi.assign[mod.key] || "";
-    const portLabel = assign || "sin puerto";
-    let text = detail || "";
-    if (!text) {
-      if (linkState === "online") text = "Online · " + portLabel;
-      else if (linkState === "error") text = "Error · " + portLabel;
-      else if (linkState === "testing") text = "Probando · " + portLabel + "…";
-      else text = "Offline · " + portLabel;
-    }
+    const text = shortComStatus(linkState, detail);
     const ok =
       linkState === "online" ? true : linkState === "error" ? false : null;
     setLinkStatus(mod.status(), text, ok);
@@ -3523,9 +3558,6 @@
       if (taken[port.device] && port.device !== mine) return;
       const online = serialUi.online[moduleKey];
       let label = port.description ? port.device + " — " + port.description : port.device;
-      if (port.serial && label.indexOf(port.serial) < 0) {
-        label += " [" + port.serial + "]";
-      }
       if (mine === port.device && online && online.ok && online.port === port.device) {
         label += " · en línea";
       }
@@ -3586,48 +3618,32 @@
     const assign = serialUi.assign[mod.key] || "";
     if (!assign) {
       if (mod.required) {
-        setModuleLinkState(
-          mod,
-          "error",
-          "Error · sin puerto. El ciclo no arranca."
-        );
+        setModuleLinkState(mod, "error", "sin puerto");
       } else {
-        setModuleLinkState(mod, "offline", "Offline · sin puerto (opcional).");
+        setModuleLinkState(mod, "offline");
       }
       return;
     }
     // Asignación conservada con COM temporalmente ausente.
     if (!portIsPresent(assign)) {
       const online = serialUi.online[mod.key];
-      const extra =
-        online && online.port === assign && online.message
-          ? " — " + online.message
-          : " — COM ausente";
-      setModuleLinkState(mod, "error", "Error · " + assign + extra);
+      setModuleLinkState(
+        mod,
+        "error",
+        (online && online.message) || "puerto ausente"
+      );
       return;
     }
     const online = serialUi.online[mod.key];
     if (online && online.port === assign) {
       if (online.ok) {
-        setModuleLinkState(
-          mod,
-          "online",
-          "Online · " + assign + (online.message ? " — " + online.message : "")
-        );
+        setModuleLinkState(mod, "online");
       } else {
-        setModuleLinkState(
-          mod,
-          "error",
-          "Error · " + assign + (online.message ? " — " + online.message : "")
-        );
+        setModuleLinkState(mod, "error", online.message || "Error");
       }
       return;
     }
-    setModuleLinkState(
-      mod,
-      "offline",
-      "Offline · " + assign + ". Pulsa Probar."
-    );
+    setModuleLinkState(mod, "offline");
   }
 
   function paintAllModuleStatus() {

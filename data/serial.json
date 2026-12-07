@@ -8,8 +8,8 @@
   "usb_serial": {
     "motion": "e6f66cce6e2def119e7163c1eb7b7d6d",
     "plc": "e2cb023ad89bef118015b79061ce3355",
-    "andon": "a2d404adfabcf011821d0a7148e9de0f",
-    "prefeeder": "2c715dd21ebdf01184d2177148e9de0f"
+    "andon": "2c715dd21ebdf01184d2177148e9de0f", 
+    "prefeeder": "a2d404adfabcf011821d0a7148e9de0f"
   },
   "online": {
     "motion": {

@@ -537,6 +537,23 @@ static bool lmguideHome() {
   if (!lmguideServoOn()) return false;
   int32_t puuStart = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;
+
+  /* Lejos de PUU 0: acercamiento con perfil de viaje (rápido). El torque a
+   * 10 RPM no alcanza a tiempo si el eje está a cientos de mm. */
+  if (!lmPositionWithinTol(puuStart, 0, PARAM_LM_HOME_TOLERANCE_MM)) {
+    if (!lmguideIssueMove(0, LM_PROFILE_TRAVEL)) return false;
+    if (!lmguideWaitForTarget(0, PARAM_LM_HOME_TOLERANCE_MM,
+                              PARAM_LM_HOME_APPROACH_TIMEOUT_MS, puuStart, true)) {
+      (void)modbusWriteReg16(ASDA_REG_P5_007, 1000);
+      return false;
+    }
+    if (lmguideAlreadyAtHome()) {
+      gLmRt->lmguideHomed = true;
+      return true;
+    }
+    if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;
+  }
+
   int32_t maxTravelPuu = lmTolPuuFromMm(PARAM_LM_HOME_MAX_TRAVEL_MM);
 
   if (!modbusWriteReg16(ASDA_REG_P1_087, ASDA_HOME_TORQUE_PCT_DEFAULT)) return false;

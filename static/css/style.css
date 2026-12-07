@@ -4635,6 +4635,10 @@ html[data-theme="light"] body {
   min-height: 1.2em;
   font-size: 0.8rem;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .conexion-module__status.is-error {

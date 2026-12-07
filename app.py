@@ -1939,12 +1939,14 @@ _OVERLAP_HOLDER_WAIT_S = 4.0
 def _reply_wait_s(line: str) -> float:
     if "release_part" in line:
         return _MOTION_RELEASE_PART_TIMEOUT_S
-    if "lmguide_home" in line or "lmguide_move" in line:
+    if "motion_hw_init" in line:
+        return 120.0  # acercamiento viaje + torque (MCU ≤ ~100 s)
+    if "lmguide_home" in line:
+        return 120.0
+    if "lmguide_move" in line:
         return _MOTION_LM_MOVE_TIMEOUT_S
     if "feed_stage" in line:
         return _MOTION_FEED_TIMEOUT_S
-    if "motion_hw_init" in line:
-        return 55.0
     if "feeder_init" in line or "lmguide_servo_on" in line:
         return 8.0
     if '"op":"feeder_reverse"' in line:
@@ -2354,7 +2356,7 @@ def _linux_by_id_for_device(system_device: str) -> str:
 
 
 def _list_com_ports() -> list[dict]:
-    """Lista puertos serie. En Linux prefiere /dev/serial/by-id cuando existe."""
+    """Lista puertos serie. En UI se muestra el nombre corto (COMx / ttyUSB*)."""
     try:
         from serial.tools import list_ports
     except ImportError:
@@ -2366,21 +2368,21 @@ def _list_com_ports() -> list[dict]:
         if not system_device:
             continue
         usb_serial = str(getattr(port, "serial_number", None) or "").strip()
+        # Nombre corto para operador; by-id solo como alias interno de match.
+        device = system_device
         by_id = _linux_by_id_for_device(system_device)
-        device = by_id or system_device
         key = _port_compare_key(device)
         if key in seen:
             continue
         seen.add(key)
         desc = str(port.description or "").strip()
-        if usb_serial and usb_serial not in desc:
-            desc = f"{desc} [{usb_serial}]" if desc else f"serial {usb_serial}"
         found.append(
             {
                 "device": device,
                 "description": desc,
                 "serial": usb_serial,
                 "system_device": system_device,
+                "by_id": by_id,
             }
         )
     found.sort(key=lambda item: item["device"])
@@ -2410,7 +2412,7 @@ def _match_listed_port_by_usb(usb_serial: str, ports: list[dict]) -> str:
 
 def _port_keys(port: dict) -> set[str]:
     keys = set()
-    for field in ("device", "system_device"):
+    for field in ("device", "system_device", "by_id"):
         value = str(port.get(field) or "").strip()
         if value:
             keys.add(_port_compare_key(value))
@@ -11120,10 +11122,41 @@ def _posicion_inicial(_data=None) -> tuple[bool, str]:
     return True, "Posición inicial en curso."
 
 
+def _motion_hw_init_fail_message(sent: dict) -> str:
+    """Mensaje de fallo de motion_hw_init sin fingir E043 si el MCU sí respondió.
+
+    Sin prefijo E0xx: el checklist puede reintentar Iniciar servos sin enclavar
+    Reset/COM (ese latch reabría puertos y dejaba la HMI bloqueada).
+    """
+    if not sent.get("sent"):
+        if sent.get("busy"):
+            return "Motion ocupado. Espera e inténtalo de nuevo."
+        reason = str(sent.get("reason") or "").strip()
+        if reason:
+            return reason
+        return "Motion no respondió al iniciar servos. Revisa el puerto y reintenta."
+    reply = _motion_reply_op(sent, "motion_hw_init")
+    if isinstance(reply, dict) and reply.get("ok") is False:
+        err = str(reply.get("error") or "").strip().lower()
+        if err == "safety":
+            return "Seguridad activa. Libérala y vuelve a Iniciar servos."
+        if err == "feeder_init":
+            return "Los alimentadores CAN no quedaron listos. Reintenta Iniciar servos."
+        if err in ("lmguide_init", "lmguide_home"):
+            return "El LM Guide no completó el homing. Reintenta Iniciar servos."
+        return "La inicialización Motion no se completó. Reintenta Iniciar servos."
+    return "Motion no confirmó la inicialización a tiempo. Reintenta Iniciar servos."
+
+
 def _feeder_init_now() -> tuple[bool, str]:
     ok_link, code = _check_module_link("motion")
     if not ok_link:
-        return False, error_codes.format_message(code)
+        # Checklist: no devolver E041/E043 aquí — evita enclavar Reset/COM.
+        if code == "E041":
+            return False, "Sin puerto de Motion. Elígelo en Conexión y reintenta."
+        if code == "E042":
+            return False, "El puerto no es Motion. Corrige Conexión y reintenta."
+        return False, "Motion no respondió. Revisa el puerto y reintenta."
     # Siempre correr motion_hw_init: el MCU hace probe/adopt. No saltar por
     # flags sticky (falso Online con drives apagados).
     tune = _load_motion_tune()
@@ -11138,7 +11171,7 @@ def _feeder_init_now() -> tuple[bool, str]:
     sent["last_payload"] = {"op": "motion_hw_init"}
     if not _motion_cmd_ok(sent, "motion_hw_init"):
         _actuators_set("offline")
-        return False, error_codes.format_message(sent.get("code") or "E043")
+        return False, _motion_hw_init_fail_message(sent)
     _actuators_set("online")
     _push_event("Hardware Motion inicializado (CAN + LM home).")
     return True, "Hardware Motion inicializado (CAN + LM home)."
@@ -11843,7 +11876,8 @@ def _checklist_actuadores_continuar(data=None) -> tuple[bool, str]:
 def _checklist_home_run() -> None:
     """Legado: referencia LM aislada (ya cubierta por motion_hw_init en paso 2)."""
     _set_routine_ui(rutina="checklist", mensaje="Buscando la referencia mecánica del eje.")
-    sent = _cycle_motion_send({"op": "lmguide_home"}, timeout_s=40.0)
+    # Acercamiento viaje + torque: mismo presupuesto que motion_hw_init.
+    sent = _cycle_motion_send({"op": "lmguide_home"}, timeout_s=120.0)
     if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(sent, "lmguide_home"):
         _set_routine_ui(rutina="", mensaje="La referencia del eje no se completó.")
         return

@@ -153,9 +153,10 @@ static const uint32_t PARAM_LM_SERVO_ON_SETTLE_MS = 2000;
 // Misma magnitud que LMGUIDE_MM_RES en app.py (snap de consignas = tol. llegada).
 static const float    PARAM_LM_MOVE_TOLERANCE_MM  = 0.10f;
 static const float    PARAM_LM_HOME_TOLERANCE_MM  = 1.0f;
-static const float    PARAM_LM_HOME_MAX_TRAVEL_MM = 120.0f;
 /* Carrera útil jog/manual; igual que LMGUIDE_MAX_TRAVEL_MM en app.py. */
 static const float    PARAM_LM_MAX_TRAVEL_MM      = 1460.0f;
+/* Tope del tramo de torque: misma carrera útil (antes 120 mm cortaba el home lejos). */
+static const float    PARAM_LM_HOME_MAX_TRAVEL_MM = PARAM_LM_MAX_TRAVEL_MM;
 /* Trabajo = PUU negativo (app LMGUIDE_PUU_SIGN). Home = 0. */
 static const int8_t   PARAM_LM_WORK_PUU_SIGN     = -1;
 static const uint32_t PARAM_LM_MOVE_DONE_TIMEOUT_MS = 2000;
@@ -166,8 +167,10 @@ static const uint16_t PARAM_LM_HOME_TIME_MS       = 150;
 static const float    PARAM_LM_HOME_SPEED_RPM     = 10.0f;
 static const uint16_t PARAM_LM_HOME_METHOD_FWD    = 0x0029;
 static const uint16_t PARAM_LM_HOME_METHOD_REV    = 0x002A;
-/* Alineado con timeout host lmguide_home (40 s): home físico no es inmediato. */
-static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 35000;
+/* Acercamiento a PUU 0 con perfil viaje (rápido). Host motion_hw_init = 120 s. */
+static const uint32_t PARAM_LM_HOME_APPROACH_TIMEOUT_MS = 45000;
+/* Torque de referencia tras acercamiento (o si ya estaba cerca de 0). */
+static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 60000;
 
 static const uint32_t PARAM_SERIAL_BAUD         = 115200;
 
