@@ -783,7 +783,7 @@
 
     syncProcessControls(state);
     syncCycleStepTestControls(state);
-    // Espejo PLC antes de pintar recuperación (Liberar/Cerrar del helper).
+    // Espejo PLC antes de pintar recuperación (Liberar/Bloquear tubo del helper).
     if (state.plc_outputs && state.plc_outputs.known) {
       lastPlcOutputs = {
         known: true,
@@ -1091,15 +1091,15 @@
       return;
     }
     if (btn.hasAttribute("data-plc-op")) {
-      // Holder/encoder: Liberar si están ON (van a OFF); Cerrar si están OFF (van a ON).
+      // Holder/encoder: Liberar tubo si ON (van a OFF); Bloquear tubo si OFF (van a ON).
       if (
         btn.getAttribute("data-plc-name") === "holder_encoder" &&
         btn.hasAttribute("data-plc-keep-label")
       ) {
-        btn.textContent = on ? "Liberar" : "Cerrar";
+        btn.textContent = on ? "Liberar tubo" : "Bloquear tubo";
         btn.title = on
-          ? "Cerrados ahora — pulsa para liberar"
-          : "Abiertos ahora — pulsa para cerrar";
+          ? "Bloqueados ahora — pulsa para liberar"
+          : "Liberados ahora — pulsa para bloquear";
         return;
       }
       if (btn.hasAttribute("data-plc-keep-label")) return;
@@ -1128,7 +1128,7 @@
     const encoderOn = status.encoder === true;
     const holderOff = status.holder === false;
     const encoderOff = status.encoder === false;
-    // Cualquiera ON → ocupan Liberar (no exigir ambos; evita etiqueta Cerrar a medias).
+    // Cualquiera ON → ocupan Liberar tubo (no exigir ambos; evita etiqueta Bloquear a medias).
     if (holderOn || encoderOn) return true;
     if (holderOff && encoderOff) return false;
     return null;
@@ -1457,10 +1457,20 @@
         !els.recoverySensors || els.recoverySensors.hidden) return;
     setRecoverySensorEl(els.recoverySensorR, readSensorValue(recoveryMotionReading, "R", "laser"), "laser");
     setRecoverySensorEl(els.recoverySensorL, readSensorValue(recoveryMotionReading, "L", "laser"), "laser");
+    const clear = recoveryLasersClear();
     const btn = els.recoveryActions && els.recoveryActions.querySelector('[data-recovery="piezas"]');
     if (btn) {
       btn.disabled = modal.dataset.recoveryBusy === "1" ||
-        modal.dataset.enError === "1" || !recoveryLasersClear();
+        modal.dataset.enError === "1" || !clear;
+    }
+    const liberarCont =
+      els.recoveryActions &&
+      els.recoveryActions.querySelector('[data-recovery="liberar_continue"]');
+    if (liberarCont) {
+      liberarCont.disabled =
+        modal.dataset.recoveryBusy === "1" ||
+        modal.dataset.grippersOpened !== "1" ||
+        !clear;
     }
   }
 
@@ -1584,8 +1594,8 @@
     const holgura = String(kind || "") === "holgura";
     const order = material
       ? [
-          ["error", "Abrir grippers"],
-          ["liberar", "Abrir grippers"],
+          ["error", "Liberar piezas"],
+          ["liberar", "Liberar piezas"],
           ["inspeccion", "Inspección"],
           ["seleccionar", "Seleccionar lado"],
           ["purga", "Purga"],
@@ -1768,7 +1778,7 @@
       if (kind === "material") {
         const required = recoveryActionsGroup("required", "Recuperación material");
         const openBtn = recoveryPrimaryButton(
-          "Abrir grippers",
+          "Liberar piezas",
           "btn-reset",
           "liberar"
         );
@@ -1778,30 +1788,11 @@
           "btn-start",
           "liberar_continue"
         );
-        cont.disabled = !!busy || !grippersOpened;
+        // Continuar: liberado + ambos láseres apagados (syncRecoveryLaserReading).
+        cont.disabled = true;
         required.appendChild(openBtn);
         required.appendChild(cont);
         els.recoveryActions.appendChild(required);
-        const helpers = recoveryActionsGroup("helpers", "Funciones extras");
-        const liberar = document.createElement("button");
-        liberar.type = "button";
-        liberar.className = "btn btn-manual recovery-helper-btn";
-        liberar.setAttribute("data-recovery", "helper_liberar");
-        liberar.setAttribute("data-plc-op", "valve");
-        liberar.setAttribute("data-plc-name", "holder_encoder");
-        liberar.setAttribute("data-plc-keep-label", "");
-        liberar.disabled = !!busy;
-        // Etiqueta según espejo: ON→Liberar, OFF→Cerrar.
-        const engaged = plcHolderEncoderEngaged(
-          lastPlcOutputs ||
-            (latestProcessState && latestProcessState.plc_outputs) ||
-            null
-        );
-        setPlcPressed(liberar, engaged === true);
-        helpers.appendChild(liberar);
-        els.recoveryActions.appendChild(helpers);
-        // Una lectura de status al mostrar el helper (no en ciclo automático).
-        if (typeof pollPlc === "function") pollPlc();
         return;
       }
       if (kind === "holgura") {
@@ -2105,32 +2096,40 @@
       }
     }
 
+    const materialLiberar =
+      kind === "material" && (viewStep === "liberar" || viewStep === "error");
+    const materialSelectSensors =
+      kind === "material" &&
+      (viewStep === "seleccionar" || viewStep === "purga_error");
     const nameR = document.getElementById("recoverySensorNameR");
     const nameL = document.getElementById("recoverySensorNameL");
     if (nameR) {
-      nameR.textContent =
-        kind === "material" ? "Sensor material derecho" : "Sensor láser derecho";
+      nameR.textContent = materialSelectSensors
+        ? "Sensor material derecho"
+        : "Sensor láser derecho";
     }
     if (nameL) {
-      nameL.textContent =
-        kind === "material" ? "Sensor material izquierdo" : "Sensor láser izquierdo";
+      nameL.textContent = materialSelectSensors
+        ? "Sensor material izquierdo"
+        : "Sensor láser izquierdo";
     }
 
-    // Material: sensores en Seleccionar lado / error de purga material.
+    // Material liberar: láseres (como paso 2 común). Seleccionar: sensores material.
     const showHolguraGuide =
       kind === "holgura" && (viewStep === "error" || viewStep === "liberar");
     const showSensors =
       !showHolguraGuide &&
       (((viewStep === "piezas" || viewStep === "manguera") &&
         kind !== "material") ||
-        (kind === "material" &&
-          (viewStep === "seleccionar" || viewStep === "purga_error")));
+        materialLiberar ||
+        materialSelectSensors);
+    const sensorMode = showHolguraGuide
+      ? "holgura"
+      : materialSelectSensors
+        ? "material"
+        : "laser";
     if (els.recoveryModal) {
-      els.recoveryModal.dataset.sensorMode = showHolguraGuide
-        ? "holgura"
-        : kind === "material"
-          ? "material"
-          : "laser";
+      els.recoveryModal.dataset.sensorMode = sensorMode;
       els.recoveryModal.dataset.lmAtPark = rec.lm_at_park ? "1" : "";
       els.recoveryModal.dataset.recoveryBusy = rec.busy ? "1" : "";
       els.recoveryModal.dataset.recoveryKind = kind;
@@ -2149,11 +2148,10 @@
     }
     if (els.recoverySensors) {
       els.recoverySensors.hidden = !showSensors;
-      if (kind === "material") {
-        els.recoverySensors.setAttribute("data-mode", "material");
-      } else {
-        els.recoverySensors.setAttribute("data-mode", "laser");
-      }
+      els.recoverySensors.setAttribute(
+        "data-mode",
+        sensorMode === "material" ? "material" : "laser"
+      );
     }
     if (els.recoveryHolguraSlot) {
       els.recoveryHolguraSlot.hidden = !showHolguraGuide;
@@ -3142,7 +3140,7 @@
       recovery_cancel_purga: "Detener purga",
       recovery_skip: "SKIP recuperación",
       recovery_done: "Volver y reanudar",
-      recovery_material_liberar: "Abrir grippers",
+      recovery_material_liberar: "Liberar piezas",
       recovery_material_liberar_continue: "Continuar",
       materialista: "Materialista",
       tecnico: "Técnico",
@@ -4710,7 +4708,7 @@
     flashButton(btn);
     if (op === "valve") {
       const name = btn.getAttribute("data-plc-name");
-      // Liberar/Cerrar: espejo PLC si es fiable; si no, aria-pressed.
+      // Liberar/Bloquear tubo: espejo PLC si es fiable; si no, aria-pressed.
       let on = btn.getAttribute("aria-pressed") !== "true";
       if (name === "holder_encoder") {
         const engaged = plcHolderEncoderEngaged(lastPlcOutputs);
@@ -5309,7 +5307,7 @@
             btn.disabled = !purgeIdle;
           }
         });
-      // Liberar/Cerrar sigue al espejo PLC (banner + helper de recuperación).
+      // Liberar/Bloquear tubo sigue al espejo PLC (banner + helper de recuperación).
       const outs = state.plc_outputs;
       if (outs && outs.known) {
         lastPlcOutputs = {

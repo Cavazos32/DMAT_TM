@@ -334,5 +334,16 @@
     "modelo_id": "030-6670-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-07 09:39:24",
+    "resultado": "ok",
+    "ciclos_mant": 2921,
+    "ciclos_mant_r": 1867,
+    "ciclos_mant_l": 2021,
+    "modelo_id": "030-1470-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
   }
 ]

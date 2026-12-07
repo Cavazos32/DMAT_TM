@@ -3711,7 +3711,7 @@ def _recovery_blank() -> dict:
         "credit_applied": "",  # legado / resumen
         "busy": False,
         "lm_at_park": False,
-        "grippers_opened": False,  # material: Abrir grippers confirmado
+        "grippers_opened": False,  # material: Liberar piezas confirmado
         "sensors_confirmed": False,  # común: láseres OFF confirmados
     }
 
@@ -4135,16 +4135,19 @@ def _material_block_next_feed() -> None:
 
 def _material_guide_liberar(side: str) -> str:
     _ = side
-    return "Pulsa Abrir grippers para liberar las piezas."
+    return (
+        "1. Pulsa Liberar piezas. "
+        "2. Retira el material hasta apagar ambos sensores láser. "
+        "3. Pulsa Continuar."
+    )
 
 
 def _material_guide_liberar_done(side: str) -> str:
-    lab = _material_side_label(side)
-    base = (
-        f"Retira el material sobrante y revisa la pieza afectada"
-        + (f" del lado {lab}." if lab else ".")
+    _ = side
+    return (
+        "1. Retira el material hasta apagar ambos sensores láser. "
+        "2. Pulsa Continuar."
     )
-    return base + " Pulsa Continuar cuando el área esté libre."
 
 
 def _material_guide_inspeccion(classifiable: str) -> str:
@@ -4158,7 +4161,7 @@ def _material_guide_inspeccion(classifiable: str) -> str:
 def _material_guide_seleccionar() -> str:
     return (
         "Elige al menos un lado con material presente. "
-        "Continuar ejecuta la purga automática y reanuda la producción."
+        "Continuar ejecuta la purga automática; luego puedes Reanudar."
     )
 
 
@@ -4356,7 +4359,7 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
     )
     if step == "liberar" and hold:
         _push_event(
-            "Pinzas retenidas — libera con el aviso cuando revises la pieza.",
+            "Piezas retenidas — usa Liberar piezas en el aviso y confirma láseres apagados.",
             "warn",
         )
 
@@ -9511,7 +9514,7 @@ def _cycle_reset_error() -> tuple[bool, str]:
         msg_now = str(_MACHINE_STATE.get("mensaje") or "")
     if not in_err:
         return True, ""
-    # Material (39/36): Abrir grippers controlado; no soltar pinzas con el Reset genérico.
+    # Material (39/36): Liberar piezas controlado; no soltar pinzas con el Reset genérico.
     rec_now = _recovery_get()
     if rec_now.get("kind") == "material":
         step = str(rec_now.get("step") or "")
@@ -12227,7 +12230,7 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
         return False, "No hay una recuperación en curso."
     if rec.get("kind") == "material":
         return False, (
-            "En recuperación de material usa Abrir grippers / Inspección / Seleccionar lado."
+            "En recuperación de material usa Liberar piezas / Inspección / Seleccionar lado."
         )
     if rec.get("step") not in ("piezas", "error"):
         return False, "Primero limpia el error con Reset."
@@ -12244,16 +12247,16 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
 
 
 def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
-    """Material: Abrir grippers (sin avanzar de paso). Continuar confirma el avance."""
+    """Material: Liberar piezas = grippers OFF + holder/encoder OFF. Continuar avanza."""
     rec = _recovery_get()
     if not rec.get("active") or rec.get("kind") != "material":
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("error", "liberar", ""):
-        return False, "La apertura de grippers ya no aplica en este paso."
+        return False, "Liberar piezas ya no aplica en este paso."
     if rec.get("busy"):
         return False, "Espera a que termine la acción en curso."
     if rec.get("grippers_opened"):
-        return True, "Grippers ya abiertos. Pulsa Continuar."
+        return True, "Piezas ya liberadas. Retira el material y pulsa Continuar."
 
     _recovery_set(busy=True, step="liberar", grippers_opened=False)
     _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
@@ -12262,11 +12265,48 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
     with _STATE_LOCK:
         _MACHINE_STATE["ciclo_error"] = ""
 
+    params = _load_cycle_params()
     if _plc_serial_configured():
+        st = _plc_status_get()
+        holder_off = (
+            isinstance(st, dict)
+            and st.get("holder") is False
+            and st.get("encoder") is False
+        )
+        if not holder_off:
+            ok_he, _code_he = _plc_accept_valve(
+                _cycle_plc_send(
+                    {
+                        "op": "valve",
+                        "name": "holder_encoder",
+                        "on": False,
+                        "settle_ms": int(params.get("ms_holder_enc_stable") or 100),
+                    }
+                ),
+                {"holder": False, "encoder": False},
+            )
+            if not ok_he:
+                _recovery_set(busy=False, step="liberar", grippers_opened=False)
+                _recovery_set_guide(
+                    _material_guide_liberar(str(rec.get("side") or ""))
+                    + " No se confirmó liberar holder/encoder. Reintenta Liberar piezas."
+                )
+                _set_machine_ui(
+                    estado="paused",
+                    estado_label="Recuperación",
+                    ciclo_error="",
+                    mensaje=_recovery_banner_hint(),
+                )
+                return (
+                    False,
+                    "Holder/encoder: sin confirmación. Reintenta Liberar piezas.",
+                )
+        with _STATE_LOCK:
+            _CYCLE_LATCH["holder_encoder_active"] = False
+
         st = _plc_status_get()
         already_off = isinstance(st, dict) and st.get("gripper") is False
         if not already_off:
-            params = _load_cycle_params()
             ok_g, _code_g = _plc_accept_valve(
                 _cycle_plc_send(
                     {
@@ -12282,7 +12322,7 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
                 _recovery_set(busy=False, step="liberar", grippers_opened=False)
                 _recovery_set_guide(
                     _material_guide_liberar(str(rec.get("side") or ""))
-                    + " La apertura de pinzas no se confirmó. Reintenta Abrir grippers."
+                    + " La apertura de pinzas no se confirmó. Reintenta Liberar piezas."
                 )
                 _set_machine_ui(
                     estado="paused",
@@ -12290,7 +12330,7 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
                     ciclo_error="",
                     mensaje=_recovery_banner_hint(),
                 )
-                return False, "Pinzas: sin confirmación de apertura. Reintenta Abrir grippers."
+                return False, "Pinzas: sin confirmación de apertura. Reintenta Liberar piezas."
 
     _gripper_holding_set(False)
     _MATERIAL_REC["hold_grippers"] = False
@@ -12304,6 +12344,7 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
         busy=False,
         step="liberar",
         grippers_opened=True,
+        sensors_confirmed=False,
         classifiable=clas,
         guide=_material_guide_liberar_done(str(rec.get("side") or "")),
     )
@@ -12313,20 +12354,23 @@ def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
         ciclo_error="",
         mensaje=_recovery_banner_hint(),
     )
-    return True, "Grippers abiertos. Retira el sobrante y pulsa Continuar."
+    return True, "Piezas liberadas. Retira el material hasta Apagado y pulsa Continuar."
 
 
 def _recovery_material_liberar_continue(_data=None) -> tuple[bool, str]:
-    """Material: tras Abrir grippers, avanza a Inspección o Seleccionar lado."""
+    """Material: tras Liberar piezas y láseres OFF, avanza a Inspección o Seleccionar."""
     rec = _recovery_get()
     if not rec.get("active") or rec.get("kind") != "material":
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("error", "liberar", ""):
         return False, "Continuar ya no aplica en este paso."
     if not rec.get("grippers_opened"):
-        return False, "Primero pulsa Abrir grippers."
+        return False, "Primero pulsa Liberar piezas."
     if rec.get("busy"):
         return False, "Espera a que termine la acción en curso."
+    if not _recovery_lasers_clear_now():
+        _recovery_set(sensors_confirmed=False)
+        return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
     clas = str(
         rec.get("classifiable")
         or _MATERIAL_REC.get("classifiable")
@@ -12339,6 +12383,7 @@ def _recovery_material_liberar_continue(_data=None) -> tuple[bool, str]:
     _recovery_set(
         busy=False,
         step=next_step,
+        sensors_confirmed=True,
         classifiable=clas,
         guide=(
             _material_guide_inspeccion(clas)
@@ -12391,7 +12436,7 @@ def _recovery_material_select_sides(data=None) -> tuple[bool, str]:
     if not rec.get("active") or rec.get("kind") != "material":
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("seleccionar", "purga_error"):
-        return False, "Primero termina Abrir grippers / Inspección."
+        return False, "Primero termina Liberar piezas / Inspección."
     raw = (data or {}).get("sides") or (data or {}).get("feed_sides") or ""
     want = str(raw).strip().upper()
     if want == "RL":
@@ -12404,7 +12449,7 @@ def _recovery_material_select_sides(data=None) -> tuple[bool, str]:
 
 
 def _recovery_material_purga_run():
-    """Purga de lados seleccionados y reanudación automática (sin Kanban)."""
+    """Purga de lados seleccionados; al terminar queda en pausa para Reanudar."""
     rec = _recovery_get()
     selected = str(rec.get("selected_sides") or "").strip().upper()
     if selected not in ("R", "L", "LR"):
@@ -12496,40 +12541,12 @@ def _recovery_material_purga_run():
     if not ok_en:
         _recovery_auto_purga_fail(en_err or "No se pudieron habilitar los lados.")
         return
-    with _STATE_LOCK:
-        _MACHINE_STATE["post_error_purga"] = False
+    # Igual que recuperación normal: cierra purga/recuperación y deja pausa para el operador.
     _purga_finish(False)
-    _recovery_clear()
-    _rearm_piece("Purga material terminada. Reanudando…")
-    return _recovery_material_resume_after_release
-
-
-def _recovery_material_resume_after_release(stop_epoch: int) -> None:
-    if _cycle_error_active():
-        _push_event("Purga OK, pero hay error activo: no se reanuda.", "warn")
-        return
-    if not (_LOT.get("active") or _lot_resume_pending()):
-        _push_event("Purga OK. No hay lote pendiente para reanudar.", "warn")
-        return
-    ok_res, err_res = _cycle_resume(stop_epoch=stop_epoch, auto_recovery=True)
-    if ok_res:
-        _push_event("Producción reanudada tras recuperación de material.")
-        return
-    message = err_res or "Purga OK. Pulsa Reanudar."
-    with _CYCLE_SPAWN_LOCK:
-        if (
-            stop_epoch != int(_CYCLE_CTRL.get("stop_epoch") or 0)
-            or _motion_owner_busy()
-            or _cycle_error_active()
-        ):
-            return
-        with _STATE_LOCK:
-            _MACHINE_STATE.update(estado="paused", estado_label="Pausa", mensaje=message)
-    _push_event(f"Purga OK, pero no se reanudó: {message}", "warn")
 
 
 def _recovery_material_continue(data=None) -> tuple[bool, str]:
-    """Continuar: valida selección, purga automática y reanudación."""
+    """Continuar: valida selección y arranca purga automática (sin reanudar solo)."""
     stop_epoch = int(_CYCLE_CTRL.get("stop_epoch") or 0)
     rec = _recovery_get()
     if not rec.get("active") or rec.get("kind") != "material":
