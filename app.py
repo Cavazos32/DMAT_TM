@@ -149,7 +149,15 @@ _serial_cfg = {
     "andon_disabled": False,  # ANDON_SKIP_OPCIONAL — TODO_BORRAR (quitar clave y usos)
     "checklist_bypass": False,
     "online": {},
+    # Linux: serial USB estable por módulo (ttyUSB* se revoltea al reiniciar).
+    "usb_serial": {
+        "motion": "",
+        "plc": "",
+        "andon": "",
+        "prefeeder": "",
+    },
 }
+_listed_ports_cache = {"at": 0.0, "ports": None}
 # Orquestador del ciclo automático (rules.md §4.1–4.8) — app.py coordina Motion + PLC.
 _STATE_LOCK = threading.Lock()
 _CYCLE_SPAWN_LOCK = threading.Lock()
@@ -1976,6 +1984,15 @@ def _normalize_online_map(raw, motion: str, plc: str, andon: str, prefeeder: str
     return out
 
 
+def _usb_serial_map_from_saved(raw) -> dict:
+    out = {"motion": "", "plc": "", "andon": "", "prefeeder": ""}
+    if not isinstance(raw, dict):
+        return out
+    for which in out:
+        out[which] = str(raw.get(which) or "").strip()
+    return out
+
+
 def _load_serial_cfg() -> None:
     motion = os.environ.get("MOTION_SERIAL", "").strip()
     plc = os.environ.get("PLC_SERIAL", "").strip()
@@ -1984,6 +2001,7 @@ def _load_serial_cfg() -> None:
     # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR ---
     andon_disabled = False
     checklist_bypass = False
+    usb_serial = {"motion": "", "plc": "", "andon": "", "prefeeder": ""}
     online_raw = {}
     if SERIAL_PATH.exists():
         try:
@@ -1996,6 +2014,7 @@ def _load_serial_cfg() -> None:
             andon = str(saved.get("andon") or "").strip()
             prefeeder = str(saved.get("prefeeder") or "").strip()
             checklist_bypass = bool(saved.get("checklist_bypass"))
+            usb_serial = _usb_serial_map_from_saved(saved.get("usb_serial"))
     # Andon obligatorio: ignora andon_disabled legado en serial.json.
     andon_disabled = False
     with _serial_cfg_lock:
@@ -2005,8 +2024,13 @@ def _load_serial_cfg() -> None:
         _serial_cfg["prefeeder"] = prefeeder
         _serial_cfg["andon_disabled"] = andon_disabled
         _serial_cfg["checklist_bypass"] = checklist_bypass
+        _serial_cfg["usb_serial"] = usb_serial
         _serial_cfg["online"] = {}
     # --- fin ANDON_SKIP_OPCIONAL (_load_serial_cfg) ---
+    try:
+        _heal_serial_assignments(_list_com_ports(), persist=True)
+    except Exception:
+        pass
 
 
 def _andon_skipped_effective() -> bool:
@@ -2019,9 +2043,33 @@ def _checklist_bypassed() -> bool:
     return False
 
 
-def _serial_port(which: str) -> str:
+def _usb_serial_of(which: str) -> str:
     with _serial_cfg_lock:
-        return _serial_cfg.get(which, "").strip()
+        raw = _serial_cfg.get("usb_serial") or {}
+        if not isinstance(raw, dict):
+            return ""
+        return str(raw.get(which) or "").strip()
+
+
+def _serial_port(which: str) -> str:
+    """Puerto asignado. En Linux re-enlaza por serial USB si ttyUSB cambió."""
+    with _serial_cfg_lock:
+        port = str(_serial_cfg.get(which) or "").strip()
+        usb = ""
+        raw = _serial_cfg.get("usb_serial") or {}
+        if isinstance(raw, dict):
+            usb = str(raw.get(which) or "").strip()
+    if not usb or sys.platform.startswith("win"):
+        return port
+    listed = _listed_ports_cached()
+    matched = _match_listed_port_by_usb(usb, listed)
+    if matched and matched != port:
+        try:
+            _heal_serial_assignments(listed, persist=True)
+        except Exception:
+            pass
+        return matched
+    return matched or port
 
 
 
@@ -2279,8 +2327,34 @@ def _port_compare_key(device: str) -> str:
     return text
 
 
+def _linux_by_id_for_device(system_device: str) -> str:
+    """Si existe, devuelve /dev/serial/by-id/... que apunta al mismo nodo."""
+    if sys.platform.startswith("win"):
+        return ""
+    device = str(system_device or "").strip()
+    if not device:
+        return ""
+    root = Path("/dev/serial/by-id")
+    if not root.is_dir():
+        return ""
+    try:
+        want = os.path.realpath(device)
+    except OSError:
+        want = device
+    try:
+        for link in root.iterdir():
+            try:
+                if os.path.realpath(str(link)) == want:
+                    return str(link)
+            except OSError:
+                continue
+    except OSError:
+        return ""
+    return ""
+
+
 def _list_com_ports() -> list[dict]:
-    """List available serial ports on Windows and Linux."""
+    """Lista puertos serie. En Linux prefiere /dev/serial/by-id cuando existe."""
     try:
         from serial.tools import list_ports
     except ImportError:
@@ -2288,16 +2362,63 @@ def _list_com_ports() -> list[dict]:
     found = []
     seen = set()
     for port in list_ports.comports():
-        device = str(port.device or "").strip()
-        if not device:
+        system_device = str(port.device or "").strip()
+        if not system_device:
             continue
+        usb_serial = str(getattr(port, "serial_number", None) or "").strip()
+        by_id = _linux_by_id_for_device(system_device)
+        device = by_id or system_device
         key = _port_compare_key(device)
         if key in seen:
             continue
         seen.add(key)
-        found.append({"device": device, "description": str(port.description or "").strip()})
+        desc = str(port.description or "").strip()
+        if usb_serial and usb_serial not in desc:
+            desc = f"{desc} [{usb_serial}]" if desc else f"serial {usb_serial}"
+        found.append(
+            {
+                "device": device,
+                "description": desc,
+                "serial": usb_serial,
+                "system_device": system_device,
+            }
+        )
     found.sort(key=lambda item: item["device"])
+    _listed_ports_cache["ports"] = found
+    _listed_ports_cache["at"] = time.monotonic()
     return found
+
+
+def _listed_ports_cached(max_age_s: float = 1.0) -> list[dict]:
+    now = time.monotonic()
+    cached = _listed_ports_cache.get("ports")
+    at = float(_listed_ports_cache.get("at") or 0.0)
+    if cached is not None and (now - at) <= max_age_s:
+        return cached
+    return _list_com_ports()
+
+
+def _match_listed_port_by_usb(usb_serial: str, ports: list[dict]) -> str:
+    want = str(usb_serial or "").strip()
+    if not want:
+        return ""
+    for port in ports:
+        if str(port.get("serial") or "").strip() == want:
+            return str(port.get("device") or "").strip()
+    return ""
+
+
+def _port_keys(port: dict) -> set[str]:
+    keys = set()
+    for field in ("device", "system_device"):
+        value = str(port.get(field) or "").strip()
+        if value:
+            keys.add(_port_compare_key(value))
+            try:
+                keys.add(_port_compare_key(os.path.realpath(value)))
+            except OSError:
+                pass
+    return keys
 
 
 def _match_listed_port(value: str, ports: list[dict]) -> str:
@@ -2305,20 +2426,112 @@ def _match_listed_port(value: str, ports: list[dict]) -> str:
     if not text:
         return ""
     want = _port_compare_key(text)
+    want_real = want
+    try:
+        want_real = _port_compare_key(os.path.realpath(text))
+    except OSError:
+        pass
     for port in ports:
-        if _port_compare_key(port["device"]) == want:
-            return port["device"]
+        keys = _port_keys(port)
+        if want in keys or want_real in keys:
+            return str(port.get("device") or "").strip()
+        serial = str(port.get("serial") or "").strip()
+        if serial and (text == serial or serial in text):
+            return str(port.get("device") or "").strip()
     return ""
+
+
+def _port_is_present(port: str, listed: list[dict]) -> bool:
+    text = str(port or "").strip()
+    if not text:
+        return False
+    if _match_listed_port(text, listed):
+        return True
+    return False
+
+
+def _heal_serial_assignments(listed: list[dict], *, persist: bool = False) -> bool:
+    """Reasigna motion/plc/andon/prefeeder al device actual según usb_serial."""
+    changed = False
+    updates = {}
+    with _serial_cfg_lock:
+        usb_map = dict(_serial_cfg.get("usb_serial") or {})
+        for which in ("motion", "plc", "andon", "prefeeder"):
+            usb = str(usb_map.get(which) or "").strip()
+            if not usb:
+                continue
+            matched = _match_listed_port_by_usb(usb, listed)
+            if not matched:
+                continue
+            cur = str(_serial_cfg.get(which) or "").strip()
+            if _port_compare_key(cur) != _port_compare_key(matched):
+                updates[which] = matched
+        for which, device in updates.items():
+            _serial_cfg[which] = device
+            changed = True
+        motion = str(_serial_cfg.get("motion") or "")
+        plc = str(_serial_cfg.get("plc") or "")
+        andon = str(_serial_cfg.get("andon") or "")
+        prefeeder = str(_serial_cfg.get("prefeeder") or "")
+        andon_disabled = bool(_serial_cfg.get("andon_disabled"))
+        checklist_bypass = bool(_serial_cfg.get("checklist_bypass"))
+        usb_serial = _usb_serial_map_from_saved(_serial_cfg.get("usb_serial"))
+        online = _normalize_online_map(
+            dict(_serial_cfg.get("online") or {}), motion, plc, andon, prefeeder
+        )
+        _serial_cfg["online"] = online
+    if changed and persist:
+        try:
+            _write_serial_json(
+                motion,
+                plc,
+                andon,
+                prefeeder,
+                andon_disabled,
+                checklist_bypass,
+                usb_serial,
+                online,
+            )
+        except OSError:
+            pass
+    return changed
+
+
+def _write_serial_json(
+    motion: str,
+    plc: str,
+    andon: str,
+    prefeeder: str,
+    andon_disabled: bool,
+    checklist_bypass: bool,
+    usb_serial: dict,
+    online: dict,
+) -> None:
+    SERIAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SERIAL_PATH.write_text(
+        json.dumps(
+            {
+                "motion": motion,
+                "plc": plc,
+                "andon": andon,
+                "prefeeder": prefeeder,
+                "andon_disabled": bool(andon_disabled),
+                "checklist_bypass": bool(checklist_bypass),
+                "usb_serial": _usb_serial_map_from_saved(usb_serial),
+                "online": online,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def _online_snapshot(listed: list[dict] | None = None) -> dict:
     """Estado online en memoria. COM ausente: conserva asignación y marca ok=False."""
-    present = None
-    if listed is not None:
-        present = {_port_compare_key(p["device"]) for p in listed if p.get("device")}
     with _serial_cfg_lock:
         raw = dict(_serial_cfg.get("online") or {})
-        if present is not None:
+        if listed is not None:
             changed = False
             for which, item in list(raw.items()):
                 if not isinstance(item, dict):
@@ -2326,13 +2539,17 @@ def _online_snapshot(listed: list[dict] | None = None) -> dict:
                     changed = True
                     continue
                 port = str(item.get("port") or "").strip()
-                port_key = _port_compare_key(port)
-                if not port_key:
+                if not port:
                     raw.pop(which, None)
                     changed = True
                     continue
-                if port_key not in present:
-                    # Conservar entrada; solo indicar ausencia.
+                if not _port_is_present(port, listed):
+                    usb = ""
+                    usb_map = _serial_cfg.get("usb_serial") or {}
+                    if isinstance(usb_map, dict):
+                        usb = str(usb_map.get(which) or "").strip()
+                    if usb and _match_listed_port_by_usb(usb, listed):
+                        continue
                     msg = f"{port} ausente."
                     if item.get("ok") or str(item.get("message") or "") != msg:
                         raw[which] = {
@@ -2365,30 +2582,26 @@ def _set_module_online(which: str, *, ok: bool, message: str) -> None:
         prefeeder = str(_serial_cfg.get("prefeeder") or "")
         andon_disabled = bool(_serial_cfg.get("andon_disabled"))
         checklist_bypass = bool(_serial_cfg.get("checklist_bypass"))
+        usb_serial = _usb_serial_map_from_saved(_serial_cfg.get("usb_serial"))
         online_save = _normalize_online_map(online, motion, plc, andon, prefeeder)
         _serial_cfg["online"] = online_save
-    SERIAL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SERIAL_PATH.write_text(
-        json.dumps(
-            {
-                "motion": motion,
-                "plc": plc,
-                "andon": andon,
-                "prefeeder": prefeeder,
-                "andon_disabled": andon_disabled,
-                "checklist_bypass": checklist_bypass,
-                "online": online_save,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    _write_serial_json(
+        motion,
+        plc,
+        andon,
+        prefeeder,
+        andon_disabled,
+        checklist_bypass,
+        usb_serial,
+        online_save,
     )
 
 
 def _ports_for_ui() -> list[dict]:
-    """COM detectados ahora. Las asignaciones ausentes se conservan aparte."""
-    return _list_com_ports()
+    """COM detectados ahora. Re-enlaza asignaciones Linux por serial USB."""
+    listed = _list_com_ports()
+    _heal_serial_assignments(listed, persist=True)
+    return listed
 
 
 def _accept_assigned_port(raw: str, listed: list[dict], previous: str = "") -> str:
@@ -2406,14 +2619,30 @@ def _accept_assigned_port(raw: str, listed: list[dict], previous: str = "") -> s
     return ""
 
 
+def _usb_serial_for_device(device: str, listed: list[dict]) -> str:
+    text = str(device or "").strip()
+    if not text:
+        return ""
+    matched = _match_listed_port(text, listed)
+    want = _port_compare_key(matched or text)
+    for port in listed:
+        keys = _port_keys(port)
+        if want in keys or _port_compare_key(str(port.get("device") or "")) == want:
+            return str(port.get("serial") or "").strip()
+    return ""
+
+
 def _prune_missing_serial_assignments(listed: list[dict]) -> bool:
     """Si un COM asignado no está detectado, marca ausente sin borrar la asignación."""
+    _heal_serial_assignments(listed, persist=True)
     changed = False
     for which in ("motion", "plc", "andon", "prefeeder"):
         port = _serial_port(which)
         if not port:
             continue
-        if _match_listed_port(port, listed):
+        if _match_listed_port(port, listed) or _match_listed_port_by_usb(
+            _usb_serial_of(which), listed
+        ):
             continue
         msg = f"{port} ausente."
         with _serial_cfg_lock:
@@ -2441,12 +2670,14 @@ def _save_serial_cfg(
     andon_disabled: bool,
     checklist_bypass: bool,
     prefeeder: str | None = None,
+    listed: list[dict] | None = None,
 ) -> None:
     """Guarda serial.json. Andon es obligatorio (andon_disabled siempre False)."""
     motion = str(motion or "").strip()
     plc = str(plc or "").strip()
     andon = str(andon or "").strip()
     andon_disabled = False
+    ports = listed if listed is not None else _list_com_ports()
     with _serial_cfg_lock:
         if prefeeder is None:
             prefeeder = str(_serial_cfg.get("prefeeder") or "").strip()
@@ -2458,31 +2689,37 @@ def _save_serial_cfg(
         prev_pf = str(_serial_cfg.get("prefeeder") or "").strip()
         prev_ad = bool(_serial_cfg.get("andon_disabled"))
         prev_online = dict(_serial_cfg.get("online") or {})
+        usb_serial = _usb_serial_map_from_saved(_serial_cfg.get("usb_serial"))
+        for which, device in (
+            ("motion", motion),
+            ("plc", plc),
+            ("andon", andon),
+            ("prefeeder", prefeeder),
+        ):
+            serial_id = _usb_serial_for_device(device, ports)
+            if serial_id:
+                usb_serial[which] = serial_id
+            elif not device:
+                usb_serial[which] = ""
         _serial_cfg["motion"] = motion
         _serial_cfg["plc"] = plc
         _serial_cfg["andon"] = andon
         _serial_cfg["prefeeder"] = prefeeder
         _serial_cfg["andon_disabled"] = bool(andon_disabled)
         _serial_cfg["checklist_bypass"] = bool(checklist_bypass)
+        _serial_cfg["usb_serial"] = usb_serial
         online = _normalize_online_map(prev_online, motion, plc, andon, prefeeder)
         _serial_cfg["online"] = online
-    SERIAL_PATH.parent.mkdir(parents=True, exist_ok=True)
     # --- ANDON_SKIP_OPCIONAL — TODO_BORRAR: quitar clave andon_disabled del JSON ---
-    SERIAL_PATH.write_text(
-        json.dumps(
-            {
-                "motion": motion,
-                "plc": plc,
-                "andon": andon,
-                "prefeeder": prefeeder,
-                "andon_disabled": bool(andon_disabled),
-                "checklist_bypass": bool(checklist_bypass),
-                "online": online,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    _write_serial_json(
+        motion,
+        plc,
+        andon,
+        prefeeder,
+        bool(andon_disabled),
+        bool(checklist_bypass),
+        usb_serial,
+        online,
     )
     if motion != prev_motion:
         _close_motion_serial()
@@ -13639,7 +13876,9 @@ def serial_ports():
     with _serial_cfg_lock:
         checklist_bypass = bool(_serial_cfg.get("checklist_bypass"))
     try:
-        _save_serial_cfg(motion, plc, andon, False, checklist_bypass, prefeeder)
+        _save_serial_cfg(
+            motion, plc, andon, False, checklist_bypass, prefeeder, listed=listed
+        )
     except OSError:
         return jsonify({"ok": False, "error": "No se pudo guardar el puerto."}), 500
     if prefeeder:

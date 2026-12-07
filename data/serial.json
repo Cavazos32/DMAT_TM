@@ -5,26 +5,32 @@
   "prefeeder": "COM18",
   "andon_disabled": false,
   "checklist_bypass": true,
+  "usb_serial": {
+    "motion": "e6f66cce6e2def119e7163c1eb7b7d6d",
+    "plc": "e2cb023ad89bef118015b79061ce3355",
+    "andon": "a2d404adfabcf011821d0a7148e9de0f",
+    "prefeeder": "2c715dd21ebdf01184d2177148e9de0f"
+  },
   "online": {
     "motion": {
       "port": "COM15",
       "ok": true,
-      "message": "MOTION en COM15 en l\u00ednea."
+      "message": "MOTION en COM15 en línea."
     },
     "plc": {
       "port": "COM16",
       "ok": true,
-      "message": "PLC en COM16 en l\u00ednea."
+      "message": "PLC en COM16 en línea."
     },
     "andon": {
       "port": "COM9",
       "ok": true,
-      "message": "ANDON en COM9 en l\u00ednea."
+      "message": "ANDON en COM9 en línea."
     },
     "prefeeder": {
       "port": "COM18",
       "ok": true,
-      "message": "Maestro en l\u00ednea; lados L/R con enlace."
+      "message": "Maestro en línea; lados L/R con enlace."
     }
   }
 }

@@ -3523,6 +3523,9 @@
       if (taken[port.device] && port.device !== mine) return;
       const online = serialUi.online[moduleKey];
       let label = port.description ? port.device + " — " + port.description : port.device;
+      if (port.serial && label.indexOf(port.serial) < 0) {
+        label += " [" + port.serial + "]";
+      }
       if (mine === port.device && online && online.ok && online.port === port.device) {
         label += " · en línea";
       }
