@@ -3,12 +3,12 @@
     "rpm": 50.0,
     "puller_rpm": 35.0,
     "settle_ms": 150,
-    "on_s": 0.7
+    "on_s": 1.2
   },
   "R": {
     "rpm": 50.0,
     "puller_rpm": 35.0,
     "settle_ms": 150,
-    "on_s": 0.7
+    "on_s": 1.2
   }
 }

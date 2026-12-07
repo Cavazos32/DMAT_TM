@@ -193,7 +193,7 @@
     "desc": "WIP, 7113-500009 (.510)",
     "longitud": 510,
     "color": "BLUE",
-    "qty": 3
+    "qty": 50
   },
   {
     "item": "030-1810-A-T-TUBE-M",
@@ -746,7 +746,7 @@
     "desc": "WIP, 7113-500009 (.240)",
     "longitud": 240,
     "color": "PURPLE",
-    "qty": 150
+    "qty": 100
   },
   {
     "item": "030-0690-TUBE",

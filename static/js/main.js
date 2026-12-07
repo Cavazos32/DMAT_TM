@@ -180,6 +180,10 @@
   let bannerSidePollBusy = false;
   let bannerSideSubmitting = false;
   let bannerSideError = "";
+  let purgeLaserPollTimer = null;
+  let purgeLaserPollBusy = false;
+  let purgeLaserReading = null;
+  let purgeLaserSides = "LR";
   let recoveryInspectionPending = false;
   let actionStateGeneration = 0;
   let requestedStatePoll = 0;
@@ -635,6 +639,15 @@
     }
     if (source !== "poll") actionStateGeneration += 1;
     latestProcessState = state;
+
+    // Arranque/checklist fuerza Ambos: alinear el select sin pisar edición en curso.
+    if (!cycleParamsDirty && state.feed_sides) {
+      const sidesSel = document.querySelector("[data-cycle-param='feed_sides']");
+      if (sidesSel && document.activeElement !== sidesSel) {
+        const want = String(state.feed_sides).trim().toUpperCase();
+        if (sidesSel.value !== want) sidesSel.value = want;
+      }
+    }
 
     syncAndonCallButtons(state);
 
@@ -5206,6 +5219,82 @@
     btn.classList.remove("is-vivid");
   }
 
+  function purgeSidesMask(state) {
+    const raw = String(
+      (state && state.purga_sides) ||
+        (state && state.feed_sides) ||
+        purgeLaserSides ||
+        "LR"
+    )
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "")
+      .replace(/\+/g, "");
+    if (raw === "R" || raw === "L") return raw;
+    return "LR";
+  }
+
+  function purgeLasersReady(sides) {
+    const mask = String(sides || purgeLaserSides || "LR").toUpperCase();
+    const needR = mask !== "L";
+    const needL = mask !== "R";
+    const r = readSensorValue(purgeLaserReading, "R", "laser");
+    const l = readSensorValue(purgeLaserReading, "L", "laser");
+    if (needR && r !== true) return false;
+    if (needL && l !== true) return false;
+    return true;
+  }
+
+  function syncPurgeContinuarButton() {
+    const btn = actionButton("purga_continuar");
+    if (!btn || btn.hidden) return;
+    const ready = purgeLasersReady(purgeLaserSides);
+    btn.disabled = !ready;
+    btn.title = ready
+      ? ""
+      : purgeLaserSides === "R"
+        ? "Alimenta o confirma material en el láser derecho."
+        : purgeLaserSides === "L"
+          ? "Alimenta o confirma material en el láser izquierdo."
+          : "Alimenta o confirma material en ambos láseres.";
+  }
+
+  async function pollPurgeLasers() {
+    if (purgeLaserPollBusy) {
+      syncPurgeContinuarButton();
+      return;
+    }
+    purgeLaserPollBusy = true;
+    try {
+      const data = await readMotionStatus();
+      purgeLaserReading = validMotionEncoder(data);
+      syncPurgeContinuarButton();
+    } catch (e) {
+      purgeLaserReading = null;
+      syncPurgeContinuarButton();
+    } finally {
+      purgeLaserPollBusy = false;
+    }
+  }
+
+  function setPurgeLaserPoll(on, sides) {
+    if (sides) purgeLaserSides = String(sides).toUpperCase();
+    if (on) {
+      if (!purgeLaserPollTimer) {
+        pollPurgeLasers();
+        purgeLaserPollTimer = setInterval(pollPurgeLasers, 500);
+      } else {
+        syncPurgeContinuarButton();
+      }
+      return;
+    }
+    if (purgeLaserPollTimer) {
+      clearInterval(purgeLaserPollTimer);
+      purgeLaserPollTimer = null;
+    }
+    purgeLaserReading = null;
+  }
+
   function syncRoutine(state) {
     const rutina = state.rutina || "";
     const fase = state.rutina_fase || "";
@@ -5257,6 +5346,9 @@
           fase === "alimentar" ||
           fase === "limpiar" ||
           fase === "corte");
+      purgeLaserSides = purgeSidesMask(state);
+      // Continuar exige láser ON de los lados de purga (poll solo en espera).
+      setPurgeLaserPoll(!!(purga && purgeIdle && !recoveryActiveUi), purgeLaserSides);
       // Durante recuperación, controles de purga solo en el popup.
       const showPurge = purga && !recoveryActiveUi;
       const showTray = !!state.charola_llena;
@@ -5320,6 +5412,10 @@
             btn.disabled = !purgeBusy;
           } else if (liberarBtn) {
             btn.disabled = false;
+          } else if (continuarBtn) {
+            // Idle + láseres ON de los lados activos (syncPurgeContinuarButton).
+            btn.disabled = !purgeIdle || !purgeLasersReady(purgeLaserSides);
+            if (purgeIdle) syncPurgeContinuarButton();
           } else {
             btn.disabled = !purgeIdle;
           }

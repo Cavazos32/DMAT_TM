@@ -1731,7 +1731,7 @@ def _lm_cut_and_discharge(params: dict) -> tuple[float, float] | None:
 
 
 def _checklist_dual_active() -> bool:
-    """La revisión de arranque usa ambos lados sin modificar feed_sides de producción."""
+    """La revisión de arranque opera ambos lados (feed_sides también se fuerza a LR)."""
     routine = _MACHINE_STATE.get("rutina")
     if routine == "checklist" or (routine == "purga" and _ROUTINE.get("checklist_dual")):
         return True
@@ -2875,6 +2875,7 @@ _PF_CACHED_STATUS: dict | None = None
 _PF_ERROR_LATCH = False
 _PF_NEED_REOPEN = False
 _PF_STABILIZE_TIMEOUT_S = 45.0
+_PF_HOLGURA_WAIT_S = 20.0
 _PF_SERIAL_REPLY_S = 6.0
 _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
 # Fallas de campo: en Reset basta clear físico. Estabilizar es de Iniciar/Reanudar.
@@ -3910,6 +3911,41 @@ def _material_sides_validate_want(want: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _force_sides_ambos_startup(*, reason: str = "") -> bool:
+    """Arranque/checklist home: feed_sides=LR y limpia el latch de un solo lado.
+
+    No exige material (a diferencia de Habilitar lado). Evita heredar R/L o
+    both_empty_lock del turno anterior.
+    """
+    params = _load_cycle_params()
+    sides_changed = _feed_sides_of(params) != "LR"
+    ready_changed = (
+        not _SIDE_READY.get("R")
+        or not _SIDE_READY.get("L")
+        or bool(_SIDE_READY.get("both_empty_lock"))
+        or bool(_SIDE_READY.get("need_purge_R"))
+        or bool(_SIDE_READY.get("need_purge_L"))
+    )
+    params["feed_sides"] = "LR"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        CYCLE_PATH.write_text(
+            json.dumps(params, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        return False
+    for s in ("R", "L"):
+        _SIDE_READY[s] = True
+        _SIDE_READY["need_purge_" + s] = False
+        _SIDE_READY["purge_ok_" + s] = False
+    _SIDE_READY["both_empty_lock"] = False
+    if sides_changed or ready_changed:
+        note = reason.strip() if reason else "arranque"
+        _push_event(f"Lados → Ambos ({note}).")
+    return True
+
+
 def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     """Habilita lados elegidos (mismo criterio que feed_sides) y guarda el parámetro."""
     raw = str(sides or "").strip().upper().replace(" ", "").replace("+", "")
@@ -4852,6 +4888,70 @@ def _prefeeder_unlock_for_cycle(*, stop_epoch: int | None = None) -> None:
             st = _PF_CACHED_STATUS
             if st and not _prefeeder_fault_sig(st):
                 _PF_ERROR_LATCH = False
+
+
+def _prefeeder_holgura_on_sides(status: dict | None, sides: str) -> tuple[bool, str]:
+    """True si holgura ON en cada lado pedido (solo ON; no exige idle)."""
+    if not isinstance(status, dict):
+        return False, "Sin estado del Prealimentador. Revisa la conexión."
+    targets = tuple(s for s in ("R", "L") if s in str(sides or ""))
+    if not targets:
+        targets = tuple(_active_feed_sides())
+    missing: list[str] = []
+    for side in targets:
+        block = status.get(side)
+        sensors = block.get("sensors") if isinstance(block, dict) else None
+        if not (
+            isinstance(block, dict)
+            and block.get("online") is True
+            and isinstance(sensors, dict)
+            and sensors.get("holgura") is True
+        ):
+            missing.append(side)
+    if missing:
+        return False, "Holgura sin detección en " + "/".join(missing) + "."
+    return True, ""
+
+
+def _prefeeder_unlock_and_wait_holgura(
+    sides: str, *, stop_epoch: int | None = None
+) -> tuple[bool, str]:
+    """Iniciar/Reanudar: abre feed (alimenta si OFF) y espera holgura ON."""
+    if not _prefeeder_required():
+        return True, ""
+    if error := _cycle_fence_error(stop_epoch):
+        return False, error
+    if _PF_OPERATOR_STOP:
+        return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
+    _prefeeder_unlock_for_cycle(stop_epoch=stop_epoch)
+    st = _prefeeder_refresh_cache()
+    ok, _msg = _prefeeder_holgura_on_sides(st, sides)
+    if ok:
+        return True, ""
+    _set_machine_ui(mensaje="Esperando holgura…")
+    deadline = time.monotonic() + _PF_HOLGURA_WAIT_S
+    while time.monotonic() < deadline:
+        if error := _cycle_fence_error(stop_epoch):
+            _prefeeder_set_feed_lock(True)
+            return False, error
+        if _PF_OPERATOR_STOP:
+            _prefeeder_set_feed_lock(True)
+            return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
+        st = _prefeeder_refresh_cache()
+        if not st:
+            time.sleep(0.1)
+            continue
+        faults = _prefeeder_fault_codes_active(st)
+        if faults:
+            _prefeeder_set_feed_lock(True)
+            return False, error_codes.format_messages(faults)
+        ok, msg = _prefeeder_holgura_on_sides(st, sides)
+        if ok:
+            return True, ""
+        time.sleep(0.1)
+    _prefeeder_set_feed_lock(True)
+    ok, msg = _prefeeder_holgura_on_sides(_PF_CACHED_STATUS, sides)
+    return False, msg or "Holgura no confirmada a tiempo."
 
 
 def _prefeeder_lock_after_cycle() -> None:
@@ -6324,6 +6424,11 @@ def _public_machine_state() -> dict:
         comps = _cut_comp_params_of(params)
         state["feed_sides"] = _feed_sides_of(params)
         state["checklist_dual"] = _checklist_dual_active()
+        # Purga: lados que deben tener láser ON para habilitar Continuar.
+        if state.get("rutina") == "purga":
+            state["purga_sides"] = _purga_sides_mask()
+        else:
+            state["purga_sides"] = ""
         state["cut_comp_mode"] = True
         state["cut_comp_dual_mm"] = comps["cut_comp_dual_mm"]
         state["cut_comp_r_mm"] = comps["cut_comp_r_mm"]
@@ -9048,6 +9153,9 @@ def _cycle_start(
             if not st or link_codes:
                 _prefeeder_mark_com_result(False, msg)
             return False, msg
+        ok_h, err_h = _prefeeder_unlock_and_wait_holgura(sides, stop_epoch=stop_epoch)
+        if not ok_h:
+            return False, err_h
     # Limpiar latches de sensor en Motion antes del lote.
     try:
         _send_motion_urgent(['{"op":"sensor_events_clear"}'])
@@ -9059,17 +9167,28 @@ def _cycle_start(
         _announce_trays(cycles, plan)
     global _LOT_SEQ, _PROD_CADENCE_SAMPLES, _PREV_PIECE_END_T, _PIECE_TICK0, _LOT_T0
     global _CADENCE_T0, _CADENCE_INTERRUPTED, _CADENCE_RECORDED
+    def _abort_after_holgura_wait(err: str) -> tuple[bool, str]:
+        if _prefeeder_required():
+            _prefeeder_set_feed_lock(True)
+        return False, err
+
     with _CYCLE_SPAWN_LOCK:
         if error := _cycle_fence_error(stop_epoch):
-            return False, error
+            return _abort_after_holgura_wait(error)
         if not step_mode and _MACHINE_STATE.get("cantidad") != qty:
-            return False, "La cantidad cambió durante Iniciar. Vuelve a intentarlo."
+            return _abort_after_holgura_wait(
+                "La cantidad cambió durante Iniciar. Vuelve a intentarlo."
+            )
         if _cycle_thread_alive():
-            return False, "Hay un ciclo en ejecución."
+            return _abort_after_holgura_wait("Hay un ciclo en ejecución.")
         if _PF_OPERATOR_STOP:
-            return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
+            return _abort_after_holgura_wait(
+                "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
+            )
         if _LOT["active"]:
-            return False, "Hay un lote en curso. Reanuda o pulsa Detener."
+            return _abort_after_holgura_wait(
+                "Hay un lote en curso. Reanuda o pulsa Detener."
+            )
         _LOT_SEQ += 1
         _PROD_CADENCE_SAMPLES = []
         _CADENCE_INTERRUPTED = False
@@ -9149,9 +9268,12 @@ def _cycle_start(
             _LOT["active"] = False
             _PIECE_TICK0 = None
             _LOT_T0 = None
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, err
     if _recovery_get().get("step") == "listo":
         _recovery_clear()
+    # Holgura ya esperada arriba; reabre por si el wait no aplicó (sin COM).
     _prefeeder_unlock_for_cycle(stop_epoch=stop_epoch)
     _andon_publish_from_state()
     if event_msg:
@@ -9257,6 +9379,10 @@ def _cycle_resume(
     # Re-aplica perfiles a drives sin reiniciar servos ni progreso del lote.
     if not _cycle_sync_motion_config(reason="resume"):
         return False, "No se pudo sincronizar la configuración Motion al reanudar."
+    wait_sides = str(_LOT.get("cycle_sides") or _sides_ready_mask() or mat_on or "")
+    ok_h, err_h = _prefeeder_unlock_and_wait_holgura(wait_sides, stop_epoch=stop_epoch)
+    if not ok_h:
+        return False, err_h
     step_mode = bool(_CYCLE_CTRL.get("step_mode"))
     global _PIECE_TICK0
     # Tras error+purga el reloj de pieza arranca en 0 (reintento).
@@ -9265,12 +9391,20 @@ def _cycle_resume(
     frozen = float(_MACHINE_STATE.get("tiempo_corriendo_s") or 0)
     with _CYCLE_SPAWN_LOCK:
         if error := _cycle_fence_error(stop_epoch):
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, error
         if _cycle_thread_alive():
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, "Hay un ciclo en ejecución."
         if _PF_OPERATOR_STOP:
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
         if not _lot_ensure_active_for_resume():
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, "No hay un lote para reanudar."
         _CYCLE_CTRL["stop"].clear()
         if step_mode:
@@ -9284,6 +9418,8 @@ def _cycle_resume(
         _cycle_resume_banner(idx, step_mode)
         ok, err = _cycle_spawn_worker(idx, locked=True)
         if not ok:
+            if _prefeeder_required():
+                _prefeeder_set_feed_lock(True)
             return False, err
     _prefeeder_unlock_for_cycle(stop_epoch=stop_epoch)
     with _CYCLE_SPAWN_LOCK:
@@ -10287,6 +10423,17 @@ def _purge_feed_side() -> str | None:
     return sides if sides in ("R", "L") else None
 
 
+def _purga_sides_mask() -> str:
+    """Máscara R|L|LR de la purga en curso (Continuar / Alimentar)."""
+    side = _purge_feed_side()
+    return side if side in ("R", "L") else "LR"
+
+
+def _purga_lasers_ready(sides: str | None = None) -> bool:
+    """True si los láseres de los lados de purga están ON (material en borde)."""
+    return _feed_prime_lasers_present(sides or _purga_sides_mask())
+
+
 def _purga_alimentar_progress_msg() -> str:
     side = _purge_feed_side()
     if side == "R":
@@ -10311,9 +10458,10 @@ def _purga_continuar_banner() -> tuple[str, str]:
 
 
 def _auto_purge_core(*, dual: bool = False) -> bool:
-    """Purga automática: park + holder + feed láser + corte. True si completa.
+    """Purga automática: home + holder + feed láser + corte. True si completa.
 
-    No llama _purga_finish ni abre menú. Usa _ROUTINE['stop'] para abortar.
+    Sin Park: Park es zona segura de la purga manual (operador). Aquí el LM
+    queda en home, alimenta hasta láser y corta. No llama _purga_finish.
     Si completa, marca _FEED_EDGE_NEXT para la siguiente alimentación de ciclo.
     """
     global _FEED_EDGE_NEXT
@@ -10325,7 +10473,8 @@ def _auto_purge_core(*, dual: bool = False) -> bool:
     _enable_feeder_for_purga("LR" if dual else None)
     label, aviso = _purga_continuar_banner()
     _set_routine_ui(estado_label=label, mensaje=aviso, rutina_manos=True)
-    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
+    # Automática: home (no Park). _purge_cut también parte de home.
+    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
         return False
     if not _purga_close_holder() or _ROUTINE["stop"].is_set():
         return False
@@ -10577,6 +10726,7 @@ def _purga_finish(cancelled: bool) -> None:
 
 
 def _purga_prepare() -> None:
+    """Purga manual: Park como zona segura mientras el operador elige."""
     _set_routine_ui(
         rutina="purga",
         rutina_fase="segura",
@@ -10989,6 +11139,21 @@ def _purga_limpiar_action(data=None) -> tuple[bool, str]:
 
 
 def _purga_continuar_action(_data=None) -> tuple[bool, str]:
+    if _MACHINE_STATE.get("rutina") != "purga":
+        return False, "La purga no está en espera."
+    if _MACHINE_STATE.get("rutina_fase") != "espera":
+        return False, "La purga no está en espera."
+    sides = _purga_sides_mask()
+    if not _purga_lasers_ready(sides):
+        if sides == "R":
+            detail = "el láser derecho"
+        elif sides == "L":
+            detail = "el láser izquierdo"
+        else:
+            detail = "ambos láseres"
+        return False, (
+            f"Alimenta o confirma material en {detail} antes de Continuar."
+        )
     if not _purga_claim("corte"):
         return False, "La purga no está en espera."
     label, aviso = _purga_continuar_banner()
@@ -11252,6 +11417,7 @@ def _checklist_empezar(data) -> tuple[bool, str]:
     blank["empleado"] = empleado
     blank["paso"] = 2
     _checklist_update(**blank)
+    _force_sides_ambos_startup(reason="revisión de arranque")
     _push_event(f"Revisión de arranque. Empleado {empleado}.")
     return True, "Revisión iniciada."
 
@@ -11262,6 +11428,7 @@ def _checklist_nueva(_data=None) -> tuple[bool, str]:
     if blocked:
         return False, blocked
     _checklist_update(**_checklist_blank())
+    _force_sides_ambos_startup(reason="revisión reiniciada")
     _set_machine_ui(mensaje="Revisión de arranque reiniciada.")
     return True, "Revisión reiniciada."
 
@@ -11534,6 +11701,7 @@ def _checklist_com_init(_data=None) -> tuple[bool, str]:
         if not ok_pf:
             _checklist_update(hw_init_ok=False)
             return False, err_pf
+    _force_sides_ambos_startup(reason="home en checklist")
     _checklist_update(hw_init_ok=True, alimentador_ok=True, eje_ok=True)
     _push_event("Checklist: Motion inicializado (CAN + LM home) y PLC all_off.")
     return True, "Inicialización lista."
@@ -11895,6 +12063,7 @@ def _checklist_home(_data=None) -> tuple[bool, str]:
     ok_link, code = _check_module_link("motion")
     if not ok_link:
         return False, error_codes.format_message(code)
+    _force_sides_ambos_startup(reason="home en checklist")
     ok, err = _start_routine(_checklist_home_run)
     if not ok:
         return False, err
@@ -12483,8 +12652,9 @@ def _recovery_material_purga_run():
         return
     _gripper_holding_set(False)
     _set_routine_ui(estado_label=label, mensaje=aviso)
-    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
-        _recovery_auto_purga_fail("No se alcanzó Park en la purga.", code="E044")
+    # Automática: home (Park solo en purga manual).
+    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
+        _recovery_auto_purga_fail("No se alcanzó home en la purga.", code="E044")
         return
 
     if _ROUTINE["stop"].is_set():
@@ -12660,7 +12830,10 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
 
 
 def _recovery_auto_purga_run() -> None:
-    """Purga automática post-error: park + holder/encoder + feed + corte."""
+    """Purga automática post-error: home + holder/encoder + feed + corte.
+
+    Sin Park: esa zona segura es solo de la purga manual.
+    """
     _ROUTINE["from_lote"] = False
     label, aviso = _purga_continuar_banner()
     _recovery_set(step="purga", busy=True)
@@ -12690,13 +12863,13 @@ def _recovery_auto_purga_run() -> None:
         )
         return
     _gripper_holding_set(False)
-    # Banner fijo durante toda la limpieza automática.
+    # Banner fijo durante toda la limpia automática.
     _set_routine_ui(estado_label=label, mensaje=aviso)
-    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
-        _recovery_auto_purga_fail("No se alcanzó Park en la purga.", code="E044")
+    if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
+        _recovery_auto_purga_fail("No se alcanzó home en la purga.", code="E044")
         return
 
-    # Misma secuencia que Alimentar + Continuar de la purga manual.
+    # Misma secuencia que Alimentar + Continuar de la purga manual (sin Park).
     if _ROUTINE["stop"].is_set():
         _recovery_auto_purga_fail("Purga cancelada.")
         return

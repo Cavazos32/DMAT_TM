@@ -356,5 +356,16 @@
     "modelo_id": "030-1470-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-07 15:04:42",
+    "resultado": "ok",
+    "ciclos_mant": 3024,
+    "ciclos_mant_r": 1932,
+    "ciclos_mant_l": 2119,
+    "modelo_id": "030-1470-A-T-TUBE-M",
+    "mm_l": 200.0,
+    "mm_r": 200.0
   }
 ]
