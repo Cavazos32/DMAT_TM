@@ -1552,6 +1552,23 @@
     );
   }
 
+  /** Hint de paso del checklist: título + lista enumerada (siempre). */
+  function setChecklistStepHint(el, paso, total, items) {
+    if (!el) return;
+    const steps = (Array.isArray(items) ? items : [items])
+      .map(function (item) {
+        return String(item || "").trim();
+      })
+      .filter(Boolean);
+    el.innerHTML =
+      '<span class="checklist-hint__paso">Paso ' +
+      Number(paso) +
+      " de " +
+      Number(total) +
+      "</span>" +
+      recoveryInstructionListHtml(steps.length ? steps : ["—"]);
+  }
+
   function recoveryHolguraSidesOk() {
     const st = lastPrefeederStatus || {};
     return ["R", "L"].every(function (side) {
@@ -6361,7 +6378,7 @@
     const body = els.checklistBody;
     body.innerHTML = "";
 
-    const hint = document.createElement("p");
+    const hint = document.createElement("div");
     hint.className = "modal__hint";
     const liveLine = document.createElement("p");
     liveLine.id = "checklistLive";
@@ -6404,15 +6421,17 @@
       const ciclosR = Number(view.ciclos_mant_r) || 0;
       const ciclosL = Number(view.ciclos_mant_l) || 0;
       const mantBlocked = ciclosR >= 10000 || ciclosL >= 10000;
-      hint.textContent = "Paso 1 de 6. Ingresa el número de empleado (5 dígitos).";
+      const paso1Items = ["Ingresa el número de empleado (5 dígitos)."];
       if (mantBlocked) {
-        hint.textContent +=
-          " Contador en tope (R: " +
-          ciclosR +
-          ", L: " +
-          ciclosL +
-          "). Resetea en Mantenimiento.";
+        paso1Items.push(
+          "Contador en tope (R: " +
+            ciclosR +
+            ", L: " +
+            ciclosL +
+            "). Resetea en Mantenimiento."
+        );
       }
+      setChecklistStepHint(hint, 1, 6, paso1Items);
       const field = document.createElement("label");
       field.className = "modal-field";
       field.textContent = "Empleado (5 dígitos)";
@@ -6449,11 +6468,19 @@
     }
     if (paso === 2) {
       const comReady = checklistComReady(ch);
-      hint.textContent = ch.hw_init_ok
-        ? "Paso 2 de 6. Pulsa Continuar."
-        : comReady
-          ? "Paso 2 de 6. Inicia los servos y el homing."
-          : "Paso 2 de 6. Prueba la conexión. Si falta enlace R/L, corrige y vuelve a probar.";
+      setChecklistStepHint(
+        hint,
+        2,
+        6,
+        ch.hw_init_ok
+          ? ["Pulsa Continuar."]
+          : comReady
+            ? ["Inicia los servos y el homing."]
+            : [
+                "Prueba la conexión.",
+                "Si falta enlace R/L, corrige y vuelve a probar.",
+              ]
+      );
       step.appendChild(hint);
       step.appendChild(renderChecklistComPanel(ch));
       // Tras un fallo debe poder reintentarse; no bloquear por comReady.
@@ -6485,9 +6512,17 @@
       return;
     }
     if (paso === 3) {
-      hint.textContent = ch.aire_ok
-        ? "Paso 3 de 6. Pulsa Continuar."
-        : "Paso 3 de 6. Pulsa Probar aire. Se hará una prueba de 2 segundos; espera el resultado.";
+      setChecklistStepHint(
+        hint,
+        3,
+        6,
+        ch.aire_ok
+          ? ["Pulsa Continuar."]
+          : [
+              "Pulsa Probar aire.",
+              "Se hará una prueba de 2 segundos; espera el resultado.",
+            ]
+      );
       step.appendChild(hint);
       step.appendChild(renderChecklistAirIndicators(view));
       if (ch.aire_ok && !busy) {
@@ -6511,10 +6546,13 @@
       return;
     }
     if (paso === 4) {
-      hint.textContent =
-        "Paso 4 de 6. Confirma la holgura en R y L (máx. " +
-        ((meta && meta.holgura_limit_cm) || 17) +
-        " cm) y confirma material en ambas entradas. Prealimenta si hace falta.";
+      setChecklistStepHint(hint, 4, 6, [
+        "Confirma la holgura en R y L (máx. " +
+          ((meta && meta.holgura_limit_cm) || 17) +
+          " cm).",
+        "Confirma material en ambas entradas.",
+        "Prealimenta si hace falta.",
+      ]);
       step.appendChild(hint);
       step.appendChild(renderChecklistHolguraPanel(meta));
       const contHolg = checkButton("Continuar", "checklist_holgura", true);
@@ -6536,9 +6574,17 @@
       );
       const expectTxt = expectMm.toFixed(0) + " mm (±" + tolMm.toFixed(0) + ")";
       const cutDone = !!ch.piezas_cortadas;
-      hint.textContent = cutDone
-        ? "Paso 5 de 6. Anota la medida de cada lado (" + expectTxt + ")."
-        : "Paso 5 de 6. Hacer piezas de prueba (" + expectTxt + "). Primero purga y luego corta, todo en automático.";
+      setChecklistStepHint(
+        hint,
+        5,
+        6,
+        cutDone
+          ? ["Anota la medida de cada lado (" + expectTxt + ")."]
+          : [
+              "Hacer piezas de prueba (" + expectTxt + ").",
+              "Primero purga y luego corta, todo en automático.",
+            ]
+      );
       const measures = document.createElement("div");
       measures.className = "checklist-actuadores__measures";
       const left = document.createElement("label");
@@ -6625,9 +6671,17 @@
     const ciclosL = Number(view.ciclos_mant_l) || 0;
     const mantBlocked =
       ciclosR >= maxCiclos || ciclosL >= maxCiclos;
-    hint.textContent = mantBlocked
-      ? "Paso 6 de 6. Contador en tope. Resetea en Mantenimiento para completar."
-      : "Paso 6 de 6. Revisa los contadores R/L y confirma.";
+    setChecklistStepHint(
+      hint,
+      6,
+      6,
+      mantBlocked
+        ? [
+            "Contador en tope.",
+            "Resetea en Mantenimiento para completar.",
+          ]
+        : ["Revisa los contadores R/L y confirma."]
+    );
     step.appendChild(hint);
     step.appendChild(renderChecklistSideCounts(view));
     const contCiclos = checkButton(

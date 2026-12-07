@@ -3353,6 +3353,19 @@ html[data-theme="light"] body {
   letter-spacing: 0.01em;
 }
 
+#checklistModal .checklist-hint__paso {
+  display: block;
+  margin-bottom: 0.35rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+#checklistModal .modal__hint .recovery-text__list {
+  margin-top: 0.15rem;
+}
+
 #checklistModal #checklistLive.modal__hint {
   font-size: 0.92rem;
   font-weight: 600;
