@@ -7,6 +7,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -39,15 +41,23 @@ import error_codes  # noqa: E402
 app = Flask(__name__)
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
-BOM_LONGITUDES_PATH = DATA_DIR / "bom_longitudes.json"
-MODELOS_PATH = DATA_DIR / "modelos.json"
 MOTION_PATH = DATA_DIR / "Motion.json"
 PFEEDER_PATH = DATA_DIR / "PreFeeder.json"
 CYCLE_PATH = DATA_DIR / "cycle.json"
 PROD_CYCLE_LOG_PATH = DATA_DIR / "cycle_production.log"
+GROSS_TIME_LOG_PATH = DATA_DIR / "GrossTime.log"
+GROSS_TIME_OPEN_PATH = DATA_DIR / "GrossTime.json"
 SERIAL_PATH = DATA_DIR / "serial.json"
 MANT_PATH = DATA_DIR / "mantenimiento.json"
 CHECKLIST_LOG_PATH = DATA_DIR / "checklist.json"
+
+# Orden de trabajo en proceso (WorkstationSlots). Sustituye el BOM de pruebas.
+WORKSTATION_ID = os.environ.get("HMI_WORKSTATION", "KBDMAT-175").strip() or "KBDMAT-175"
+INPROCESS_API_URL = (
+    os.environ.get("HMI_INPROCESS_API", "").strip()
+    or f"http://reynosa:5003/api/WorkstationSlots/inprocess/{WORKSTATION_ID}"
+)
+INPROCESS_TIMEOUT_S = 3
 
 # Vías de operador. No son parámetros del ciclo automático.
 PURGE_PARK_MM = 250.0
@@ -823,7 +833,31 @@ _HMI_CYCLE_EXTRA_KEYS = (
     "longitud_modelo_mm",
     "modelo_desc",
     "modelo_color",
+    "app_mode",
 )
+
+# Orden de trabajo cargada desde WorkstationSlots (API). qty es salida, no entrada.
+_WORK_ORDER = {
+    "status": "sin_orden",  # sin_orden | cargada | error | terminada
+    "error": "",
+    "item": "",
+    "desc": "",
+    "length_mm": None,
+    "color": None,
+    "qty": None,
+    "updated_at": None,
+}
+
+# produccion = orden API; develop = modelo trial editable (qty + longitud).
+_APP_MODE = "produccion"
+_PROD_SNAPSHOT = None  # setup de producción al entrar a develop (restore local, sin API)
+TRIAL_MODEL = {
+    "item": "TRIAL-TUBE",
+    "desc": "Modelo trial (develop)",
+    "longitud_mm": 575.0,
+    "color": "GREEN",
+    "qty": 10,
+}
 
 # Estado inicial (orquestador + UI)
 _MACHINE_STATE = {
@@ -5821,10 +5855,11 @@ def _deep_merge_motion_tune(base: dict, patch: dict) -> None:
             base[key] = val
 
 
-# Colores de catálogo (pruebas). Nombre → hex de presentación HMI.
+# Colores de presentación HMI (API inprocess + catálogo). Nombre → hex.
 _BOM_COLOR_HEX = {
     "BLACK": "#343C49",
     "GRAY": "#627985",
+    "GREY": "#627985",
     "WHITE": "#E8E5DC",
     "GREEN": "#3BA36A",
     "BROWN": "#AF704C",
@@ -5833,8 +5868,20 @@ _BOM_COLOR_HEX = {
     "BLUE": "#3558A8",
     "RED": "#D64052",
     "YELLOW": "#E7B53D",
+    "ORANGE": "#fb8c00",
+    "PINK": "#ec407a",
+    "CLEAR": "#cfd8dc",
+    "NATURAL": "#d7ccc8",
+    "SILVER": "#b0bec5",
 }
-_BOM_HEX_COLOR = {hex_v: name for name, hex_v in _BOM_COLOR_HEX.items()}
+_BOM_HEX_COLOR = {hex_v: name for name, hex_v in _BOM_COLOR_HEX.items() if name != "GREY"}
+
+_WORK_ORDER_STATUS_LABEL = {
+    "sin_orden": "Sin orden",
+    "cargada": "Orden cargada",
+    "error": "Error",
+    "terminada": "Lote terminado",
+}
 
 
 def _resolve_bom_color(raw_color) -> tuple[str | None, str | None]:
@@ -5856,7 +5903,7 @@ def _resolve_bom_color(raw_color) -> tuple[str | None, str | None]:
 
 
 def _normalize_modelo_entry(raw) -> dict | None:
-    """Unifica BOM {item, desc, longitud, color, qty} y legado {modelo, longitud_mm}."""
+    """Unifica API/BOM {item, desc, length|longitud, color, qty} y legado {modelo, longitud_mm}."""
     if not isinstance(raw, dict):
         return None
     modelo = str(raw.get("item") or raw.get("modelo") or "").strip()
@@ -5866,11 +5913,13 @@ def _normalize_modelo_entry(raw) -> dict | None:
     longitud = raw.get("longitud")
     if longitud is None:
         longitud = raw.get("longitud_mm")
+    if longitud is None:
+        longitud = raw.get("length")
     try:
         longitud_mm = float(longitud) if longitud is not None else None
     except (TypeError, ValueError):
         longitud_mm = None
-    # Campo visual del catálogo. No se usa como ID del sensor ni viaja a Motion.
+    # Campo visual. No se usa como ID del sensor ni viaja a Motion.
     color_name, color_hex = _resolve_bom_color(raw.get("color"))
     qty = raw.get("qty")
     try:
@@ -5889,32 +5938,500 @@ def _normalize_modelo_entry(raw) -> dict | None:
     }
 
 
-def _load_modelos():
-    """Lee catálogo BOM si existe; si no, modelos.json legado."""
-    path = BOM_LONGITUDES_PATH if BOM_LONGITUDES_PATH.exists() else MODELOS_PATH
-    with path.open(encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, list):
-        raw_list = data
-    elif isinstance(data, dict):
-        raw_list = data.get("modelos") or data.get("items") or []
+def _app_mode() -> str:
+    return "develop" if str(_APP_MODE or "").strip().lower() == "develop" else "produccion"
+
+
+def _is_develop() -> bool:
+    return _app_mode() == "develop"
+
+
+def _work_order_public() -> dict:
+    status = str(_WORK_ORDER.get("status") or "sin_orden")
+    if status not in _WORK_ORDER_STATUS_LABEL:
+        status = "sin_orden"
+    develop = _is_develop()
+    has_item = bool(str(_WORK_ORDER.get("item") or "").strip())
+    # Solo bloquea setup con orden activa. Lote terminado ya quitó la orden.
+    qty_locked = (not develop) and (
+        status == "cargada"
+        or (status == "error" and has_item)
+    )
+    label = "Develop / trial" if develop else _WORK_ORDER_STATUS_LABEL[status]
+    return {
+        "status": "develop" if develop else status,
+        "label": label,
+        "error": "" if develop else str(_WORK_ORDER.get("error") or ""),
+        "item": str(_WORK_ORDER.get("item") or ""),
+        "desc": str(_WORK_ORDER.get("desc") or ""),
+        "length_mm": _WORK_ORDER.get("length_mm"),
+        "color": _WORK_ORDER.get("color"),
+        "qty": _WORK_ORDER.get("qty"),
+        "updated_at": _WORK_ORDER.get("updated_at"),
+        "qty_readonly": qty_locked,
+        "setup_locked": qty_locked,
+        "length_editable": develop,
+        "mode": _app_mode(),
+    }
+
+
+def _capture_prod_snapshot() -> dict:
+    """Copia local del setup de producción (sin llamar a la API)."""
+    length = _MACHINE_STATE.get("longitud_modelo_mm")
+    try:
+        length_f = float(length) if length is not None else None
+    except (TypeError, ValueError):
+        length_f = None
+    try:
+        qty_n = max(1, int(_MACHINE_STATE.get("cantidad") or 1))
+    except (TypeError, ValueError):
+        qty_n = 1
+    color_name, _ = _resolve_bom_color(_MACHINE_STATE.get("modelo_color"))
+    return {
+        "numero_modelo": str(_MACHINE_STATE.get("numero_modelo") or "").strip(),
+        "modelo_desc": str(_MACHINE_STATE.get("modelo_desc") or "").strip(),
+        "modelo_color": color_name,
+        "longitud_modelo_mm": length_f,
+        "cantidad": qty_n,
+        "orden": {
+            "status": str(_WORK_ORDER.get("status") or "sin_orden"),
+            "error": str(_WORK_ORDER.get("error") or ""),
+            "item": str(_WORK_ORDER.get("item") or ""),
+            "desc": str(_WORK_ORDER.get("desc") or ""),
+            "length_mm": _WORK_ORDER.get("length_mm"),
+            "color": _WORK_ORDER.get("color"),
+            "qty": _WORK_ORDER.get("qty"),
+            "updated_at": _WORK_ORDER.get("updated_at"),
+        },
+    }
+
+
+def _apply_setup_local(
+    *,
+    modelo_id: str,
+    length_mm,
+    desc: str,
+    color,
+    qty: int,
+) -> tuple[bool, str]:
+    """Aplica modelo/qty en memoria. Caller debe sostener _CYCLE_SPAWN_LOCK si aplica."""
+    ok, err = _apply_modelo_selection(
+        str(modelo_id or "").strip(),
+        length_mm,
+        str(desc or ""),
+        apply_qty=False,
+    )
+    if not ok:
+        return False, err
+    color_name, _ = _resolve_bom_color(color)
+    if color_name:
+        _MACHINE_STATE["modelo_color"] = color_name
+    try:
+        qty_n = max(1, int(qty))
+    except (TypeError, ValueError):
+        qty_n = 1
+    _MACHINE_STATE["cantidad"] = qty_n
+    return True, ""
+
+
+def _apply_trial_model_locked() -> tuple[bool, str]:
+    """Carga el modelo trial. Requiere _CYCLE_SPAWN_LOCK."""
+    trial = dict(TRIAL_MODEL)
+    return _apply_setup_local(
+        modelo_id=str(trial.get("item") or "TRIAL-TUBE"),
+        length_mm=float(trial.get("longitud_mm") or 575.0),
+        desc=str(trial.get("desc") or "Modelo trial (develop)"),
+        color=trial.get("color"),
+        qty=int(trial.get("qty") or 10),
+    )
+
+
+def _restore_prod_snapshot_locked(snap: dict | None) -> None:
+    """Restaura producción desde snapshot local. Requiere _CYCLE_SPAWN_LOCK."""
+    global _WORK_ORDER
+    if not isinstance(snap, dict):
+        _apply_modelo_selection("", None)
+        _MACHINE_STATE["cantidad"] = 1
+        _work_order_clear_fields()
+        _WORK_ORDER["status"] = "sin_orden"
+        _WORK_ORDER["error"] = ""
+        return
+    mid = str(snap.get("numero_modelo") or "").strip()
+    length = snap.get("longitud_modelo_mm")
+    if mid and length is not None:
+        _apply_setup_local(
+            modelo_id=mid,
+            length_mm=length,
+            desc=str(snap.get("modelo_desc") or ""),
+            color=snap.get("modelo_color"),
+            qty=snap.get("cantidad") or 1,
+        )
     else:
-        raw_list = []
+        _apply_modelo_selection("", None)
+        try:
+            _MACHINE_STATE["cantidad"] = max(1, int(snap.get("cantidad") or 1))
+        except (TypeError, ValueError):
+            _MACHINE_STATE["cantidad"] = 1
+    orden = snap.get("orden") if isinstance(snap.get("orden"), dict) else {}
+    status = str(orden.get("status") or "sin_orden")
+    if status not in _WORK_ORDER_STATUS_LABEL:
+        status = "sin_orden"
+    if status == "develop":
+        status = "sin_orden"
+    _WORK_ORDER["status"] = status
+    _WORK_ORDER["error"] = str(orden.get("error") or "")
+    _WORK_ORDER["item"] = str(orden.get("item") or "")
+    _WORK_ORDER["desc"] = str(orden.get("desc") or "")
+    _WORK_ORDER["length_mm"] = orden.get("length_mm")
+    _WORK_ORDER["color"] = orden.get("color")
+    _WORK_ORDER["qty"] = orden.get("qty")
+    _WORK_ORDER["updated_at"] = orden.get("updated_at")
+
+
+def _set_app_mode(mode: str) -> tuple[bool, str]:
+    """Cambia produccion ↔ develop en local (sin API). Develop = trial."""
+    global _APP_MODE, _PROD_SNAPSHOT
+    want = str(mode or "").strip().lower()
+    if want not in ("produccion", "develop"):
+        return False, "Modo no válido."
+    if want == _app_mode():
+        return True, ""
+    with _CYCLE_SPAWN_LOCK:
+        if _LOT["active"] or _LOT["tray_wait"]:
+            return False, "No se cambia el modo con un lote en curso."
+        if want == "develop":
+            _PROD_SNAPSHOT = _capture_prod_snapshot()
+            ok, err = _apply_trial_model_locked()
+            if not ok:
+                _PROD_SNAPSHOT = None
+                return False, err
+            _APP_MODE = "develop"
+            # Trial en pantalla; la orden de producción queda en el snapshot.
+            _work_order_clear_fields()
+            _WORK_ORDER["status"] = "sin_orden"
+            _WORK_ORDER["error"] = ""
+        else:
+            snap = _PROD_SNAPSHOT
+            _PROD_SNAPSHOT = None
+            _APP_MODE = "produccion"
+            _restore_prod_snapshot_locked(snap)
+    _save_hmi_cycle_extras()
+    return True, ""
+
+
+def _work_order_clear_fields() -> None:
+    _WORK_ORDER["item"] = ""
+    _WORK_ORDER["desc"] = ""
+    _WORK_ORDER["length_mm"] = None
+    _WORK_ORDER["color"] = None
+    _WORK_ORDER["qty"] = None
+
+
+def _fetch_inprocess_slots() -> list:
+    """Lista de slots. Vacío / sin material → [] (Sin orden), no Error."""
+    req = urllib.request.Request(INPROCESS_API_URL, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=INPROCESS_TIMEOUT_S) as resp:
+        raw = resp.read().decode("utf-8").strip()
+    if not raw:
+        return []
+    payload = json.loads(raw)
+    if payload is None:
+        return []
+    if isinstance(payload, dict):
+        # Objeto sin ítem (p. ej. mensaje "sin material en proceso") = sin orden.
+        if not (payload.get("item") or payload.get("modelo")):
+            return []
+        payload = [payload]
+    if not isinstance(payload, list):
+        raise ValueError("La respuesta no es una lista")
     out = []
-    for raw in raw_list:
-        entry = _normalize_modelo_entry(raw)
-        if entry:
-            out.append(entry)
+    for row in payload:
+        if isinstance(row, dict) and (row.get("item") or row.get("modelo")):
+            out.append(row)
     return out
 
 
+def _apply_work_order_entry(entry: dict) -> tuple[bool, str]:
+    """Aplica item/desc/longitud/color/qty de la API al estado de máquina."""
+    mid = str(entry.get("modelo") or "").strip()
+    length = entry.get("longitud_mm")
+    if length is None:
+        return False, "La orden no trae longitud."
+    try:
+        length_f = float(length)
+    except (TypeError, ValueError):
+        return False, "La longitud de la orden no es válida."
+    if length_f <= 0:
+        return False, "La longitud de la orden tiene que ser mayor que 0."
+    qty = entry.get("qty")
+    if qty is None:
+        return False, "La orden no trae cantidad."
+    try:
+        qty_n = int(qty)
+    except (TypeError, ValueError):
+        return False, "La cantidad de la orden no es válida."
+    if qty_n < 1:
+        return False, "La cantidad de la orden tiene que ser al menos 1."
+
+    with _CYCLE_SPAWN_LOCK:
+        if _LOT["active"] or _LOT["tray_wait"]:
+            return False, "No se actualiza la orden con un lote en curso."
+        ok, err = _apply_modelo_selection(
+            mid,
+            length_f,
+            entry.get("desc") or "",
+            apply_qty=False,
+        )
+        if not ok:
+            return False, err
+        color_name = entry.get("color")
+        if color_name:
+            _MACHINE_STATE["modelo_color"] = color_name
+        _MACHINE_STATE["cantidad"] = qty_n
+        _WORK_ORDER["status"] = "cargada"
+        _WORK_ORDER["error"] = ""
+        _WORK_ORDER["item"] = mid
+        _WORK_ORDER["desc"] = str(entry.get("desc") or "").strip()
+        _WORK_ORDER["length_mm"] = length_f
+        _WORK_ORDER["color"] = color_name
+        _WORK_ORDER["qty"] = qty_n
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+    _save_hmi_cycle_extras()
+    return True, ""
+
+
+def _refresh_work_order() -> tuple[bool, str]:
+    """Consulta WorkstationSlots y carga la primera orden válida."""
+    with _CYCLE_SPAWN_LOCK:
+        if _LOT["active"] or _LOT["tray_wait"]:
+            return False, "No se actualiza la orden con un lote en curso."
+    try:
+        slots = _fetch_inprocess_slots()
+    except (TimeoutError, socket.timeout):
+        _WORK_ORDER["status"] = "error"
+        _WORK_ORDER["error"] = "Timeout sin respuesta"
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+        return False, _WORK_ORDER["error"]
+    except urllib.error.HTTPError as exc:
+        _WORK_ORDER["status"] = "error"
+        _WORK_ORDER["error"] = f"HTTP {exc.code}"
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+        return False, _WORK_ORDER["error"]
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None)
+        text = str(reason or exc).replace("\n", " ").strip()
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in text.lower() or "timeout" in text.lower():
+            text = "Timeout sin respuesta"
+        _WORK_ORDER["status"] = "error"
+        _WORK_ORDER["error"] = text[:120] or "Sin respuesta"
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+        return False, _WORK_ORDER["error"]
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        text = str(exc).replace("\n", " ").strip()
+        if "timed out" in text.lower() or "timeout" in text.lower():
+            text = "Timeout sin respuesta"
+        _WORK_ORDER["status"] = "error"
+        _WORK_ORDER["error"] = (text[:120] if text else "Error de consulta")
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+        return False, _WORK_ORDER["error"]
+
+    entries = []
+    for raw in slots:
+        entry = _normalize_modelo_entry(raw)
+        if entry and entry.get("longitud_mm") is not None:
+            entries.append(entry)
+
+    if not entries:
+        _WORK_ORDER["status"] = "sin_orden"
+        _WORK_ORDER["error"] = ""
+        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+        _work_order_clear_fields()
+        _apply_modelo_selection("", None)
+        with _CYCLE_SPAWN_LOCK:
+            if not (_LOT["active"] or _LOT["tray_wait"]):
+                _MACHINE_STATE["cantidad"] = 1
+        _save_hmi_cycle_extras()
+        return True, ""
+
+    return _apply_work_order_entry(entries[0])
+
+
+def _mark_work_order_finished() -> None:
+    """Al completar el lote: quita la orden y deja estado Lote terminado."""
+    _gross_time_close()
+    if str(_WORK_ORDER.get("status") or "") != "cargada" and not _WORK_ORDER.get("item"):
+        return
+    _work_order_clear_fields()
+    _WORK_ORDER["status"] = "terminada"
+    _WORK_ORDER["error"] = ""
+    _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+    _apply_modelo_selection("", None)
+    with _CYCLE_SPAWN_LOCK:
+        if not (_LOT["active"] or _LOT["tray_wait"]):
+            _MACHINE_STATE["cantidad"] = 1
+    _save_hmi_cycle_extras()
+
+
+def _gross_stamp(moment: datetime | None = None) -> str:
+    return (moment or datetime.now()).strftime("%d/%m/%y %H:%M:%S")
+
+
+def _gross_load_open() -> dict:
+    try:
+        data = json.loads(GROSS_TIME_OPEN_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data:
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _gross_save_open(state: dict | None) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    payload = state if isinstance(state, dict) else {}
+    GROSS_TIME_OPEN_PATH.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _gross_append(line: str) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with GROSS_TIME_LOG_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def _gross_parse_line(line: str) -> dict | None:
+    """Convierte una línea de GrossTime.log en fila de tabla."""
+    text = str(line or "").strip()
+    if not text:
+        return None
+    parts = [p.strip() for p in text.split("|")]
+    if len(parts) < 5:
+        return None
+    stamp = parts[0]
+    status = parts[1].upper()
+    item = ""
+    length = ""
+    qty = ""
+    sec = None
+    for part in parts[2:]:
+        token = part.strip()
+        upper = token.upper()
+        if upper.startswith("ITEM "):
+            item = token[5:].strip()
+        elif upper.startswith("LEN "):
+            length = token[4:].strip()
+        elif upper.startswith("QTY "):
+            qty = token[4:].strip()
+        elif upper.startswith("SEC "):
+            try:
+                sec = int(float(token[4:].strip()))
+            except (TypeError, ValueError):
+                sec = None
+    minutos = ""
+    if sec is not None:
+        minutos = f"{sec / 60.0:.1f}"
+    elif status.startswith("OPEN"):
+        minutos = "—"
+    return {
+        "fecha": stamp,
+        "item": item or "—",
+        "longitud": length or "—",
+        "qty": qty or "—",
+        "status": "OPEN" if status.startswith("OPEN") else (
+            "CLOSE" if status.startswith("CLOSE") else status
+        ),
+        "minutos": minutos if minutos != "" else "—",
+    }
+
+
+def _gross_time_open() -> None:
+    """OPEN del lote productivo (no paso a paso)."""
+    if _CYCLE_CTRL.get("step_mode"):
+        return
+    item = str(
+        _WORK_ORDER.get("item")
+        or _MACHINE_STATE.get("numero_modelo")
+        or ""
+    ).strip()
+    length = _WORK_ORDER.get("length_mm")
+    if length is None:
+        length = _MACHINE_STATE.get("longitud_modelo_mm")
+    if length is None:
+        length = _LOT.get("length_mm")
+    try:
+        length_n = float(length) if length is not None else None
+        if length_n is not None and length_n == int(length_n):
+            length_n = int(length_n)
+    except (TypeError, ValueError):
+        length_n = length
+    qty = int(_LOT.get("qty_total") or _MACHINE_STATE.get("cantidad") or 0)
+    when = datetime.now()
+    _gross_save_open({
+        "item": item,
+        "length": length_n,
+        "qty_open": qty,
+        "opened": when.strftime("%Y-%m-%dT%H:%M:%S"),
+    })
+    _gross_append(
+        f"{_gross_stamp(when)} | OPEN  | ITEM {item or '—'} | LEN {length_n} | QTY {qty}"
+    )
+
+
+def _gross_time_close(*, produced: int | None = None) -> None:
+    """CLOSE con piezas producidas y tiempo bruto del lote."""
+    state = _gross_load_open()
+    if not state:
+        return
+    when = datetime.now()
+    if produced is None:
+        produced = int(_LOT.get("pieces_r") or 0) + int(_LOT.get("pieces_l") or 0)
+    item = str(state.get("item") or "").strip() or "—"
+    length = state.get("length")
+    sec = 0
+    try:
+        opened = datetime.strptime(str(state.get("opened") or ""), "%Y-%m-%dT%H:%M:%S")
+        sec = max(0, int((when - opened).total_seconds()))
+    except (TypeError, ValueError):
+        pass
+    _gross_append(
+        f"{_gross_stamp(when)} | CLOSE | ITEM {item} | LEN {length} | "
+        f"QTY {produced} | SEC {sec}"
+    )
+    _gross_save_open({})
+
+
+def _load_modelos():
+    """Sin catálogo local: la orden viene de la API o del trial develop."""
+    return []
+
+
 def _find_modelo(modelo_id: str):
+    """Compat: ya no hay catálogo BOM. None salvo coincidencia con trial/orden activa."""
     mid = str(modelo_id or "").strip()
     if not mid:
         return None
-    for item in _load_modelos():
-        if item.get("modelo") == mid:
-            return item
+    if mid == str(TRIAL_MODEL.get("item") or "").strip():
+        color_name, color_hex = _resolve_bom_color(TRIAL_MODEL.get("color"))
+        return {
+            "modelo": mid,
+            "desc": str(TRIAL_MODEL.get("desc") or ""),
+            "longitud_mm": float(TRIAL_MODEL.get("longitud_mm") or 0) or None,
+            "color": color_name,
+            "color_hex": color_hex,
+            "qty": int(TRIAL_MODEL.get("qty") or 0) or None,
+        }
+    if mid == str(_WORK_ORDER.get("item") or "").strip():
+        color_name, color_hex = _resolve_bom_color(_WORK_ORDER.get("color"))
+        return {
+            "modelo": mid,
+            "desc": str(_WORK_ORDER.get("desc") or ""),
+            "longitud_mm": _WORK_ORDER.get("length_mm"),
+            "color": color_name,
+            "color_hex": color_hex,
+            "qty": _WORK_ORDER.get("qty"),
+        }
     return None
 
 
@@ -5924,7 +6441,7 @@ def _apply_modelo_selection(
     desc: str | None = None,
     apply_qty: bool = False,
 ) -> tuple[bool, str]:
-    """Aplica modelo/longitud al estado. longitud_mm permite entrada manual o override."""
+    """Aplica modelo/longitud al estado (API, trial o override manual)."""
     mid = str(modelo_id or "").strip()
     entry = _find_modelo(mid) if mid else None
 
@@ -5951,7 +6468,6 @@ def _apply_modelo_selection(
             with _CYCLE_SPAWN_LOCK:
                 if not (_LOT["active"] or _LOT["tray_wait"]):
                     _MACHINE_STATE["cantidad"] = int(entry["qty"])
-        # Fuerza set_data en el próximo sync / solape (fingerprint distinto).
         if _MOTION_CFG.get("data_fp") != _motion_data_fingerprint():
             _MOTION_CFG["data_fp"] = ""
         return True, ""
@@ -5967,7 +6483,7 @@ def _apply_modelo_selection(
         return True, ""
 
     if length is None:
-        return False, "Modelo no encontrado. Escribe también la longitud o elige del catálogo."
+        return False, "Falta la longitud del modelo."
 
     _MACHINE_STATE["numero_modelo"] = mid
     _MACHINE_STATE["modelo_desc"] = str(desc or "").strip()
@@ -5977,57 +6493,6 @@ def _apply_modelo_selection(
     _MOTION_DATA["target_length_mm"] = length
     if _MOTION_CFG.get("data_fp") != _motion_data_fingerprint():
         _MOTION_CFG["data_fp"] = ""
-    return True, ""
-
-
-def _save_bom_entry_fields(modelo_id: str, color=None, qty=None) -> tuple[bool, str]:
-    """Actualiza color/qty de un ítem en bom_longitudes.json (pruebas)."""
-    mid = str(modelo_id or "").strip()
-    if not mid:
-        return False, "Falta el modelo."
-    if not BOM_LONGITUDES_PATH.exists():
-        return False, "No hay catálogo BOM."
-    color_name = None
-    if color is not None:
-        color_name, _hex = _resolve_bom_color(color)
-        if color_name is None:
-            return False, "Color no válido."
-    qty_n = None
-    if qty is not None and str(qty).strip() != "":
-        try:
-            qty_n = int(qty)
-        except (TypeError, ValueError):
-            return False, "La cantidad tiene que ser un entero."
-        if qty_n < 1:
-            return False, "La cantidad tiene que ser al menos 1."
-    try:
-        with BOM_LONGITUDES_PATH.open(encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return False, "No se pudo leer el catálogo BOM."
-    if not isinstance(data, list):
-        return False, "Catálogo BOM inválido."
-    found = False
-    for row in data:
-        if not isinstance(row, dict):
-            continue
-        if str(row.get("item") or row.get("modelo") or "").strip() != mid:
-            continue
-        if color_name is not None:
-            row["color"] = color_name
-        if qty_n is not None:
-            row["qty"] = qty_n
-        found = True
-        break
-    if not found:
-        return False, "Modelo no encontrado en el BOM."
-    try:
-        BOM_LONGITUDES_PATH.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-    except OSError:
-        return False, "No se pudo guardar el catálogo BOM."
     return True, ""
 
 
@@ -6089,6 +6554,7 @@ def _save_hmi_cycle_extras() -> None:
             params["longitud_modelo_mm"] = float(length) if length is not None else None
         except (TypeError, ValueError):
             params["longitud_modelo_mm"] = None
+        params["app_mode"] = _app_mode()
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         CYCLE_PATH.write_text(
             json.dumps(params, indent=2, ensure_ascii=False) + "\n",
@@ -6100,7 +6566,10 @@ def _save_hmi_cycle_extras() -> None:
 
 def _hydrate_hmi_from_cycle() -> None:
     """Restaura pantalla principal desde cycle.json al arrancar app.py."""
+    global _APP_MODE
     params = _load_cycle_params()
+    saved_mode = str(params.get("app_mode") or "produccion").strip().lower()
+    _APP_MODE = "develop" if saved_mode == "develop" else "produccion"
     try:
         qty = int(params.get("cantidad", 1))
     except (TypeError, ValueError):
@@ -6114,6 +6583,12 @@ def _hydrate_hmi_from_cycle() -> None:
     params["cut_offset_mm"] = 0.0
     _MACHINE_STATE["compensacion_medicion_mm"] = 0.0
     _MOTION_DATA["measure_comp_mm"] = 0.0
+    if _is_develop():
+        # Develop: trial al arrancar (rápido, sin API).
+        with _CYCLE_SPAWN_LOCK:
+            _apply_trial_model_locked()
+        return
+    # Producción: solo estado local. La API se consulta al pulsar Actualizar orden.
     modelo_id = str(params.get("numero_modelo") or "").strip()
     saved_len = params.get("longitud_modelo_mm")
     saved_desc = str(params.get("modelo_desc") or "").strip()
@@ -6127,7 +6602,6 @@ def _hydrate_hmi_from_cycle() -> None:
     if ok and saved_color:
         _MACHINE_STATE["modelo_color"] = saved_color
     if not ok and modelo_id:
-        # Catálogo no disponible: conserva lo persistido si hay longitud.
         try:
             length = float(saved_len) if saved_len is not None else None
         except (TypeError, ValueError):
@@ -6140,6 +6614,14 @@ def _hydrate_hmi_from_cycle() -> None:
         _MACHINE_STATE["longitud_modelo_mm"] = length
         _MOTION_DATA["modelo_id"] = modelo_id
         _MOTION_DATA["target_length_mm"] = length
+    if modelo_id:
+        _WORK_ORDER["status"] = "cargada"
+        _WORK_ORDER["error"] = ""
+        _WORK_ORDER["item"] = modelo_id
+        _WORK_ORDER["desc"] = saved_desc
+        _WORK_ORDER["length_mm"] = _MACHINE_STATE.get("longitud_modelo_mm")
+        _WORK_ORDER["color"] = _MACHINE_STATE.get("modelo_color")
+        _WORK_ORDER["qty"] = _MACHINE_STATE.get("cantidad")
 
 
 def _cycle_step_meta(step_id: str):
@@ -6228,6 +6710,9 @@ def _clear_lote_terminado_banner_if_due() -> bool:
         msg = str(_MACHINE_STATE.get("mensaje") or "")
         if msg.startswith("Lote terminado"):
             _MACHINE_STATE["mensaje"] = ""
+        if str(_WORK_ORDER.get("status") or "") == "terminada":
+            _WORK_ORDER["status"] = "sin_orden"
+            _WORK_ORDER["error"] = ""
     return True
 
 
@@ -6475,6 +6960,8 @@ def _public_machine_state() -> dict:
     color_name, color_hex = _resolve_bom_color(state.get("modelo_color"))
     state["modelo_color"] = color_name
     state["modelo_color_hex"] = color_hex
+    state["orden"] = _work_order_public()
+    state["app_mode"] = _app_mode()
     return state
 
 
@@ -8585,6 +9072,7 @@ def _finish_piece_idle(mensaje: str) -> None:
         _MACHINE_STATE["tiempo_estimado_s"] = 0 if lot_done else None
         if lote_banner:
             _MACHINE_STATE["lote_terminado_until"] = time.time() + _ANDON_TERMINADO_S
+            _mark_work_order_finished()
         else:
             _MACHINE_STATE["lote_terminado_until"] = 0.0
     # Republish Andon ya con la ventana de terminado activa.
@@ -9065,8 +9553,8 @@ def _cycle_start(
             return False, "Termina la recuperación de material antes de Iniciar."
     modelo_id = str(_MOTION_DATA.get("modelo_id") or _MACHINE_STATE.get("numero_modelo") or "").strip()
     length = _target_length_mm()
-    if not modelo_id or length <= 0 or not _find_modelo(modelo_id):
-        return False, "Selecciona un modelo antes de Start."
+    if not modelo_id or length <= 0:
+        return False, "Carga una orden o activa Develop antes de Start."
     params = _load_cycle_params()
     sides = _feed_sides_of(params)
     # Sensores de material 39/36 al arrancar desde Home.
@@ -9205,6 +9693,8 @@ def _cycle_start(
         _LOT["cycles_total"] = cycles
         _LOT["cycles_done"] = 0
         _lot_init_piece_targets(qty, sides)
+        if not step_mode:
+            _gross_time_open()
         _LOT["stacks"] = plan["stacks"]
         _LOT["deposits_per_tray"] = plan["deposits"]
         _LOT["batch_size"] = plan["batch_size"]
@@ -9521,6 +10011,8 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     global _STEP4_CLOSES, _PIECE_TICK0, _LOT_T0, _FEED_EDGE_NEXT
     global _PREV_PIECE_END_T, _CADENCE_T0, _CADENCE_INTERRUPTED, _CADENCE_RECORDED
     _STEP4_CLOSES = False
+    # Cerrar GrossTime antes de borrar contadores del lote.
+    _gross_time_close()
     _LOT["active"] = False
     _LOT["tray_wait"] = False
     _LOT["home_before"] = False
@@ -9857,7 +10349,6 @@ def _checklist_blank() -> dict:
         "piezas_cortadas": False,
         "mm_l": None,
         "mm_r": None,
-        "modelo_id": "",
         "awaiting_purga": False,
         "purga_ok": False,
         "eje_ok": False,
@@ -10088,7 +10579,7 @@ def _checklist_log(empleado: str, *, extra: dict | None = None) -> None:
         "ciclos_mant_l": int(_MACHINE_STATE.get("ciclos_mant_l") or 0),
     }
     if isinstance(extra, dict):
-        for key in ("modelo_id", "mm_l", "mm_r"):
+        for key in ("mm_l", "mm_r"):
             if key in extra and extra.get(key) is not None:
                 entry[key] = extra.get(key)
     rows = _checklist_log_read()
@@ -11411,7 +11902,7 @@ def _checklist_empezar(data) -> tuple[bool, str]:
         return False, (
             "El contador llegó a 10000 ciclos en "
             + "/".join(lados)
-            + ". Resetealo en Mantenimiento."
+            + ". Resetealo en Parámetros → Ciclo (Mtto)."
         )
     blank = _checklist_blank()
     blank["empleado"] = empleado
@@ -12278,12 +12769,9 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
         return False, "Las piezas de prueba no corresponden a este paso."
     if ch.get("piezas_cortadas"):
         return False, "Las piezas ya se cortaron. Anota la medida."
-    modelo_id = str(_MOTION_DATA.get("modelo_id") or _MACHINE_STATE.get("numero_modelo") or "").strip()
     blocked = _checklist_motion_free()
     if blocked:
         return False, blocked
-    if not modelo_id or not _find_modelo(modelo_id):
-        return False, "Selecciona un modelo."
     ready, err = _require_links()
     if not ready:
         return False, err
@@ -12298,7 +12786,6 @@ def _checklist_piezas(_data=None) -> tuple[bool, str]:
             for side in ("R", "L")
         ) or error_codes.prefeeder_fault_codes(st):
             return False, "Confirma ambos lados del PreAlimentador antes de cortar las piezas."
-    _checklist_update(modelo_id=modelo_id)
     ok, err = _start_routine(_checklist_piezas_run)
     if not ok:
         return False, err
@@ -12320,17 +12807,9 @@ def _checklist_medicion(data) -> tuple[bool, str]:
         return False, (
             f"Fuera de tolerancia. Se espera {expected:.0f} mm ±{tol:.0f}."
         )
-    modelo_id = str(
-        ch.get("modelo_id")
-        or _MOTION_DATA.get("modelo_id")
-        or _MACHINE_STATE.get("numero_modelo")
-        or ""
-    ).strip()
-    _checklist_update(mm_l=mm_l, mm_r=mm_r, modelo_id=modelo_id, paso=6)
+    _checklist_update(mm_l=mm_l, mm_r=mm_r, paso=6)
     _set_machine_ui(mensaje="")
-    _push_event(
-        f"Checklist piezas: modelo {modelo_id or '—'} L={mm_l:.2f} R={mm_r:.2f}."
-    )
+    _push_event(f"Checklist piezas: L={mm_l:.2f} R={mm_r:.2f} mm.")
     return True, "Medición aceptada."
 
 
@@ -12351,13 +12830,12 @@ def _checklist_ciclos_confirmar(_data=None) -> tuple[bool, str]:
             + str(CHECKLIST_MAX_CYCLES)
             + " ciclos en "
             + "/".join(lados)
-            + ". Requiere cambio: resetealo en Mantenimiento antes de completar."
+            + ". Requiere cambio: resetealo en Parámetros → Ciclo (Mtto) antes de completar."
         )
     try:
         _checklist_log(
             ch.get("empleado") or "",
             extra={
-                "modelo_id": ch.get("modelo_id") or "",
                 "mm_l": ch.get("mm_l"),
                 "mm_r": ch.get("mm_r"),
             },
@@ -13241,22 +13719,134 @@ def index():
 
 @app.route("/api/modelos", methods=["GET"])
 def get_modelos():
-    try:
-        modelos = _load_modelos()
-    except (OSError, json.JSONDecodeError):
-        return jsonify({"ok": False, "modelos": [], "error": "No se pudo leer el catálogo de modelos"}), 500
+    """Colores HMI. El catálogo local BOM ya no se usa (orden API / trial)."""
     return jsonify({
         "ok": True,
-        "modelos": modelos,
+        "modelos": _load_modelos(),
         "colores": [
             {"name": name, "hex": hex_v}
             for name, hex_v in _BOM_COLOR_HEX.items()
+            if name != "GREY"
         ],
     })
 
 
+@app.route("/api/orden/actualizar", methods=["POST"])
+def api_orden_actualizar():
+    """Carga la orden en proceso desde WorkstationSlots (timeout → Error)."""
+    if _is_develop():
+        return jsonify({
+            "ok": False,
+            "error": "En develop no se usa la API de orden. Cambia a Producción.",
+            "state": _public_machine_state(),
+        }), 400
+    ok, err = _refresh_work_order()
+    state = _public_machine_state()
+    if not ok:
+        return jsonify({
+            "ok": False,
+            "error": err or "No se pudo actualizar la orden.",
+            "state": state,
+            "orden": state.get("orden"),
+        }), 408 if "timeout" in str(err or "").lower() else 502
+    return jsonify({"ok": True, "state": state, "orden": state.get("orden")})
+
+
+@app.route("/api/gross-time", methods=["GET"])
+def api_gross_time():
+    """Últimas filas de GrossTime.log para el operador (tabla)."""
+    try:
+        limit = int(request.args.get("limit") or 20)
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 200))
+    rows: list[dict] = []
+    try:
+        if GROSS_TIME_LOG_PATH.exists():
+            raw = GROSS_TIME_LOG_PATH.read_text(encoding="utf-8").splitlines()
+            parsed = []
+            for ln in raw:
+                row = _gross_parse_line(ln)
+                if row:
+                    parsed.append(row)
+            rows = parsed[-limit:]
+            rows.reverse()  # más reciente arriba
+    except OSError as exc:
+        return jsonify({"ok": False, "error": str(exc), "rows": [], "open": {}}), 500
+    return jsonify({
+        "ok": True,
+        "rows": rows,
+        "open": _gross_load_open(),
+        "path": str(GROSS_TIME_LOG_PATH.name),
+    })
+
+
+@app.route("/api/modo", methods=["POST"])
+def api_set_modo():
+    """Cambia Producción ↔ Develop (trial editable)."""
+    data = request.get_json(silent=True) or {}
+    mode = data.get("mode") or data.get("modo") or ""
+    ok, err = _set_app_mode(mode)
+    state = _public_machine_state()
+    if not ok:
+        return jsonify({"ok": False, "error": err, "state": state}), 400
+    return jsonify({"ok": True, "mode": _app_mode(), "state": state})
+
+
+@app.route("/api/longitud", methods=["POST"])
+def api_set_longitud():
+    """Longitud editable solo en develop."""
+    if not _is_develop():
+        return jsonify({
+            "ok": False,
+            "error": "La longitud solo se edita en modo Develop.",
+            "state": _public_machine_state(),
+        }), 400
+    data = request.get_json(silent=True) or {}
+    raw = data.get("longitud_mm")
+    if raw is None:
+        raw = data.get("longitud")
+    if raw is None:
+        raw = data.get("length")
+    try:
+        length = float(raw)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "La longitud tiene que ser un número."}), 400
+    if length <= 0:
+        return jsonify({"ok": False, "error": "La longitud tiene que ser mayor que 0."}), 400
+    with _CYCLE_SPAWN_LOCK:
+        if _LOT["active"] or _LOT["tray_wait"]:
+            return jsonify({
+                "ok": False,
+                "error": "No se cambia la longitud con un lote en curso.",
+                "state": _public_machine_state(),
+            }), 400
+        mid = str(_MACHINE_STATE.get("numero_modelo") or TRIAL_MODEL["item"]).strip()
+        desc = str(_MACHINE_STATE.get("modelo_desc") or TRIAL_MODEL["desc"]).strip()
+        ok, err = _apply_modelo_selection(mid, length, desc, apply_qty=False)
+        if not ok:
+            return jsonify({"ok": False, "error": err}), 400
+        color_name, _ = _resolve_bom_color(_MACHINE_STATE.get("modelo_color"))
+        if color_name:
+            _MACHINE_STATE["modelo_color"] = color_name
+    _save_hmi_cycle_extras()
+    return jsonify({"ok": True, "state": _public_machine_state()})
+
+
 @app.route("/api/modelo", methods=["POST"])
 def set_modelo():
+    if _is_develop():
+        return jsonify({
+            "ok": False,
+            "error": "En develop el modelo trial es fijo. Edita cantidad y longitud.",
+            "state": _public_machine_state(),
+        }), 400
+    if _work_order_public().get("setup_locked"):
+        return jsonify({
+            "ok": False,
+            "error": "El modelo viene de la orden de trabajo. Usa Actualizar orden.",
+            "state": _public_machine_state(),
+        }), 400
     data = request.get_json(silent=True) or {}
     modelo_id = str(data.get("modelo") or data.get("item") or "").strip()
     desc = data.get("desc")
@@ -13266,14 +13856,11 @@ def set_modelo():
     if longitud is None:
         longitud = data.get("longitud")
     apply_qty = bool(data.get("apply_qty", True)) if modelo_id else False
-    try:
-        ok, err = _apply_modelo_selection(
-            modelo_id, longitud, desc, apply_qty=apply_qty
-        )
-    except (OSError, json.JSONDecodeError):
-        return jsonify({"ok": False, "error": "No se pudo leer el catálogo de modelos"}), 500
+    ok, err = _apply_modelo_selection(
+        modelo_id, longitud, desc, apply_qty=apply_qty
+    )
     if not ok:
-        return jsonify({"ok": False, "error": err}), 404 if "no encontrado" in err.lower() else 400
+        return jsonify({"ok": False, "error": err}), 400
     color_in = data.get("color")
     if color_in is not None and str(color_in).strip() != "":
         color_name, _hex = _resolve_bom_color(color_in)
@@ -13286,23 +13873,12 @@ def set_modelo():
 
 @app.route("/api/modelo/color", methods=["POST"])
 def set_modelo_color():
-    """Color de presentación HMI (pruebas). Opcionalmente persiste en el BOM."""
+    """Color de presentación HMI."""
     data = request.get_json(silent=True) or {}
     color_name, color_hex = _resolve_bom_color(data.get("color"))
     if color_name is None:
         return jsonify({"ok": False, "error": "Color no válido."}), 400
     _MACHINE_STATE["modelo_color"] = color_name
-    persist = bool(data.get("persist", True))
-    modelo_id = str(
-        data.get("modelo")
-        or data.get("item")
-        or _MACHINE_STATE.get("numero_modelo")
-        or ""
-    ).strip()
-    if persist and modelo_id:
-        ok, err = _save_bom_entry_fields(modelo_id, color=color_name)
-        if not ok:
-            return jsonify({"ok": False, "error": err}), 400
     _save_hmi_cycle_extras()
     return jsonify({
         "ok": True,
@@ -13314,6 +13890,12 @@ def set_modelo_color():
 
 @app.route("/api/cantidad", methods=["POST"])
 def set_cantidad():
+    if _work_order_public().get("qty_readonly"):
+        return jsonify({
+            "ok": False,
+            "error": "La cantidad viene de la orden de trabajo (solo lectura).",
+            "state": _public_machine_state(),
+        }), 400
     data = request.get_json(silent=True) or {}
     try:
         n = int(data.get("cantidad"))
@@ -13325,18 +13907,6 @@ def set_cantidad():
         if _LOT["active"] or _LOT["tray_wait"]:
             return jsonify({"ok": False, "error": "No se cambia la cantidad con un lote en curso."}), 400
         _MACHINE_STATE["cantidad"] = n
-    persist_bom = bool(data.get("persist_bom", False))
-    if persist_bom:
-        modelo_id = str(
-            data.get("modelo")
-            or data.get("item")
-            or _MACHINE_STATE.get("numero_modelo")
-            or ""
-        ).strip()
-        if modelo_id:
-            ok, err = _save_bom_entry_fields(modelo_id, qty=n)
-            if not ok:
-                return jsonify({"ok": False, "error": err}), 400
     _save_hmi_cycle_extras()
     return jsonify({"ok": True, "state": _public_machine_state()})
 

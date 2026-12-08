@@ -12,7 +12,6 @@
     "ciclos_mant": 2407,
     "ciclos_mant_r": 1472,
     "ciclos_mant_l": 1545,
-    "modelo_id": "T100",
     "mm_l": 100.0,
     "mm_r": 100.0
   },
@@ -23,7 +22,6 @@
     "ciclos_mant": 2407,
     "ciclos_mant_r": 120,
     "ciclos_mant_l": 95,
-    "modelo_id": "DEMO",
     "mm_l": 100.0,
     "mm_r": 100.1
   },
@@ -34,7 +32,6 @@
     "ciclos_mant": 2409,
     "ciclos_mant_r": 1472,
     "ciclos_mant_l": 1545,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -45,7 +42,6 @@
     "ciclos_mant": 2411,
     "ciclos_mant_r": 1472,
     "ciclos_mant_l": 1545,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -56,7 +52,6 @@
     "ciclos_mant": 2414,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -67,7 +62,6 @@
     "ciclos_mant": 2415,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -78,7 +72,6 @@
     "ciclos_mant": 2416,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -89,7 +82,6 @@
     "ciclos_mant": 2417,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -100,7 +92,6 @@
     "ciclos_mant": 2418,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -111,7 +102,6 @@
     "ciclos_mant": 2419,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -122,7 +112,6 @@
     "ciclos_mant": 2420,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1547,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -133,7 +122,6 @@
     "ciclos_mant": 2422,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1548,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -144,7 +132,6 @@
     "ciclos_mant": 2423,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1548,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -155,7 +142,6 @@
     "ciclos_mant": 2430,
     "ciclos_mant_r": 1474,
     "ciclos_mant_l": 1554,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -166,7 +152,6 @@
     "ciclos_mant": 2434,
     "ciclos_mant_r": 1477,
     "ciclos_mant_l": 1556,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -177,7 +162,6 @@
     "ciclos_mant": 2435,
     "ciclos_mant_r": 1477,
     "ciclos_mant_l": 1556,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -188,7 +172,6 @@
     "ciclos_mant": 2436,
     "ciclos_mant_r": 1477,
     "ciclos_mant_l": 1556,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -199,7 +182,6 @@
     "ciclos_mant": 2439,
     "ciclos_mant_r": 1479,
     "ciclos_mant_l": 1558,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 410.0,
     "mm_r": 410.0
   },
@@ -210,7 +192,6 @@
     "ciclos_mant": 2451,
     "ciclos_mant_r": 1490,
     "ciclos_mant_l": 1569,
-    "modelo_id": "030-2780-1-A-T-TUBE-M",
     "mm_l": 603.0,
     "mm_r": 603.0
   },
@@ -221,7 +202,6 @@
     "ciclos_mant": 2454,
     "ciclos_mant_r": 1492,
     "ciclos_mant_l": 1571,
-    "modelo_id": "030-2780-1-A-T-TUBE-M",
     "mm_l": 603.0,
     "mm_r": 603.0
   },
@@ -232,7 +212,6 @@
     "ciclos_mant": 2534,
     "ciclos_mant_r": 1526,
     "ciclos_mant_l": 1650,
-    "modelo_id": "trial",
     "mm_l": 710.0,
     "mm_r": 710.0
   },
@@ -243,7 +222,6 @@
     "ciclos_mant": 2591,
     "ciclos_mant_r": 1578,
     "ciclos_mant_l": 1706,
-    "modelo_id": "030-1470-A-T-TUBE-M",
     "mm_l": 510.0,
     "mm_r": 509.5
   },
@@ -254,7 +232,6 @@
     "ciclos_mant": 2632,
     "ciclos_mant_r": 1588,
     "ciclos_mant_l": 1746,
-    "modelo_id": "030-2780-1-A-T-TUBE-M",
     "mm_l": 603.0,
     "mm_r": 603.0
   },
@@ -265,7 +242,6 @@
     "ciclos_mant": 2633,
     "ciclos_mant_r": 1588,
     "ciclos_mant_l": 1746,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 201.0,
     "mm_r": 201.0
   },
@@ -276,7 +252,6 @@
     "ciclos_mant": 2636,
     "ciclos_mant_r": 1590,
     "ciclos_mant_l": 1748,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -287,7 +262,6 @@
     "ciclos_mant": 2637,
     "ciclos_mant_r": 1590,
     "ciclos_mant_l": 1748,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -298,7 +272,6 @@
     "ciclos_mant": 2640,
     "ciclos_mant_r": 1592,
     "ciclos_mant_l": 1750,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -309,7 +282,6 @@
     "ciclos_mant": 2652,
     "ciclos_mant_r": 1603,
     "ciclos_mant_l": 1757,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -320,7 +292,6 @@
     "ciclos_mant": 2659,
     "ciclos_mant_r": 1609,
     "ciclos_mant_l": 1762,
-    "modelo_id": "030-2510-1-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -331,7 +302,6 @@
     "ciclos_mant": 2680,
     "ciclos_mant_r": 1629,
     "ciclos_mant_l": 1783,
-    "modelo_id": "030-6670-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -342,7 +312,6 @@
     "ciclos_mant": 2921,
     "ciclos_mant_r": 1867,
     "ciclos_mant_l": 2021,
-    "modelo_id": "030-1470-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -353,7 +322,6 @@
     "ciclos_mant": 2934,
     "ciclos_mant_r": 1876,
     "ciclos_mant_l": 2030,
-    "modelo_id": "030-1470-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   },
@@ -364,7 +332,6 @@
     "ciclos_mant": 3024,
     "ciclos_mant_r": 1932,
     "ciclos_mant_l": 2119,
-    "modelo_id": "030-1470-A-T-TUBE-M",
     "mm_l": 200.0,
     "mm_r": 200.0
   }

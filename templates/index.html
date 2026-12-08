@@ -123,9 +123,17 @@
         </div>
 
         <article class="piece-block" aria-label="Pieza en fabricación">
-          <span class="metric-label">Pieza en fabricación</span>
+          <div class="piece-order-bar">
+            <span class="metric-label piece-order-bar__title">Pieza en fabricación</span>
+            <div class="piece-order-bar__actions">
+              <span class="orden-status" id="ordenStatus" data-status="sin_orden" title="">Sin orden</span>
+              <button type="button" class="btn btn-outline piece-order-bar__btn" id="btnActualizarOrden">
+                Actualizar orden de trabajo
+              </button>
+            </div>
+          </div>
           <div class="piece-visual" id="pieceVisual" aria-live="polite">
-            <div class="piece-figure" id="pieceTube" style="--piece-scale: 0.35">
+            <div class="piece-figure" id="pieceTube" style="--piece-scale: 0.45">
               <div class="piece-tube" aria-hidden="true"></div>
               <div class="piece-cota" title="Longitud nominal. Tolerancia de referencia visual ±3 mm (no es parámetro de ciclo).">
                 <span class="piece-cota__ext piece-cota__ext--l" aria-hidden="true"></span>
@@ -144,17 +152,24 @@
             </div>
           </div>
           <div class="prod-setup-grid" aria-label="Modelo, kanban y compensaciones">
-            <label class="prod-field" for="selectModelo">
+            <label class="prod-field prod-field--modelo" for="selectModelo">
               <span class="prod-field__key">Modelo</span>
               <div class="model-combo" id="modelCombo">
-                <input type="text" id="selectModelo" class="prod-field__input prod-field__input--modelo" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="modelComboList" aria-haspopup="listbox" autocomplete="off" spellcheck="false" placeholder="Sin selección" aria-label="Buscar o seleccionar número de modelo">
+                <input type="text" id="selectModelo" class="prod-field__input prod-field__input--modelo is-readonly" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="modelComboList" aria-haspopup="listbox" autocomplete="off" spellcheck="false" placeholder="Sin selección" aria-label="Número de modelo" readonly title="Modelo de la orden de trabajo">
                 <ul id="modelComboList" class="model-combo__list" role="listbox" hidden></ul>
               </div>
               <span class="prod-field__desc" id="metricModeloDesc" hidden></span>
             </label>
             <label class="prod-field" for="metricCantidad">
-              <span class="prod-field__key">Kanban (piezas)</span>
-              <input type="number" min="1" step="1" id="metricCantidad" class="prod-field__input" value="1" inputmode="numeric" aria-label="Kanban: piezas objetivo del lote">
+              <span class="prod-field__key" id="metricCantidadKey">Cantidad (orden)</span>
+              <input type="number" min="1" step="1" id="metricCantidad" class="prod-field__input is-readonly" value="1" inputmode="numeric" aria-label="Cantidad de la orden" readonly disabled>
+            </label>
+            <label class="prod-field" for="metricLongitudInput" id="fieldLongitudEdit">
+              <span class="prod-field__key">Longitud</span>
+              <div class="prod-field__with-unit">
+                <input type="number" min="1" step="0.1" id="metricLongitudInput" class="prod-field__input is-readonly" value="575" inputmode="decimal" aria-label="Longitud del tubo en milímetros" readonly disabled>
+                <span class="prod-field__unit">mm</span>
+              </div>
             </label>
             <div class="prod-field">
               <span class="prod-field__key">Compensación izquierdo.</span>
@@ -244,11 +259,25 @@
       </header>
 
       <div class="modal__body" data-block="configuracion">
-        <p class="modal__hint">Parámetros, mantenimiento y checklist del equipo.</p>
+        <p class="modal__hint">Parámetros, checklist, Gross Time y ajustes del equipo. Mtto está en Parámetros → Ciclo.</p>
         <div class="btn-grid">
           <button type="button" class="btn btn-config" data-action="parametros">Parámetros</button>
-          <button type="button" class="btn btn-config" data-action="mantenimiento">Mantenimiento</button>
+          <button type="button" class="btn btn-config" data-action="calibracion_parametros">Calibración de parámetros</button>
           <button type="button" class="btn btn-config" data-action="checklist">Checklist</button>
+          <button type="button" class="btn btn-config" data-action="gross">Gross Time</button>
+        </div>
+
+        <div class="settings-divider" role="separator"></div>
+
+        <div class="settings-mode" aria-label="Modo de operación">
+          <div class="settings-mode__text">
+            <strong>Modo</strong>
+            <small>Producción usa la API de orden. Develop carga un modelo trial editable.</small>
+          </div>
+          <div class="settings-mode__switch" role="group" aria-label="Producción o Develop">
+            <button type="button" class="settings-mode__btn is-active" id="btnModeProduccion" data-mode="produccion">Producción</button>
+            <button type="button" class="settings-mode__btn" id="btnModeDevelop" data-mode="develop">Develop</button>
+          </div>
         </div>
 
         <div class="settings-divider" role="separator"></div>
@@ -362,6 +391,11 @@
             </div>
             <button type="submit" class="btn btn-config">Guardar Parámetros</button>
           </form>
+          <div class="cycle-mtto" aria-label="Mantenimiento de navajas">
+            <h3 class="cycle-params__title">Mantenimiento</h3>
+            <p class="modal__hint">Contadores de ciclos por lado y registro de resets de navaja.</p>
+            <div id="mantBody" class="cycle-mtto__body"></div>
+          </div>
         </section>
         <section class="tab-panel" role="tabpanel" id="tabPanelCalibracion" aria-labelledby="tabBtnCalibracion" data-tab-panel="calibracion" hidden>
           <div class="cal-helper" aria-label="Helper global de compensaciones">
@@ -849,13 +883,28 @@
     </div>
   </div>
 
-  <div class="modal-overlay" id="mantModal" hidden role="dialog" aria-modal="true" aria-labelledby="mantModalTitle">
+  <div class="modal-overlay" id="grossModal" hidden role="dialog" aria-modal="true" aria-labelledby="grossModalTitle">
     <div class="modal modal--wide">
       <header class="modal__header">
-        <h2 id="mantModalTitle">Mantenimiento</h2>
-        <button type="button" class="modal__close" id="mantModalClose" aria-label="Cerrar">×</button>
+        <h2 id="grossModalTitle">Gross Time</h2>
+        <button type="button" class="modal__close" id="grossModalClose" aria-label="Cerrar">×</button>
       </header>
-      <div class="modal__body" id="mantBody"></div>
+      <div class="modal__body gross-body">
+        <div class="gross-toolbar">
+          <h3 class="gross-title">Registro de lotes</h3>
+          <button type="button" class="btn btn-config" id="grossRefreshBtn">Actualizar</button>
+        </div>
+        <div class="gross-table" id="grossLogView" role="table" aria-label="Registro de lotes">
+          <div class="gross-table__row gross-table__row--head" role="row">
+            <span role="columnheader">Fecha y hora</span>
+            <span role="columnheader">Item</span>
+            <span role="columnheader">Longitud</span>
+            <span role="columnheader">Qty</span>
+            <span role="columnheader">Status</span>
+            <span role="columnheader">Min</span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -904,6 +953,23 @@
           <input id="empleadoInput" inputmode="numeric" maxlength="5" autocomplete="off">
         </label>
         <button type="button" class="btn btn-config" id="empleadoConfirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="paramsPasswordModal" hidden role="dialog" aria-modal="true" aria-labelledby="paramsPasswordModalTitle">
+    <div class="modal">
+      <header class="modal__header">
+        <h2 id="paramsPasswordModalTitle">Acceso a parámetros</h2>
+        <button type="button" class="modal__close" id="paramsPasswordModalClose" aria-label="Cerrar">×</button>
+      </header>
+      <div class="modal__body">
+        <p class="modal__hint">Contraseña de R&amp;D para abrir Parámetros.</p>
+        <label class="modal-field" for="paramsPasswordInput">Contraseña
+          <input id="paramsPasswordInput" type="password" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="modal__hint" id="paramsPasswordError" hidden></p>
+        <button type="button" class="btn btn-config" id="paramsPasswordConfirm">Entrar</button>
       </div>
     </div>
   </div>

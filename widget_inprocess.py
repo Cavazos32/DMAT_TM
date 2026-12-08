@@ -1,7 +1,10 @@
 """Widget de escritorio: material en proceso de una estación.
 
-Consulta la API cada 10 minutos y muestra el resultado en una ventana
+Consulta la API cada minuto y muestra el resultado en una ventana
 flotante, siempre visible, que se puede arrastrar por la barra superior.
+
+Cada trabajo (ítem + longitud) se anota en data/WorkOrder.log
+cuando aparece en la API y cuando deja de venir, con cantidad y horas.
 """
 
 import json
@@ -16,7 +19,7 @@ import tkinter as tk
 
 WORKSTATION = "KBDMAT-175"
 API_URL = f"http://reynosa:5003/api/WorkstationSlots/inprocess/{WORKSTATION}"
-REFRESH_SEC = 10 * 60
+REFRESH_SEC = 60
 REQUEST_TIMEOUT = 12
 
 BG = "#121418"
@@ -48,6 +51,9 @@ NAMED_COLORS = {
 }
 
 POS_PATH = Path(os.environ.get("APPDATA", str(Path.home()))) / "DMAT_TM" / "widget_inprocess_pos.json"
+DATA_DIR = Path(__file__).resolve().parent / "data"
+LOG_PATH = DATA_DIR / "WorkOrder.log"
+OPEN_PATH = DATA_DIR / "WorkOrder.json"
 WIDTH = 420
 
 
@@ -67,15 +73,96 @@ def _chip_fg(hex_color):
     return "#111111" if (0.299 * r + 0.587 * g + 0.114 * b) > 160 else "#f5f5f5"
 
 
+def _job_key(slot):
+    item = str(slot.get("item") or "").strip()
+    return f"{item}|{slot.get('length')}"
+
+
+def _stamp(moment):
+    return moment.strftime("%d/%m/%y %H:%M:%S")
+
+
+def _load_open_jobs():
+    try:
+        data = json.loads(OPEN_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_open_jobs(state):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    OPEN_PATH.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _append_log(line):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with LOG_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def track_jobs(slots, when):
+    """Anota apertura al aparecer un ítem y cierre cuando la API ya no lo trae."""
+    state = _load_open_jobs()
+    seen = set()
+    changed = False
+    for slot in slots:
+        item = str(slot.get("item") or "").strip()
+        if not item:
+            continue
+        key = _job_key(slot)
+        seen.add(key)
+        qty = slot.get("qty")
+        if key not in state:
+            state[key] = {
+                "item": item,
+                "length": slot.get("length"),
+                "qty_open": qty,
+                "qty": qty,
+                "opened": when.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            _append_log(
+                f"{_stamp(when)} | OPEN  | ITEM {item} | LEN {slot.get('length')} | QTY {qty}"
+            )
+            changed = True
+        elif state[key].get("qty") != qty:
+            state[key]["qty"] = qty
+            changed = True
+    for key in [k for k in state if k not in seen]:
+        rec = state.pop(key)
+        _append_log(
+            f"{_stamp(when)} | CLOSE | ITEM {rec['item']} | LEN {rec['length']} | "
+            f"QTY {rec.get('qty')}"
+        )
+        changed = True
+    if changed:
+        _save_open_jobs(state)
+
+
 def fetch_slots():
     req = urllib.request.Request(API_URL, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8").strip()
+    if not raw:
+        return []
+    payload = json.loads(raw)
+    if payload is None:
+        return []
     if isinstance(payload, dict):
+        if not (payload.get("item") or payload.get("modelo")):
+            return []
         payload = [payload]
     if not isinstance(payload, list):
         raise ValueError("La respuesta no es una lista")
-    return payload
+    return [
+        row for row in payload
+        if isinstance(row, dict) and (row.get("item") or row.get("modelo"))
+    ]
 
 
 class InProcessWidget(tk.Tk):
@@ -268,6 +355,10 @@ class InProcessWidget(tk.Tk):
             self._slots = slots
             self._error = None
             self._updated = datetime.now()
+            try:
+                track_jobs(slots, self._updated)
+            except Exception:
+                pass
             self._dot.configure(fg=OK)
             stamp = self._updated.strftime("%H:%M:%S")
             n = len(slots)
@@ -322,6 +413,9 @@ class InProcessWidget(tk.Tk):
             x, y = int(saved["x"]), int(saved["y"])
         except Exception:
             pass
+        # Si la posición quedó en un monitor que ya no existe, volver a esquina.
+        if x >= sw or y >= sh or x + w <= 0 or y + 40 <= 0:
+            x, y = sw - w - 24, sh - h - 72
         x = max(0, min(x, max(0, sw - w)))
         y = max(0, min(y, max(0, sh - 40)))
         return x, y

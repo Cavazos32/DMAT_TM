@@ -1,8 +1,9 @@
 (function () {
-  const STORAGE_EVENTS = "dmat_show_events_panel";
+  const STORAGE_EVENTS = "dmat_events_panel";
   const STORAGE_THEME = "dmat_theme";
   const STORAGE_MODEL = "dmat_modelo";
   const STORAGE_PLC_BLOWER_MS = "dmat_plc_blower_ms";
+  const PARAMS_PASSWORD = "R&D26";
   const ACTUATOR_STAGE_ORDER = ["feeder", "lmguide", "home", "ready"];
   // Errores de enlace/COM: banner sin solución; Abrir → Parámetros / Conexión.
   const LINK_COM_ERROR_CODES = {
@@ -37,8 +38,15 @@
     metricLongitud: document.getElementById("metricLongitud"),
     metricTolerancia: document.getElementById("metricTolerancia"),
     metricCantidad: document.getElementById("metricCantidad"),
+    metricCantidadKey: document.getElementById("metricCantidadKey"),
+    metricLongitudInput: document.getElementById("metricLongitudInput"),
+    fieldLongitudEdit: document.getElementById("fieldLongitudEdit"),
     metricCutCompR: document.getElementById("metricCutCompR"),
     metricCutCompL: document.getElementById("metricCutCompL"),
+    btnActualizarOrden: document.getElementById("btnActualizarOrden"),
+    ordenStatus: document.getElementById("ordenStatus"),
+    btnModeProduccion: document.getElementById("btnModeProduccion"),
+    btnModeDevelop: document.getElementById("btnModeDevelop"),
     pieceTube: document.getElementById("pieceTube"),
     metricTiempoCiclo: document.getElementById("metricTiempoCiclo"),
     metricProdHora: document.getElementById("metricProdHora"),
@@ -105,13 +113,21 @@
     checklistModal: document.getElementById("checklistModal"),
     checklistModalClose: document.getElementById("checklistModalClose"),
     checklistBody: document.getElementById("checklistBody"),
-    mantModal: document.getElementById("mantModal"),
-    mantModalClose: document.getElementById("mantModalClose"),
+    grossModal: document.getElementById("grossModal"),
+    grossModalClose: document.getElementById("grossModalClose"),
+    grossLogView: document.getElementById("grossLogView"),
+    grossRefreshBtn: document.getElementById("grossRefreshBtn"),
     mantBody: document.getElementById("mantBody"),
     empleadoModal: document.getElementById("empleadoModal"),
     empleadoModalClose: document.getElementById("empleadoModalClose"),
     empleadoInput: document.getElementById("empleadoInput"),
     empleadoConfirm: document.getElementById("empleadoConfirm"),
+    paramsPasswordModal: document.getElementById("paramsPasswordModal"),
+    paramsPasswordModalClose: document.getElementById("paramsPasswordModalClose"),
+    paramsPasswordInput: document.getElementById("paramsPasswordInput"),
+    paramsPasswordConfirm: document.getElementById("paramsPasswordConfirm"),
+    paramsPasswordError: document.getElementById("paramsPasswordError"),
+    parametrosModalTitle: document.getElementById("parametrosModalTitle"),
     btnOpenRecovery: document.getElementById("btnOpenRecovery"),
     actuatorsStrip: document.getElementById("actuatorsStrip"),
     actuatorsStatusLabel: document.getElementById("actuatorsStatusLabel"),
@@ -137,11 +153,14 @@
   let pendingEventos = [];
   let eventsRev = -1;
   let clearingLog = false;
+  let parametrosCalibOnly = false;
+  let paramsPasswordWait = null;
   let lastProcessAction = null;
   let modelosCatalog = [];
   const PIECE_COLOR_HEX = {
     BLACK: "#343C49",
     GRAY: "#627985",
+    GREY: "#627985",
     WHITE: "#E8E5DC",
     GREEN: "#3BA36A",
     BROWN: "#AF704C",
@@ -150,7 +169,16 @@
     BLUE: "#3558A8",
     RED: "#D64052",
     YELLOW: "#E7B53D",
+    ORANGE: "#fb8c00",
+    PINK: "#ec407a",
+    CLEAR: "#cfd8dc",
+    NATURAL: "#d7ccc8",
+    SILVER: "#b0bec5",
   };
+  let ordenRefreshing = false;
+  let modeSwitching = false;
+  let lengthSaving = false;
+  let lengthUnconfirmed = false;
   let syncingModelSelect = false;
   let cycleParamsDirty = false;
   let motionTuneDirty = false;
@@ -323,10 +351,250 @@
 
   function setCantidadInput(n, locked) {
     if (!els.metricCantidad) return;
-    els.metricCantidad.disabled = !!locked;
+    const asOutput = !!locked;
+    els.metricCantidad.disabled = asOutput;
+    els.metricCantidad.readOnly = asOutput;
+    els.metricCantidad.classList.toggle("is-readonly", asOutput);
+    if (els.metricCantidadKey) {
+      if (currentAppMode() === "develop") {
+        els.metricCantidadKey.textContent = "Kanban (trial)";
+        els.metricCantidad.setAttribute(
+          "aria-label",
+          asOutput ? "Kanban trial" : "Kanban trial: piezas objetivo del lote"
+        );
+      } else {
+        els.metricCantidadKey.textContent = "Cantidad (orden)";
+        els.metricCantidad.setAttribute("aria-label", "Cantidad de la orden");
+      }
+    }
     if (document.activeElement === els.metricCantidad || kanbanUnconfirmed || kanbanSaving) return;
     const v = parseInt(n, 10);
     els.metricCantidad.value = Number.isFinite(v) && v > 0 ? String(v) : "1";
+  }
+
+  function currentAppMode(state) {
+    const src = state || latestProcessState || {};
+    if (src.app_mode === "develop" || (src.orden && src.orden.mode === "develop")) {
+      return "develop";
+    }
+    return "produccion";
+  }
+
+  function syncModeButtons(state) {
+    const mode = currentAppMode(state);
+    // Solo bloquear con ciclo/lote vivo. Charola llena no debe impedir cambiar modo.
+    const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo));
+    [els.btnModeProduccion, els.btnModeDevelop].forEach(function (btn) {
+      if (!btn) return;
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle("is-active", active);
+      btn.disabled = modeSwitching || busyLot;
+      btn.title = busyLot
+        ? "No se cambia el modo con un lote en curso"
+        : "";
+    });
+  }
+
+  function syncLengthInput(state) {
+    const develop = currentAppMode(state) === "develop";
+    const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo || state.charola_llena));
+    if (els.fieldLongitudEdit) {
+      els.fieldLongitudEdit.hidden = false;
+    }
+    if (!els.metricLongitudInput) return;
+    const editable = develop && !busyLot && !lengthSaving;
+    els.metricLongitudInput.disabled = !editable;
+    els.metricLongitudInput.readOnly = !editable;
+    els.metricLongitudInput.classList.toggle("is-readonly", !editable);
+    if (
+      document.activeElement === els.metricLongitudInput ||
+      lengthUnconfirmed ||
+      lengthSaving
+    ) {
+      return;
+    }
+    const len = Number(state && state.longitud_modelo_mm);
+    els.metricLongitudInput.value =
+      Number.isFinite(len) && len > 0 ? String(len) : "";
+  }
+
+  function syncOrdenStatus(state) {
+    const orden = (state && state.orden) || {};
+    const status = String(orden.status || "sin_orden");
+    const label = String(orden.label || "Sin orden");
+    if (
+      status === "sin_orden" ||
+      status === "terminada" ||
+      !String(orden.item || "").trim()
+    ) {
+      try {
+        localStorage.removeItem(STORAGE_MODEL);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    if (els.ordenStatus) {
+      els.ordenStatus.dataset.status = status;
+      els.ordenStatus.textContent = label;
+      els.ordenStatus.title = status === "error"
+        ? String(orden.error || "Error")
+        : status === "develop"
+          ? "Modo develop: cantidad y longitud editables"
+          : (orden.updated_at ? ("Actualizada " + orden.updated_at) : "");
+    }
+    const develop = currentAppMode(state) === "develop";
+    // Modelo siempre es salida: viene de la orden (producción) o del trial (develop).
+    if (els.selectModelo) {
+      els.selectModelo.readOnly = true;
+      els.selectModelo.classList.add("is-readonly");
+      els.selectModelo.title = develop
+        ? "Modelo trial (develop)"
+        : "Modelo de la orden de trabajo";
+      els.selectModelo.setAttribute("aria-label", "Número de modelo");
+    }
+    if (els.btnActualizarOrden) {
+      const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo || state.charola_llena));
+      els.btnActualizarOrden.disabled = ordenRefreshing || busyLot || develop;
+      els.btnActualizarOrden.title = develop
+        ? "Disponible solo en modo Producción"
+        : "";
+    }
+    syncModeButtons(state);
+    syncLengthInput(state);
+  }
+
+  async function setAppMode(mode) {
+    if (modeSwitching) return;
+    const want = mode === "develop" ? "develop" : "produccion";
+    if (currentAppMode() === want) {
+      // Ya estamos en ese modo: solo alinear botones (evita “no cambia” por UI desfasada).
+      syncModeButtons(latestProcessState);
+      return;
+    }
+    modeSwitching = true;
+    syncModeButtons(latestProcessState);
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const abortTimer = controller
+      ? setTimeout(function () { controller.abort(); }, 10000)
+      : null;
+    try {
+      const res = await fetch("/api/modo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: want }),
+        signal: controller ? controller.signal : undefined,
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (data.state) applyState(data.state, "modo");
+      else await fetchState();
+      if (!data.ok) {
+        pushLocalEvent(data.error || "No se pudo cambiar el modo.", "error");
+      } else {
+        pushLocalEvent(want === "develop"
+          ? "Modo Develop: modelo trial editable."
+          : "Modo Producción. Usa Actualizar orden si necesitas la API.");
+      }
+    } catch (err) {
+      const aborted = !!(err && (err.name === "AbortError" || err.code === 20));
+      pushLocalEvent(
+        aborted ? "Timeout al cambiar el modo." : "Error al cambiar el modo.",
+        "error"
+      );
+      // El servidor pudo haber cambiado igual: re-sincronizar.
+      try { await fetchState(); } catch (e) { /* ignore */ }
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      modeSwitching = false;
+      syncModeButtons(latestProcessState);
+    }
+  }
+
+  async function saveLongitudInput() {
+    if (!els.metricLongitudInput || els.metricLongitudInput.disabled) return;
+    const raw = String(els.metricLongitudInput.value || "").trim();
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) {
+      els.metricLongitudInput.setAttribute("aria-invalid", "true");
+      els.metricLongitudInput.title = "Longitud inválida";
+      return;
+    }
+    lengthSaving = true;
+    lengthUnconfirmed = true;
+    els.metricLongitudInput.disabled = true;
+    try {
+      const res = await fetch("/api/longitud", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ longitud_mm: n }),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (data.state) applyState(data.state, "longitud");
+      if (!data.ok) {
+        lengthUnconfirmed = true;
+        els.metricLongitudInput.setAttribute("aria-invalid", "true");
+        els.metricLongitudInput.title = data.error || "No se pudo guardar";
+        pushLocalEvent(data.error || "No se pudo guardar la longitud.", "error");
+      } else {
+        lengthUnconfirmed = false;
+        els.metricLongitudInput.removeAttribute("aria-invalid");
+        els.metricLongitudInput.title = "";
+      }
+    } catch (err) {
+      lengthUnconfirmed = true;
+      pushLocalEvent("Error al guardar la longitud.", "error");
+    } finally {
+      lengthSaving = false;
+      if (latestProcessState) syncLengthInput(latestProcessState);
+    }
+  }
+
+  async function refreshWorkOrder() {
+    if (ordenRefreshing) return;
+    ordenRefreshing = true;
+    if (els.btnActualizarOrden) els.btnActualizarOrden.disabled = true;
+    if (els.ordenStatus) {
+      els.ordenStatus.textContent = "Consultando…";
+      els.ordenStatus.title = "";
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const abortTimer = controller
+      ? setTimeout(function () { controller.abort(); }, 4500)
+      : null;
+    try {
+      const res = await fetch("/api/orden/actualizar", {
+        method: "POST",
+        signal: controller ? controller.signal : undefined,
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (data.state) applyState(data.state, "orden");
+      else if (latestProcessState) syncOrdenStatus(latestProcessState);
+      if (!data.ok) {
+        pushLocalEvent(data.error || "No se pudo actualizar la orden.", "error");
+      } else {
+        const status = data.orden && data.orden.status;
+        const label = (data.orden && data.orden.label) ||
+          (status === "sin_orden" ? "Sin orden" : "Orden actualizada");
+        pushLocalEvent(label + ".");
+      }
+    } catch (err) {
+      const aborted = !!(err && (err.name === "AbortError" || err.code === 20));
+      if (els.ordenStatus) {
+        els.ordenStatus.dataset.status = "error";
+        els.ordenStatus.textContent = "Error";
+        els.ordenStatus.title = aborted ? "Timeout sin respuesta" : "Sin respuesta de la orden";
+      }
+      pushLocalEvent(
+        aborted
+          ? "Timeout al consultar la orden de trabajo."
+          : "Error al consultar la orden de trabajo.",
+        "error"
+      );
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      ordenRefreshing = false;
+      if (latestProcessState) syncOrdenStatus(latestProcessState);
+      else if (els.btnActualizarOrden) els.btnActualizarOrden.disabled = false;
+    }
   }
 
   function readKanbanInput() {
@@ -376,7 +644,6 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               cantidad: request.cantidad,
-              persist_bom: true,
               modelo: (els.selectModelo && els.selectModelo.value) || "",
             }),
           });
@@ -451,13 +718,21 @@
   function syncUiFromPersistedState(state) {
     if (!state) return;
     const modelo = state.numero_modelo || "";
-    if (modelo) {
+    const ordenStatus = String((state.orden && state.orden.status) || "sin_orden");
+    if (modelo && ordenStatus !== "sin_orden") {
       try {
         localStorage.setItem(STORAGE_MODEL, modelo);
       } catch (e) {
         /* ignore */
       }
       syncModelSelect(modelo);
+    } else {
+      try {
+        localStorage.removeItem(STORAGE_MODEL);
+      } catch (e) {
+        /* ignore */
+      }
+      syncModelSelect("");
     }
     syncModeloDesc(state);
   }
@@ -536,20 +811,22 @@
     }
     const len = Number(state && state.longitud_modelo_mm);
     const hasLen = Number.isFinite(len) && len > 0;
-    let scale = 0.35;
+    let scale = 0.45;
     if (hasLen) {
       let maxLen = len;
       modelosCatalog.forEach(function (item) {
         const n = Number(item.longitud_mm);
         if (Number.isFinite(n) && n > maxLen) maxLen = n;
       });
-      scale = Math.max(0.2, Math.min(1, len / Math.max(maxLen, 1)));
+      scale = Math.max(0.3, Math.min(1, len / Math.max(maxLen, 1)));
     }
     els.pieceTube.style.setProperty("--piece-scale", String(scale));
     els.pieceTube.classList.toggle("is-empty", !hasLen);
   }
 
   async function maybeRestoreModelFromLocal() {
+    // En producción el modelo solo viene de la orden API. No resucitar uno viejo.
+    if (currentAppMode(latestProcessState) !== "develop") return;
     let saved = "";
     try {
       saved = localStorage.getItem(STORAGE_MODEL) || "";
@@ -616,12 +893,14 @@
   }
 
   function loadEventsPreference() {
+    // Off por defecto; solo enciende si el usuario lo dejó activo.
+    let on = false;
     try {
-      const v = localStorage.getItem(STORAGE_EVENTS);
-      setEventsPanelVisible(v === "1");
+      on = localStorage.getItem(STORAGE_EVENTS) === "1";
     } catch (e) {
-      setEventsPanelVisible(false);
+      on = false;
     }
+    setEventsPanelVisible(on);
   }
 
   function applyState(state, source) {
@@ -754,10 +1033,16 @@
     if (els.metricTolerancia) {
       els.metricTolerancia.textContent = "±3";
     }
+    // Cantidad solo es input en develop; en producción es salida de la orden.
+    const develop = currentAppMode(state) === "develop";
     setCantidadInput(
       state.cantidad,
-      !!state.ciclo_en_curso || !!state.charola_llena || !!state.lote_activo
+      !develop ||
+        !!state.ciclo_en_curso ||
+        !!state.charola_llena ||
+        !!state.lote_activo
     );
+    syncOrdenStatus(state);
     setCutCompOutput(els.metricCutCompR, state.cut_comp_r_mm);
     setCutCompOutput(els.metricCutCompL, state.cut_comp_l_mm);
     updatePieceVisual(state);
@@ -2380,11 +2665,6 @@
     if (known) eventsRev = rev;
     pendingEventos = state.eventos;
     if (eventsEnabled) renderEvents(pendingEventos);
-    else if (estado === "error" && state.eventos[0]) {
-      setEventsPanelVisible(true);
-      if (els.toggleEventsPanel) els.toggleEventsPanel.checked = true;
-      renderEvents(pendingEventos);
-    }
   }
 
   async function clearEventsLog() {
@@ -2562,7 +2842,10 @@
         (els.selectModelo && els.selectModelo.value) ||
         ""
     ).trim();
-    return !!findModeloInCatalog(mid);
+    if (!mid) return false;
+    if (findModeloInCatalog(mid)) return true;
+    const len = Number(state && state.longitud_modelo_mm);
+    return Number.isFinite(len) && len > 0;
   }
 
   async function loadModelos() {
@@ -3088,7 +3371,24 @@
     motionEncPollTimer = window.setInterval(pollEncoder, 400);
   }
 
+  function setParametrosCalibOnly(on) {
+    parametrosCalibOnly = !!on;
+    els.settingsTabs.forEach(function (btn) {
+      const isCal = btn.dataset.tab === "calibracion";
+      btn.disabled = parametrosCalibOnly && !isCal;
+      btn.setAttribute("aria-disabled", btn.disabled ? "true" : "false");
+    });
+    if (els.parametrosModalTitle) {
+      els.parametrosModalTitle.textContent = parametrosCalibOnly
+        ? "Calibración de parámetros"
+        : "Parámetros";
+    }
+  }
+
   function activateSettingsTab(tabId) {
+    if (parametrosCalibOnly && tabId !== "calibracion") {
+      tabId = "calibracion";
+    }
     els.settingsTabs.forEach(function (btn) {
       const active = btn.dataset.tab === tabId;
       btn.classList.toggle("is-active", active);
@@ -3107,6 +3407,10 @@
     }
     if (tabId === "cycle" || tabId === "calibracion") {
       loadCycleConfig();
+    }
+    if (tabId === "cycle") {
+      mantViewKey = "";
+      if (latestProcessState) renderMantenimiento(latestProcessState);
     }
     if (tabId === "motion" || tabId === "calibracion") {
       loadMotionTune();
@@ -3148,6 +3452,7 @@
       stop: "Detener",
       reset: "Reset",
       parametros: "Parámetros",
+      calibracion_parametros: "Calibración de parámetros",
       mantenimiento: "Mantenimiento",
       checklist: "Checklist",
       purga: "Purga",
@@ -3403,16 +3708,31 @@
     }
   }
 
-  function openParametros(tabId) {
+  function openParametrosUnlocked(tabId, calibOnly) {
+    setParametrosCalibOnly(!!calibOnly);
     els.settingsModal.hidden = true;
     els.parametrosModal.hidden = false;
-    activateSettingsTab(tabId || "cycle");
-    els.parametrosModalClose.focus();
+    activateSettingsTab(tabId || (calibOnly ? "calibracion" : "cycle"));
+    if (els.parametrosModalClose) els.parametrosModalClose.focus();
+  }
+
+  function openParametros(tabId) {
+    askParamsPassword(function () {
+      openParametrosUnlocked(tabId || "cycle", false);
+    });
+  }
+
+  function openParametrosCalibracion() {
+    openParametrosUnlocked("calibracion", true);
   }
 
   function closeParametros(reopenSettings) {
     setEncoderPoll(false);
     setPlcPoll(false);
+    setPrefeederPoll(false);
+    setParametrosCalibOnly(false);
+    mantResetSide = "";
+    mantViewKey = "";
     els.parametrosModal.hidden = true;
     if (reopenSettings) {
       els.settingsModal.hidden = false;
@@ -3420,6 +3740,59 @@
     } else {
       els.btnAppSettings.focus();
     }
+  }
+
+  function clearParamsPasswordError() {
+    if (!els.paramsPasswordError) return;
+    els.paramsPasswordError.hidden = true;
+    els.paramsPasswordError.textContent = "";
+  }
+
+  function askParamsPassword(done) {
+    paramsPasswordWait = done;
+    if (!els.paramsPasswordModal) {
+      if (done) done();
+      return;
+    }
+    if (els.paramsPasswordInput) els.paramsPasswordInput.value = "";
+    clearParamsPasswordError();
+    els.paramsPasswordModal.hidden = false;
+    requestAnimationFrame(function () {
+      if (els.paramsPasswordInput && els.paramsPasswordModal && !els.paramsPasswordModal.hidden) {
+        els.paramsPasswordInput.focus();
+        try {
+          els.paramsPasswordInput.select();
+        } catch (e) {}
+      }
+    });
+  }
+
+  function closeParamsPassword() {
+    paramsPasswordWait = null;
+    clearParamsPasswordError();
+    if (els.paramsPasswordModal) els.paramsPasswordModal.hidden = true;
+  }
+
+  function confirmParamsPassword() {
+    const typed = els.paramsPasswordInput ? String(els.paramsPasswordInput.value || "") : "";
+    if (typed !== PARAMS_PASSWORD) {
+      if (els.paramsPasswordError) {
+        els.paramsPasswordError.hidden = false;
+        els.paramsPasswordError.textContent = "Contraseña incorrecta.";
+      }
+      if (els.paramsPasswordInput) {
+        els.paramsPasswordInput.focus();
+        try {
+          els.paramsPasswordInput.select();
+        } catch (e) {}
+      }
+      return;
+    }
+    const done = paramsPasswordWait;
+    paramsPasswordWait = null;
+    clearParamsPasswordError();
+    if (els.paramsPasswordModal) els.paramsPasswordModal.hidden = true;
+    if (done) done();
   }
 
   let serialSyncing = false;
@@ -3785,6 +4158,7 @@
   function openSettings() {
     els.parametrosModal.hidden = true;
     els.settingsModal.hidden = false;
+    syncModeButtons(latestProcessState);
     els.settingsModalClose.focus();
   }
 
@@ -3975,12 +4349,16 @@
       closeEmpleado();
       return;
     }
+    if (els.paramsPasswordModal && !els.paramsPasswordModal.hidden) {
+      closeParamsPassword();
+      return;
+    }
     if (els.checklistModal && !els.checklistModal.hidden) {
       closeChecklist();
       return;
     }
-    if (els.mantModal && !els.mantModal.hidden) {
-      closeMantenimiento();
+    if (els.grossModal && !els.grossModal.hidden) {
+      closeGrossModal();
       return;
     }
     if (!els.parametrosModal.hidden) {
@@ -4213,6 +4591,17 @@
       if (e.target === els.checklistModal) closeChecklist();
     });
   }
+  if (els.grossModalClose) els.grossModalClose.addEventListener("click", closeGrossModal);
+  if (els.grossModal) {
+    els.grossModal.addEventListener("click", function (e) {
+      if (e.target === els.grossModal) closeGrossModal();
+    });
+  }
+  if (els.grossRefreshBtn) {
+    els.grossRefreshBtn.addEventListener("click", function () {
+      loadGrossLog();
+    });
+  }
   if (els.checklistBody) {
     els.checklistBody.addEventListener("click", function (e) {
       if (e.target.closest("[data-check-pf-hold]")) return;
@@ -4271,12 +4660,6 @@
       }
     });
 
-  }
-  if (els.mantModalClose) els.mantModalClose.addEventListener("click", closeMantenimiento);
-  if (els.mantModal) {
-    els.mantModal.addEventListener("click", function (e) {
-      if (e.target === els.mantModal) closeMantenimiento();
-    });
   }
   if (els.mantBody) {
     els.mantBody.addEventListener("click", function (e) {
@@ -4348,6 +4731,25 @@
   }
   if (els.empleadoModalClose) els.empleadoModalClose.addEventListener("click", closeEmpleado);
   if (els.empleadoConfirm) els.empleadoConfirm.addEventListener("click", confirmEmpleado);
+  if (els.paramsPasswordModalClose) {
+    els.paramsPasswordModalClose.addEventListener("click", closeParamsPassword);
+  }
+  if (els.paramsPasswordConfirm) {
+    els.paramsPasswordConfirm.addEventListener("click", confirmParamsPassword);
+  }
+  if (els.paramsPasswordInput) {
+    els.paramsPasswordInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        confirmParamsPassword();
+      }
+    });
+  }
+  if (els.paramsPasswordModal) {
+    els.paramsPasswordModal.addEventListener("click", function (e) {
+      if (e.target === els.paramsPasswordModal) closeParamsPassword();
+    });
+  }
   if (els.empleadoInput) {
     els.empleadoInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
@@ -4370,6 +4772,7 @@
 
   els.settingsTabs.forEach(function (btn) {
     btn.addEventListener("click", function () {
+      if (btn.disabled || (parametrosCalibOnly && btn.dataset.tab !== "calibracion")) return;
       activateSettingsTab(btn.dataset.tab);
     });
   });
@@ -5114,9 +5517,14 @@
     });
   }
 
+  function isOrdenSetupLocked() {
+    // Sin catálogo local: el modelo no se edita a mano (orden API o trial).
+    return true;
+  }
+
   if (els.selectModelo) {
     els.selectModelo.addEventListener("focus", function () {
-      if (syncingModelSelect) return;
+      if (syncingModelSelect || isOrdenSetupLocked()) return;
       modelComboActive = -1;
       try {
         els.selectModelo.select();
@@ -5126,7 +5534,7 @@
       renderModelComboList("", true);
     });
     els.selectModelo.addEventListener("input", function () {
-      if (syncingModelSelect) return;
+      if (syncingModelSelect || isOrdenSetupLocked()) return;
       modelComboActive = 0;
       renderModelComboList(els.selectModelo.value, true);
       const hit = findModeloInCatalog(els.selectModelo.value);
@@ -5138,7 +5546,7 @@
       }
     });
     els.selectModelo.addEventListener("keydown", function (ev) {
-      if (syncingModelSelect) return;
+      if (syncingModelSelect || isOrdenSetupLocked()) return;
       const filter = modelComboOpen ? modelComboFilter : els.selectModelo.value;
       const items = filteredModelos(filter);
       if (ev.key === "ArrowDown") {
@@ -5159,8 +5567,19 @@
         } else {
           const typed = String(els.selectModelo.value || "").trim();
           const hit = findModeloInCatalog(typed);
-          if (hit) pickModeloFromCombo(hit.modelo);
-          else clearModeloSelection(true);
+          if (hit) {
+            pickModeloFromCombo(hit.modelo);
+            return;
+          }
+          const current = String(
+            (latestProcessState && latestProcessState.numero_modelo) || ""
+          ).trim();
+          if (typed && typed === current) {
+            setModelComboOpen(false);
+            syncModeloDesc(latestProcessState);
+            return;
+          }
+          clearModeloSelection(true);
         }
       } else if (ev.key === "Escape") {
         setModelComboOpen(false);
@@ -5170,14 +5589,23 @@
       window.setTimeout(function () {
         if (!els.modelCombo || els.modelCombo.contains(document.activeElement)) return;
         setModelComboOpen(false);
+        if (syncingModelSelect || isOrdenSetupLocked()) return;
         const typed = String(els.selectModelo.value || "").trim();
         const hit = findModeloInCatalog(typed);
-        if (hit && !syncingModelSelect) {
+        if (hit) {
           pickModeloFromCombo(hit.modelo);
           return;
         }
+        const current = String(
+          (latestProcessState && latestProcessState.numero_modelo) || ""
+        ).trim();
+        // Orden/API u override con longitud: conserva el valor del estado.
+        if (typed && typed === current) {
+          syncModeloDesc(latestProcessState);
+          return;
+        }
         // Texto vacío o inválido (p. ej. "00"): vuelve a Sin selección.
-        if (!syncingModelSelect) clearModeloSelection(true);
+        clearModeloSelection(true);
       }, 120);
     });
   }
@@ -5200,6 +5628,37 @@
       if (e.key !== "Enter" || els.metricCantidad.disabled) return;
       e.preventDefault();
       submitKanbanInput();
+    });
+  }
+
+  if (els.btnActualizarOrden) {
+    els.btnActualizarOrden.addEventListener("click", function () {
+      refreshWorkOrder();
+    });
+  }
+
+  if (els.btnModeProduccion) {
+    els.btnModeProduccion.addEventListener("click", function () {
+      setAppMode("produccion");
+    });
+  }
+  if (els.btnModeDevelop) {
+    els.btnModeDevelop.addEventListener("click", function () {
+      setAppMode("develop");
+    });
+  }
+
+  if (els.metricLongitudInput) {
+    els.metricLongitudInput.addEventListener("input", function () {
+      lengthUnconfirmed = true;
+      els.metricLongitudInput.removeAttribute("aria-invalid");
+      els.metricLongitudInput.title = "";
+    });
+    els.metricLongitudInput.addEventListener("change", saveLongitudInput);
+    els.metricLongitudInput.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || els.metricLongitudInput.disabled) return;
+      e.preventDefault();
+      saveLongitudInput();
     });
   }
 
@@ -5548,7 +6007,7 @@
     const note = document.createElement("p");
     note.className = "modal__hint checklist-cycles-note";
     note.textContent =
-      "A los 10 000 ciclos por lado hay que cambiar la navaja y resetear el contador en Mantenimiento.";
+      "A los 10 000 ciclos por lado hay que cambiar la navaja y resetear el contador en Parámetros → Ciclo (Mtto).";
     section.appendChild(note);
     return section;
   }
@@ -6524,7 +6983,7 @@
             ciclosR +
             ", L: " +
             ciclosL +
-            "). Resetea en Mantenimiento."
+            "). Resetea en Parámetros → Ciclo (Mtto)."
         );
       }
       setChecklistStepHint(hint, 1, 6, paso1Items);
@@ -6774,7 +7233,7 @@
       mantBlocked
         ? [
             "Contador en tope.",
-            "Resetea en Mantenimiento para completar.",
+            "Resetea en Parámetros → Ciclo (Mtto) para completar.",
           ]
         : ["Revisa los contadores R/L y confirma."]
     );
@@ -6809,6 +7268,84 @@
     syncChecklistStepPolls(0);
     const title = document.getElementById("checklistModalTitle");
     if (title) title.textContent = "Revisión de arranque";
+  }
+
+  function clearGrossTableBody() {
+    if (!els.grossLogView) return;
+    Array.from(els.grossLogView.querySelectorAll('[data-gross-row="1"]')).forEach(function (row) {
+      row.remove();
+    });
+  }
+
+  function appendGrossRow(cells, opts) {
+    if (!els.grossLogView) return;
+    const row = document.createElement("div");
+    row.className = "gross-table__row" + ((opts && opts.empty) ? " gross-table__row--empty" : "");
+    row.setAttribute("role", "row");
+    row.setAttribute("data-gross-row", "1");
+    if (opts && opts.empty) {
+      const span = document.createElement("span");
+      span.textContent = cells[0] || "";
+      row.appendChild(span);
+      els.grossLogView.appendChild(row);
+      return;
+    }
+    cells.forEach(function (cell, idx) {
+      const span = document.createElement("span");
+      span.setAttribute("role", "cell");
+      if (idx === 2 || idx === 3 || idx === 5) span.className = "gross-table__cell--num";
+      if (idx === 4) {
+        span.className = "gross-table__status";
+        const st = String(cell || "").toUpperCase();
+        if (st === "OPEN") span.classList.add("is-open");
+        if (st === "CLOSE") span.classList.add("is-close");
+      }
+      span.textContent = cell == null || cell === "" ? "—" : String(cell);
+      row.appendChild(span);
+    });
+    els.grossLogView.appendChild(row);
+  }
+
+  async function loadGrossLog() {
+    if (!els.grossLogView) return;
+    clearGrossTableBody();
+    appendGrossRow(["Cargando…"], { empty: true });
+    try {
+      const res = await fetch("/api/gross-time?limit=20");
+      const data = await res.json().catch(function () { return {}; });
+      clearGrossTableBody();
+      if (!data.ok) {
+        appendGrossRow([data.error || "No se pudo leer GrossTime.log"], { empty: true });
+        return;
+      }
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      if (!rows.length) {
+        appendGrossRow(["Sin registros todavía."], { empty: true });
+      } else {
+        rows.forEach(function (row) {
+          appendGrossRow([
+            row.fecha,
+            row.item,
+            row.longitud,
+            row.qty,
+            row.status,
+            row.minutos,
+          ]);
+        });
+      }
+    } catch (err) {
+      clearGrossTableBody();
+      appendGrossRow(["Error al consultar Gross Time."], { empty: true });
+    }
+  }
+
+  function openGrossModal() {
+    if (els.grossModal) els.grossModal.hidden = false;
+    loadGrossLog();
+  }
+
+  function closeGrossModal() {
+    if (els.grossModal) els.grossModal.hidden = true;
   }
 
   function mantLastResetBySide(state) {
@@ -6941,8 +7478,14 @@
     return section;
   }
 
+  function isCycleMttoVisible() {
+    if (!els.parametrosModal || els.parametrosModal.hidden || !els.mantBody) return false;
+    const cyclePanel = document.getElementById("tabPanelCycle");
+    return !!(cyclePanel && !cyclePanel.hidden);
+  }
+
   function renderMantenimiento(state) {
-    if (!els.mantModal || els.mantModal.hidden || !els.mantBody) return;
+    if (!els.mantBody || !isCycleMttoVisible()) return;
     const logLen = Array.isArray(state.mantenimiento_log) ? state.mantenimiento_log.length : 0;
     const key = [
       state.ciclos_mant_r,
@@ -6954,10 +7497,21 @@
     mantViewKey = key;
     const body = els.mantBody;
     body.innerHTML = "";
-    body.appendChild(renderMantLog(state));
-    body.appendChild(renderMantSideCounts(state));
+    const layout = document.createElement("div");
+    layout.className = "cycle-mtto__layout";
+    const left = document.createElement("div");
+    left.className = "cycle-mtto__main";
+    left.appendChild(renderMantSideCounts(state));
     if (mantResetSide === "R" || mantResetSide === "L") {
-      body.appendChild(renderMantResetForm(mantResetSide));
+      left.appendChild(renderMantResetForm(mantResetSide));
+    }
+    const right = document.createElement("div");
+    right.className = "cycle-mtto__log";
+    right.appendChild(renderMantLog(state));
+    layout.appendChild(left);
+    layout.appendChild(right);
+    body.appendChild(layout);
+    if (mantResetSide === "R" || mantResetSide === "L") {
       requestAnimationFrame(function () {
         const input = document.getElementById("mantEmpleado");
         if (input) input.focus();
@@ -6965,18 +7519,11 @@
     }
   }
 
-  function openMantenimiento() {
-    mantViewKey = "";
-    mantResetSide = "";
-    if (els.mantModal) els.mantModal.hidden = false;
-    fetchState();
-  }
-
-  function closeMantenimiento() {
-    // Cerrar/cancelar no ejecuta reset ni modifica el contador.
+  function resetMantForm() {
+    // Cancelar no ejecuta reset ni modifica el contador.
     mantResetSide = "";
     mantViewKey = "";
-    if (els.mantModal) els.mantModal.hidden = true;
+    if (latestProcessState) renderMantenimiento(latestProcessState);
   }
 
   function askEmpleado(done) {
@@ -7211,13 +7758,18 @@
           openParametros();
           return;
         }
+        if (block === "configuracion" && action === "calibracion_parametros") {
+          sendAction(block, action);
+          openParametrosCalibracion();
+          return;
+        }
         if (block === "configuracion" && action === "checklist") {
           openChecklist();
           closeSettings();
           return;
         }
-        if (block === "configuracion" && action === "mantenimiento") {
-          openMantenimiento();
+        if (block === "configuracion" && action === "gross") {
+          openGrossModal();
           closeSettings();
           return;
         }

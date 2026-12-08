@@ -20,9 +20,10 @@
   "feed_sides": "LR",
   "holder_before_cut": true,
   "encoder_before_cut": false,
-  "cantidad": 10,
-  "numero_modelo": "030-2510-1-A-T-TUBE-M",
-  "longitud_modelo_mm": 575.0,
-  "modelo_desc": "WIP, 7113-500009 (.575)",
-  "modelo_color": "GREEN"
+  "cantidad": 1000,
+  "numero_modelo": "030-2100-1-A-T-TUBE-M",
+  "longitud_modelo_mm": 200.0,
+  "modelo_desc": "WIP, 7113-500009 (.200)",
+  "modelo_color": "BLACK",
+  "app_mode": "produccion"
 }
