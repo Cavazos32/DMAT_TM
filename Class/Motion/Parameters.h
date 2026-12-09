@@ -167,9 +167,7 @@ static const uint16_t PARAM_LM_HOME_TIME_MS       = 150;
 static const float    PARAM_LM_HOME_SPEED_RPM     = 10.0f;
 static const uint16_t PARAM_LM_HOME_METHOD_FWD    = 0x0029;
 static const uint16_t PARAM_LM_HOME_METHOD_REV    = 0x002A;
-/* Acercamiento a PUU 0 con perfil viaje (rápido). Host motion_hw_init = 120 s. */
-static const uint32_t PARAM_LM_HOME_APPROACH_TIMEOUT_MS = 45000;
-/* Torque de referencia tras acercamiento (o si ya estaba cerca de 0). */
+/* Tramo largo a 10 RPM: host lmguide_home / motion_hw_init = 120 s. */
 static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 60000;
 
 static const uint32_t PARAM_SERIAL_BAUD         = 115200;

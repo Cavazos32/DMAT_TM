@@ -41,6 +41,7 @@ static const int32_t ASDA_JOG_DELTA_PUU = 2000;
 
 // Pines UART: Parameters.h (PARAM_PIN_MODBUS_RX / TX).
 
+static const uint16_t ASDA_REG_P0_001 = 0x0002;  // alarm code; write 0 = DI.ARST
 static const uint16_t ASDA_REG_P0_046 = 0x005C;
 static const uint16_t ASDA_REG_P1_087 = 0x01AE;
 static const uint16_t ASDA_REG_P1_088 = 0x01B0;
@@ -473,6 +474,16 @@ static bool lmguideServoOff() {
   return true;
 }
 
+/* P0.001 = 0 ⇔ DI.ARST (flanco de reset de alarma ASDA-B3). */
+static bool lmguideAlarmReset() {
+  if (!gLmRt) return false;
+  if (!modbusWriteReg16(ASDA_REG_P0_001, 0)) return false;
+  gLmRt->lmguideServoOn = false;
+  gLmRt->lmguideHomed = false;
+  lmguideInvalidateProfiles();
+  return true;
+}
+
 static bool lmguideStop() {
   if (gLmAbort) *gLmAbort = true;
   return modbusWriteReg16(ASDA_REG_P5_007, 1000);
@@ -513,47 +524,16 @@ static bool lmguideJogDelta(int32_t deltaPuu) {
   return lmguideMove(target, LM_PROFILE_TRAVEL);
 }
 
-/* Ya en home (HOME+ZSPD, PUU≈0): típico tras reinicio del ESP con LM vivo. */
-static bool lmguideAlreadyAtHome() {
-  if (!gLmRt) return false;
-  int32_t pos = 0;
-  if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) return false;
-  if (!lmPositionWithinTol(pos, 0, PARAM_LM_HOME_TOLERANCE_MM)) return false;
-  uint16_t dwo = 0;
-  if (!modbusReadReg16(ASDA_REG_P0_046, &dwo)) return false;
-  return (dwo & ASDA_DO_BIT_HOME) != 0 && (dwo & ASDA_DO_BIT_ZSPD) != 0;
-}
-
 static bool lmguideHome() {
   if (!gLmRt || !gLmAbort) return false;
   *gLmAbort = false;
-  /* Adoptar home existente; no repetir homing de torque si ya está en cero. */
-  if (lmguideAlreadyAtHome()) {
-    if (!lmguideServoOn()) return false;
-    gLmRt->lmguideHomed = true;
-    return true;
-  }
+  /* Pedido explícito de home: siempre buscar tope por torque.
+   * No adoptar HOME latcheado en un PUU 0 falso (queda “home donde sea”). */
   gLmRt->lmguideHomed = false;
   if (!lmguideServoOn()) return false;
   int32_t puuStart = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;
-
-  /* Lejos de PUU 0: acercamiento con perfil de viaje (rápido). El torque a
-   * 10 RPM no alcanza a tiempo si el eje está a cientos de mm. */
-  if (!lmPositionWithinTol(puuStart, 0, PARAM_LM_HOME_TOLERANCE_MM)) {
-    if (!lmguideIssueMove(0, LM_PROFILE_TRAVEL)) return false;
-    if (!lmguideWaitForTarget(0, PARAM_LM_HOME_TOLERANCE_MM,
-                              PARAM_LM_HOME_APPROACH_TIMEOUT_MS, puuStart, true)) {
-      (void)modbusWriteReg16(ASDA_REG_P5_007, 1000);
-      return false;
-    }
-    if (lmguideAlreadyAtHome()) {
-      gLmRt->lmguideHomed = true;
-      return true;
-    }
-    if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;
-  }
-
+  /* Único cambio vs home original: tope de búsqueda = carrera útil (antes 120 mm). */
   int32_t maxTravelPuu = lmTolPuuFromMm(PARAM_LM_HOME_MAX_TRAVEL_MM);
 
   if (!modbusWriteReg16(ASDA_REG_P1_087, ASDA_HOME_TORQUE_PCT_DEFAULT)) return false;
@@ -566,10 +546,11 @@ static bool lmguideHome() {
   if (!modbusWriteReg32(ASDA_REG_P6_001, 0)) return false;
   if (!modbusWriteReg16(ASDA_REG_P5_007, 0)) return false;
 
-  /* Tras disparar home: HOME+ZSPD pueden seguir latcheados del ciclo previo
-   * con PUU≠0 (aún no arrancó el movimiento). No fallar ahí: esperar a que
-   * el home nuevo deje PUU≈0 con HOME+ZSPD, o al timeout. */
+  /* HOME+ZSPD pueden seguir latcheados del ciclo previo. Exigir que el home
+   * nuevo se mueva o que HOME baje, y solo entonces aceptar PUU≈0+HOME+ZSPD. */
   uint32_t t0 = millis();
+  bool sawHomeLow = false;
+  bool sawLeave = false;
   while (millis() - t0 < PARAM_LM_HOME_DONE_TIMEOUT_MS) {
     lmPoll();
     if (lmAbortRequested()) {
@@ -588,15 +569,21 @@ static bool lmguideHome() {
         (void)modbusWriteReg16(ASDA_REG_P5_007, 1000);
         return false;
       }
+      if (!lmPositionWithinTol(posNow, puuStart, PARAM_LM_HOME_TOLERANCE_MM)) {
+        sawLeave = true;
+      }
     }
     uint16_t dwo = 0;
     if (modbusReadReg16(ASDA_REG_P0_046, &dwo)) {
-      if ((dwo & ASDA_DO_BIT_HOME) && (dwo & ASDA_DO_BIT_ZSPD)) {
-        int32_t posEnd = 0;
-        if (modbusReadReg32(ASDA_REG_P5_016, &posEnd) &&
-            lmPositionWithinTol(posEnd, 0, PARAM_LM_HOME_TOLERANCE_MM)) {
-          gLmRt->lmguideHomed = true;
-          return true;
+      if ((dwo & ASDA_DO_BIT_HOME) == 0) sawHomeLow = true;
+      if (sawHomeLow || sawLeave) {
+        if ((dwo & ASDA_DO_BIT_HOME) && (dwo & ASDA_DO_BIT_ZSPD)) {
+          int32_t posEnd = 0;
+          if (modbusReadReg32(ASDA_REG_P5_016, &posEnd) &&
+              lmPositionWithinTol(posEnd, 0, PARAM_LM_HOME_TOLERANCE_MM)) {
+            gLmRt->lmguideHomed = true;
+            return true;
+          }
         }
       }
     }

@@ -1,0 +1,1584 @@
+﻿diff --git a/Class/error_codes.py b/Class/error_codes.py
+index 9e7f553..6161be4 100644
+--- a/Class/error_codes.py
++++ b/Class/error_codes.py
+@@ -45,7 +45,7 @@ CATALOG: dict[str, tuple[str, str]] = {
+     "E036": ("Motion", "Encoder fuera de tolerancia lado L."),
+     "E037": ("Motion", "Fallo al aplicar compensación."),
+     "E038": ("Motion", "Fallo durante la alimentación."),
+-    "E039": ("Motion", "Señal de seguridad activa."),
++    "E039": ("Motion", "Error de seguridad / Maquina apagada."),
+     "E040": ("Motion", "Sin respuesta de status."),
+     "E041": ("Motion", "No hay puerto seleccionado."),
+     "E042": ("Motion", "El puerto seleccionado no es el MCU Motion."),
+diff --git a/ERRORS.md b/ERRORS.md
+index 5bdd4c7..9ea2c71 100644
+--- a/ERRORS.md
++++ b/ERRORS.md
+@@ -50,7 +50,7 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
+ | E036 | Motion | Error | Encoder fuera de tolerancia lado L. | Verifica la medición del lado izquierdo y la longitud del modelo; solicita revisión si persiste. |
+ | E037 | Motion | Error | Fallo al aplicar compensación. | Verifica el ajuste de compensación del modelo; solicita revisión antes de repetir el movimiento. |
+ | E038 | Motion | Error | Fallo durante la alimentación. | Verifica el estado de alimentación y solicita revisión si no se identifica una causa específica. |
+-| E039 | Motion | Error | Señal de seguridad activa. | Identifica la condición de seguridad activa; no restablezcas ni reanudes hasta verificar que es seguro. |
++| E039 | Motion | Error | Error de seguridad / Maquina apagada. | Identifica la condición de seguridad activa; no restablezcas ni reanudes hasta verificar que es seguro. |
+ | E040 | Motion | Comunicación | Sin respuesta de status. | Abre Conexión y prueba el puerto de Motion; si no responde, solicita revisión. |
+ | E041 | Motion | Comunicación | No hay puerto seleccionado. | Abre Conexión, selecciona el puerto de Motion y pulsa Probar. |
+ | E042 | Motion | Comunicación | El puerto seleccionado no es el MCU Motion. | Abre Conexión, selecciona el puerto correcto de Motion y pulsa Probar. |
+diff --git a/app.py b/app.py
+index 91dc38c..8870c9e 100644
+--- a/app.py
++++ b/app.py
+@@ -1796,14 +1796,12 @@ def _run_sides() -> str:
+ 
+ 
+ def _purge_uses_both_sides() -> bool:
+-    """Purga/calibración de limpieza: ambos lados, aunque producción sea un solo lado.
++    """True solo cuando la purga debe operar L+R a la fuerza.
+ 
+-    Un lado inhabilitado (poco material) puede seguir con tubo; hay que poder
+-    alimentarlo y cortarlo al purgar.
++    Checklist dual sí. En producción de un solo lado, Alimentar/Continuar
++    siguen feed_sides / lados listos — no exigir L si solo R está activo.
++    La recuperación de material elige lados con selected_sides.
+     """
+-    rutina = str(_MACHINE_STATE.get("rutina") or "")
+-    if rutina in ("purga", "cal_feeder"):
+-        return True
+     return bool(_ROUTINE.get("checklist_dual"))
+ 
+ 
+@@ -1874,6 +1872,8 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
+         if body.get("on"):
+             return tune, ['{"op":"lmguide_servo_on"}']
+         return tune, ['{"op":"lmguide_servo_off"}']
++    if op == "lmguide_alarm_reset":
++        return tune, ['{"op":"lmguide_alarm_reset"}']
+     if op == "feeder_servo":
+         side = str(body.get("side") or "").strip().upper()
+         payload = {"op": "feeder_servo_on" if body.get("on") else "feeder_servo_off"}
+@@ -1974,7 +1974,7 @@ def _reply_wait_s(line: str) -> float:
+     if "release_part" in line:
+         return _MOTION_RELEASE_PART_TIMEOUT_S
+     if "motion_hw_init" in line:
+-        return 120.0  # acercamiento viaje + torque (MCU ≤ ~100 s)
++        return 120.0  # torque home en carrera larga (MCU ≤ 60 s + margen)
+     if "lmguide_home" in line:
+         return 120.0
+     if "lmguide_move" in line:
+@@ -2788,6 +2788,14 @@ def _serial_rx_flush(ser) -> None:
+         pass
+ 
+ 
++def _routine_stop_active() -> bool:
++    """True si Detener de rutina (purga/etc.) está pedido y el hilo sigue vivo."""
++    if not _ROUTINE["stop"].is_set():
++        return False
++    th = _ROUTINE.get("thread")
++    return th is not None and th.is_alive()
++
++
+ def _read_serial_line(
+     ser, timeout_s: float, carry: bytearray | None = None
+ ) -> str:
+@@ -2860,12 +2868,20 @@ def _read_lines_until_op(
+         return want_op in seen
+ 
+     while time.time() < deadline and len(out) < max_lines:
+-        if _cycle_should_abort():
++        # Ciclo abortado, o Detener de una rutina viva (purga): no esperar timeout.
++        # No usar un latch viejo de _ROUTINE["stop"] durante el ciclo de producción.
++        routine_stop = _routine_stop_active()
++        if _cycle_should_abort() or routine_stop:
+             if abort_drain_until <= 0.0:
+                 abort_drain_until = time.time() + 0.4
+             if time.time() >= abort_drain_until:
+                 break
+-        if inject is not None and not injected and not _cycle_should_abort():
++        if (
++            inject is not None
++            and not injected
++            and not _cycle_should_abort()
++            and not routine_stop
++        ):
+             with _motion_write_lock:
+                 extra = inject()
+                 if extra is not None:
+@@ -2912,6 +2928,10 @@ _PF_STABILIZE_TIMEOUT_S = 45.0
+ _PF_HOLGURA_WAIT_S = 20.0
+ _PF_SERIAL_REPLY_S = 6.0
+ _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
++_PF_LINK_CODES = frozenset({"E094", "E097"})
++# Tras el timeout del maestro (~4 s), exige varios polls seguidos antes de enclavar.
++_PF_LINK_MISS_NEED = 8  # × 0.2 s del watch ≈ 1.6 s extra
++_PF_LINK_MISS_STREAK = 0
+ # Fallas de campo: en Reset basta clear físico. Estabilizar es de Iniciar/Reanudar.
+ _PF_FIELD_FAULTS = frozenset({"E093", "E095", "E096", "E098", "E099", "E100"})
+ _PF_CYLINDER_CODES = frozenset({"E093", "E096"})
+@@ -3537,6 +3557,7 @@ def _prefeeder_prepare_operator_rearm(sides: str) -> tuple[bool, str]:
+             return False, "Espera a que el ciclo termine de ponerse en pausa."
+         if not _prefeeder_set_feed_lock(True, rearm_side="".join(targets)):
+             return False, "El PreAlimentador no confirmó el rearme."
++
+         def ready(st):
+             if st.get("feed_lock") is not True:
+                 return False
+@@ -3544,10 +3565,12 @@ def _prefeeder_prepare_operator_rearm(sides: str) -> tuple[bool, str]:
+                 isinstance(st.get(side), dict)
+                 and st[side].get("online") is True
+                 and st[side].get("standby") is False
+-                and st[side].get("manual_stopped") is False
+                 and st[side].get("moving") is False
+                 for side in targets
+             )
++
++        # No exigir manual_stopped=False aquí: tras Detener el esclavo puede
++        # tardar en reflejar el rearme y eso generaba falsos fallos al Iniciar.
+         if not _prefeeder_wait_control_status(ready, time.monotonic() + 2.0):
+             return False, "No se confirmó el rearme del PreAlimentador."
+         _PF_OPERATOR_STOP = False
+@@ -3690,15 +3713,60 @@ def _prefeeder_not_ready_message(status: dict | None) -> str:
+     return "PreAlimentador no confirmó listo."
+ 
+ 
+-def _prefeeder_stop_now() -> None:
+-    """Frena alimentación manual y bloquea de inmediato."""
++def _prefeeder_sides_from_fault_codes(codes) -> str:
++    """R|L|RL según códigos de falla PreFeeder. Desconocido → RL."""
++    bag = {str(c or "").strip().upper() for c in (codes or ())}
++    has_l = bool(bag & _PFEEDER_CODES_L)
++    has_r = bool(bag & _PFEEDER_CODES_R)
++    if has_l and has_r:
++        return "RL"
++    if has_l:
++        return "L"
++    if has_r:
++        return "R"
++    return "RL"
++
++
++def _prefeeder_halt_sides_for_context() -> str:
++    """Lados a frenar: si hay lado sano en recuperación material, solo el afectado."""
++    rec = _recovery_get()
++    if rec.get("kind") == "material" and rec.get("active"):
++        healthy = str(rec.get("healthy_side") or "").strip().upper()
++        bad = str(rec.get("side") or "").strip().upper()
++        if healthy in ("R", "L") and bad in ("R", "L"):
++            return bad
++        if healthy in ("R", "L") and bad == "RL":
++            return "R" if healthy == "L" else "L"
++    return "RL"
++
++
++def _prefeeder_stop_now(sides: str | None = None) -> None:
++    """Frena PreFeeder. sides R|L = solo ese lado; None/RL = ambos + feed_lock."""
+     if not _prefeeder_required():
+         return
++    raw = str(sides or "RL").strip().upper().replace(" ", "")
++    if raw in ("R", "L"):
++        targets = (raw,)
++        full = False
++    else:
++        targets = ("L", "R")
++        full = True
+     with _PF_MANUAL_HOLD_LOCK:
+-        _PF_MANUAL_HOLD.update(L=0.0, R=0.0)
+-    _prefeeder_set_force("L", False)
+-    _prefeeder_set_force("R", False)
+-    _prefeeder_set_feed_lock(True)
++        for s in targets:
++            _PF_MANUAL_HOLD[s] = 0.0
++    for s in targets:
++        _prefeeder_set_force(s, False)
++    if full:
++        _prefeeder_set_feed_lock(True)
++    else:
++        # Solo el lado malo: el sano puede seguir recuperándose / rearma.
++        try:
++            _send_prefeeder_serial(
++                [_compact({"op": "stop_feed", "side": targets[0]})],
++                deadline=time.monotonic() + 1.0,
++            )
++        except Exception:
++            pass
+     _prefeeder_refresh_cache()
+ 
+ 
+@@ -3719,7 +3787,12 @@ def _prefeeder_comm_active() -> bool:
+ 
+ 
+ def _prefeeder_fault_sig(st: dict | None) -> tuple[str, ...]:
+-    return tuple(sorted(_prefeeder_fault_codes_active(st)))
++    """Fallas de campo + sin enlace L/R (E094/E097). Sin maestro → vacío."""
++    if not st:
++        return ()
++    codes = set(_prefeeder_fault_codes_active(st))
++    codes.update(_prefeeder_side_link_codes(st))
++    return tuple(sorted(codes))
+ 
+ 
+ def _machine_fault_message(codes: tuple[str, ...]) -> tuple[str, str]:
+@@ -3812,6 +3885,73 @@ def _recovery_clear() -> None:
+     _material_rec_reset()
+ 
+ 
++def _recovery_codes_of(rec: dict | None = None) -> set[str]:
++    r = rec if rec is not None else _recovery_get()
++    probe = str(r.get("code") or "") + " " + str(r.get("mensaje") or "")
++    return set(error_codes.codes_from_text(probe) or [])
++
++
++def _recovery_is_holgura_limit(rec: dict | None = None) -> bool:
++    """E099/E100: solo recuperar holgura; no forzar láser+purga ni abortar lote."""
++    r = rec if rec is not None else _recovery_get()
++    if str(r.get("kind") or "") == "holgura":
++        return True
++    return bool(_recovery_codes_of(r) & _PF_HOLGURA_LIMIT_CODES)
++
++
++def _recovery_finish_holgura(*, keep: bool | None = None) -> tuple[bool, str]:
++    """Cierra E099/E100 con holgura OK: conserva el lote para Reanudar."""
++    global _pf_last_fault_sig, _PF_ERROR_LATCH
++    if _prefeeder_required():
++        for _ in range(8):
++            _prefeeder_clear_fault()
++            time.sleep(0.25)
++            st_pf = _prefeeder_refresh_cache()
++            if not _prefeeder_fault_codes_active(st_pf):
++                break
++        st = _PF_CACHED_STATUS
++        _pf_last_fault_sig = _prefeeder_fault_sig(st) if st else ()
++        _PF_ERROR_LATCH = False
++    with _STATE_LOCK:
++        _MACHINE_STATE["post_error_purga"] = False
++        _MACHINE_STATE["ciclo_error"] = ""
++    _recovery_clear()
++    keep_lot = bool(
++        keep
++        if keep is not None
++        else (
++            _MACHINE_STATE.get("ciclo_en_curso")
++            or _LOT.get("active")
++            or _LOT.get("tray_wait")
++        )
++    )
++    if keep_lot:
++        if _LOT.get("tray_wait"):
++            deposits = int(_LOT.get("deposits_per_tray") or 0)
++            _set_machine_ui(
++                estado="paused",
++                estado_label="Charola llena",
++                mensaje=(
++                    f"Charola llena — {deposits} ciclos. "
++                    "Vacía la charola y confirma."
++                ),
++                en_curso=True,
++                ciclo_error="",
++            )
++        else:
++            _rearm_piece("Holgura recuperada. Pulsa Reanudar.")
++    else:
++        _set_machine_ui(
++            estado="idle",
++            estado_label="En espera",
++            mensaje="Holgura recuperada. Listo para Iniciar.",
++            en_curso=False,
++            ciclo_error="",
++        )
++    _push_event("Holgura recuperada — sin abortar el lote.")
++    return True, "Holgura recuperada. Pulsa Reanudar."
++
++
+ def rec_kind() -> str:
+     return str(_recovery_get().get("kind") or "")
+ 
+@@ -4069,8 +4209,7 @@ def _sides_block_next_piece() -> bool:
+ 
+ def _valve_allowed_for_ready_sides(valve: str) -> str | None:
+     """None = omitir. Puede reducir cutters al lado listo."""
+-    # Checklist / purga de limpieza: ambos cortadores (no heredar un solo lado
+-    # de producción; el lado inhabilitado también debe poder vaciarse).
++    # Checklist dual / purga dual: ambos cortadores. Si no, solo lados listos.
+     if _MACHINE_STATE.get("rutina") == "checklist" or _purge_uses_both_sides():
+         ready = "LR"
+     else:
+@@ -4190,8 +4329,15 @@ def _material_in_pull_phase() -> bool:
+     return idx >= 3
+ 
+ 
+-def _material_block_next_feed() -> None:
+-    """No armar solape ni siguiente ciclo automático del lado afectado."""
++def _material_block_next_feed(*, keep_side: str = "") -> None:
++    """No armar solape del lado afectado. keep_side sano: deja que ese solape siga."""
++    keep = str(keep_side or "").strip().upper()
++    if keep in ("R", "L") and _OVERLAP.get("on") and not _OVERLAP.get("feed_done"):
++        ov = str(_OVERLAP.get("sides") or "").strip().upper()
++        # Solape solo del sano, o dual → reducir al sano; no matar su recuperación.
++        if ov == keep or ov in ("LR", "RL", ""):
++            _OVERLAP["sides"] = keep
++            return
+     if _OVERLAP.get("on") and not _OVERLAP.get("feed_done"):
+         _OVERLAP["feed_error"] = True
+         if not _OVERLAP.get("feed_error_name"):
+@@ -4466,7 +4612,17 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
+ 
+     code = _material_code_for_side(side_m)
+     msg = error_codes.format_message(code)
+-    _material_block_next_feed()
++    # Primero el lado sano: no matar su solape ni su PreFeeder.
++    if healthy and _LOT.get("active"):
++        _LOT["cycle_sides"] = healthy
++    _material_block_next_feed(keep_side=healthy)
++    if _prefeeder_required():
++        if healthy in ("R", "L") and side_m in ("R", "L"):
++            _prefeeder_stop_now(side_m)
++        elif healthy in ("R", "L") and side_m == "RL":
++            _prefeeder_stop_now("R" if healthy == "L" else "L")
++        elif not healthy:
++            _prefeeder_stop_now("RL")
+     clas = _material_compute_classifiable(side_m)
+     _MATERIAL_REC["classifiable"] = clas
+ 
+@@ -4501,8 +4657,6 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
+         return
+ 
+     # Terminar pieza sana y/o completar Pull (dimensionamiento) antes de la UI.
+-    if healthy and _LOT.get("active"):
+-        _LOT["cycle_sides"] = healthy
+     if healthy or _material_in_pull_phase():
+         _MATERIAL_REC["defer_finish"] = True
+         _MATERIAL_REC["hold_grippers"] = bool(
+@@ -4513,7 +4667,8 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
+                 _push_event(
+                     f"Material terminado en {_material_side_label(side_m)}. "
+                     f"Se completa la pieza del lado {healthy}; "
+-                    "pinzas quedan cerradas al depósito.",
++                    "pinzas quedan cerradas al depósito. "
++                    f"PreFeeder {healthy} sigue recuperándose.",
+                     "warn",
+                 )
+             else:
+@@ -4525,13 +4680,17 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
+         return
+ 
+     _MATERIAL_REC["defer_finish"] = False
+-    hold = bool(_gripper_holding())
++    hold = bool(_piece_held_in_grippers())
+     _MATERIAL_REC["hold_grippers"] = hold
+     try:
+         _send_motion_urgent(['{"op":"feeder_stop"}'])
+     except Exception:
+         pass
+-    _material_enter_ui(step="auto", healthy_completed=False)
++    # Último lado vacío con pieza en pinzas: Liberar obligatorio (no solo banner).
++    if hold:
++        _material_enter_ui(step="liberar", healthy_completed=False)
++    else:
++        _material_enter_ui(step="auto", healthy_completed=False)
+ 
+ 
+ def _material_check_during_cycle(step_id: str) -> bool:
+@@ -4581,8 +4740,87 @@ def _material_check_during_cycle(step_id: str) -> bool:
+     return False
+ 
+ 
++def _piece_held_in_grippers() -> bool:
++    """True si el software o el espejo PLC indican pieza retenida en pinzas."""
++    if _gripper_holding() or _MATERIAL_REC.get("hold_grippers"):
++        return True
++    with _PLC_MIRROR_LOCK:
++        return bool(_PLC_MIRROR.get("known") and _PLC_MIRROR.get("gripper"))
++
++
++def _material_force_liberar_if_held(*, side: str = "") -> bool:
++    """Si hay pieza en pinzas, fuerza Liberar (error). True si abrió esa UI."""
++    if not _piece_held_in_grippers():
++        return False
++    _MATERIAL_REC["hold_grippers"] = True
++    _MATERIAL_REC["defer_finish"] = False
++    _gripper_holding_set(True)
++    rec = _recovery_get()
++    side_m = str(
++        side or rec.get("side") or _LOT.get("cycle_sides") or _run_sides() or "R"
++    ).strip().upper()
++    if side_m in ("LR", "RL"):
++        side_m = "RL"
++    elif side_m not in ("R", "L"):
++        side_m = "R"
++    code = str(rec.get("code") or _material_code_for_side(side_m))
++    msg = str(rec.get("mensaje") or error_codes.format_message(code))
++    if not (rec.get("kind") == "material" and rec.get("active")):
++        _recovery_set(
++            active=True,
++            kind="material",
++            side=side_m,
++            origin="current",
++            code=code,
++            mensaje=msg,
++            healthy_side="",
++            healthy_completed=bool(rec.get("healthy_completed")),
++            classifiable=str(
++                rec.get("classifiable")
++                or _MATERIAL_REC.get("classifiable")
++                or _material_compute_classifiable(side_m)
++            ),
++            busy=False,
++        )
++    _material_enter_ui(
++        step="liberar",
++        healthy_completed=bool(_recovery_get().get("healthy_completed")),
++    )
++    _push_event(
++        "Pieza retenida en pinzas — usa Liberar piezas en el aviso.",
++        "warn",
++    )
++    return True
++
++
++def _pause_sin_material(mensaje: str, *, en_curso: bool | None = None) -> None:
++    """Pausa Sin material. Si hay pieza en pinzas, Liberar tiene prioridad."""
++    if _material_force_liberar_if_held():
++        return
++    keep = (
++        bool(en_curso)
++        if en_curso is not None
++        else bool(_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso"))
++    )
++    _set_machine_ui(
++        estado="paused",
++        estado_label="Sin material",
++        mensaje=str(mensaje or "Sin material"),
++        en_curso=keep,
++    )
++
++
+ def _material_on_deposit_hold() -> bool:
+     """Paso 7: True si hay que detener antes de abrir pinzas por material."""
++    if _piece_held_in_grippers() and (
++        (_recovery_get().get("kind") == "material" and _recovery_get().get("active"))
++        or _SIDE_READY.get("both_empty_lock")
++        or not _sides_ready_mask()
++    ):
++        # Último lado vacío con pieza sujeta: no abrir pinzas a ciegas.
++        if str(_recovery_get().get("origin") or "") != "overlap":
++            _MATERIAL_REC["hold_grippers"] = True
++            return True
+     rec = _recovery_get()
+     if rec.get("kind") != "material" or not rec.get("active"):
+         return False
+@@ -4600,6 +4838,10 @@ def _material_finish_at_deposit() -> None:
+     clas = _material_compute_classifiable(str(_recovery_get().get("side") or ""))
+     _MATERIAL_REC["classifiable"] = clas
+     _recovery_set(classifiable=clas)
++    if _piece_held_in_grippers():
++        _MATERIAL_REC["hold_grippers"] = True
++        _material_enter_ui(step="liberar", healthy_completed=True)
++        return
+     _material_enter_ui(step="auto", healthy_completed=True)
+ 
+ 
+@@ -4698,17 +4940,16 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
+ 
+ 
+ def _prefeeder_maybe_clear_idle_error() -> None:
+-    """Cilindro en idle: si ya cerró, quita el error de máquina (sin Reset/purga)."""
++    """Quita error de máquina sin Reset: cilindro cerrado, o E094/E097 ya recuperado."""
+     global _PF_ERROR_LATCH
+     with _STATE_LOCK:
+-        if (
++        working = (
+             _MACHINE_STATE.get("ciclo_en_curso")
+             or _MACHINE_STATE.get("estado") == "running"
+             or bool(_MACHINE_STATE.get("rutina"))
+             or _LOT.get("active")
+             or _LOT.get("tray_wait")
+-        ):
+-            return
++        )
+         code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+         rec = dict(_MACHINE_STATE.get("recovery") or {})
+         rec_code = str(rec.get("code") or "").strip()
+@@ -4719,20 +4960,35 @@ def _prefeeder_maybe_clear_idle_error() -> None:
+         codes = set(error_codes.codes_from_text(probe) or [])
+         if not codes and probe:
+             codes.add(probe.upper())
+-        # Solo auto-limpia fallas de cilindro; holgura/tensión siguen Reset.
+-        if not codes or not codes <= _PF_CYLINDER_CODES:
++        # Cilindro: solo en idle. Enlace L/R: también con lote pausado (corte corto).
++        link_only = bool(codes) and codes <= _PF_LINK_CODES
++        cyl_only = bool(codes) and codes <= _PF_CYLINDER_CODES
++        if link_only:
++            pass
++        elif cyl_only and not working:
++            pass
++        else:
+             return
+         _MACHINE_STATE["ciclo_error"] = ""
+         _MACHINE_STATE["post_error_purga"] = False
+-        _MACHINE_STATE["estado"] = "idle"
+-        _MACHINE_STATE["estado_label"] = "En espera"
+-        _MACHINE_STATE["mensaje"] = ""
++        keep = bool(
++            _MACHINE_STATE.get("ciclo_en_curso")
++            or _LOT.get("active")
++            or _LOT.get("tray_wait")
++        )
++        _MACHINE_STATE["estado"] = "paused" if keep else "idle"
++        _MACHINE_STATE["estado_label"] = "En pausa" if keep else "En espera"
++        _MACHINE_STATE["mensaje"] = (
++            "Enlace PreAlimentador recuperado. Pulsa Iniciar o Reanudar."
++            if link_only and keep
++            else ""
++        )
+         _MACHINE_STATE["recovery"] = _recovery_blank()
+     _PF_ERROR_LATCH = False
+     _andon_publish_from_state()
+ 
+ 
+-def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
++def _prefeeder_raise_fault(sig: tuple[str, ...], status: dict | None = None) -> None:
+     if not sig:
+         return
+     # Relleno manual (force_feed): no enclavar HMI por cilindro abierto a propósito.
+@@ -4741,6 +4997,9 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
+             if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
+                 return
+     primary, msg = _machine_fault_message(sig)
++    # Badge Conexión = maestro. E094/E097 son esclavos; no pintan el maestro en error.
++    if set(sig) & {"E090", "E091", "E092"}:
++        _prefeeder_mark_com_result(False, msg)
+     with _STATE_LOCK:
+         existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+         in_error = _MACHINE_STATE.get("estado") == "error"
+@@ -4756,9 +5015,9 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
+             or _MACHINE_STATE.get("estado") == "running"
+             or bool(_MACHINE_STATE.get("rutina"))
+         )
+-    # Bloquear alimentación al fallar (también en idle).
++    # Solo el lado con falla: el otro puede seguir recuperándose.
+     if _prefeeder_required():
+-        _prefeeder_stop_now()
++        _prefeeder_stop_now(_prefeeder_sides_from_fault_codes(sig))
+     if active:
+         _cycle_fail(primary, mensaje=msg)
+         return
+@@ -4799,8 +5058,20 @@ def _prefeeder_drain_pf_fault_lines() -> None:
+         pass
+ 
+ 
++def _prefeeder_link_alarm_on() -> bool:
++    """E094/E097 solo con ciclo, lote o rutina. En idle no enclavar cortes cortos."""
++    with _STATE_LOCK:
++        return (
++            bool(_MACHINE_STATE.get("ciclo_en_curso"))
++            or _MACHINE_STATE.get("estado") == "running"
++            or bool(_MACHINE_STATE.get("rutina"))
++            or bool(_LOT.get("active"))
++            or bool(_LOT.get("tray_wait"))
++        )
++
++
+ def _prefeeder_watch_once() -> None:
+-    global _pf_last_fault_sig, _PF_ERROR_LATCH
++    global _pf_last_fault_sig, _PF_ERROR_LATCH, _PF_LINK_MISS_STREAK
+     # Un solo hilo a la vez: evita doble evento (watch loop + /api/state).
+     if not _PF_WATCH_LOCK.acquire(blocking=False):
+         return
+@@ -4808,24 +5079,49 @@ def _prefeeder_watch_once() -> None:
+         if not _serial_port("prefeeder"):
+             _pf_last_fault_sig = ()
+             _PF_ERROR_LATCH = False
++            _PF_LINK_MISS_STREAK = 0
+             return
+         st = _prefeeder_refresh_cache()
+         _prefeeder_drain_pf_fault_lines()
+         if not st:
+             return
+         sig = _prefeeder_fault_sig(st)
++        link_now = tuple(c for c in sig if c in _PF_LINK_CODES)
++        field_sig = tuple(c for c in sig if c not in _PF_LINK_CODES)
++        if not _prefeeder_link_alarm_on():
++            # Idle: ignora E094/E097; si ya estaban enclavados y el enlace volvió, limpia.
++            _PF_LINK_MISS_STREAK = 0
++            sig = field_sig
++        elif link_now:
++            _PF_LINK_MISS_STREAK += 1
++            if _PF_LINK_MISS_STREAK < _PF_LINK_MISS_NEED:
++                sig = field_sig
++            else:
++                sig = tuple(sorted(set(field_sig) | set(link_now)))
++        else:
++            _PF_LINK_MISS_STREAK = 0
++            sig = field_sig
+         with _STATE_LOCK:
+             in_error = _MACHINE_STATE.get("estado") == "error"
+             had_code = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
+-            rec_active = bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
+-            rec_code = str(
+-                ((_MACHINE_STATE.get("recovery") or {}).get("code") or "")
+-            ).strip()
++            rec = dict(_MACHINE_STATE.get("recovery") or {})
++            rec_active = bool(rec.get("active"))
++            rec_code = str(rec.get("code") or "").strip()
++            rec_step = str(rec.get("step") or "").strip()
++        # Tras Reset, la recuperación (piezas/purga) no debe re-enclavar la misma
++        # holgura E099/E100: deja completar Confirmar sensores y la purga.
++        same_holgura_recovery = bool(
++            rec_active
++            and rec_step in ("piezas", "manguera", "purga", "purga_error")
++            and rec_code in _PF_HOLGURA_LIMIT_CODES
++            and set(sig) <= _PF_HOLGURA_LIMIT_CODES
++            and bool(set(sig) & {rec_code})
++        )
+         if sig != _pf_last_fault_sig:
+-            if sig:
++            if sig and not same_holgura_recovery:
+                 _PF_ERROR_LATCH = True
+-                _prefeeder_raise_fault(sig)
+-            else:
++                _prefeeder_raise_fault(sig, status=st)
++            elif not sig:
+                 _PF_ERROR_LATCH = False
+                 if in_error or had_code or rec_active:
+                     _prefeeder_maybe_clear_idle_error()
+@@ -4833,12 +5129,12 @@ def _prefeeder_watch_once() -> None:
+         elif sig and not in_error and not had_code and not rec_active:
+             # Fault vigente sin error de máquina (p. ej. limpiaron UI a mano).
+             _PF_ERROR_LATCH = True
+-            _prefeeder_raise_fault(sig)
++            _prefeeder_raise_fault(sig, status=st)
+         elif (
+             not sig
+             and (in_error or had_code or (rec_active and rec_code))
+         ):
+-            # Falla física ya no reportada: limpia idle (cilindro) si aplica.
++            # Falla física / enlace ya no reportada: limpia si aplica.
+             _prefeeder_maybe_clear_idle_error()
+     finally:
+         _PF_WATCH_LOCK.release()
+@@ -5008,11 +5304,15 @@ def _prefeeder_lock_after_cycle_async() -> None:
+     _prefeeder_process_halt_async()
+ 
+ 
+-def _prefeeder_process_halt(*, stabilize: bool = True) -> None:
+-    """Bloquea alimentación; opcionalmente corre estabilización (misma lógica que Iniciar)."""
++def _prefeeder_process_halt(*, stabilize: bool = True, sides: str | None = None) -> None:
++    """Bloquea alimentación; opcionalmente estabiliza. sides R|L limita el paro."""
+     if not _prefeeder_required():
+         return
+-    _prefeeder_stop_now()
++    halt = str(sides or "RL").strip().upper() or "RL"
++    _prefeeder_stop_now(halt)
++    # Paro parcial (lado sano vivo): no enclavar feed_lock global ni estabilizar ambos.
++    if halt in ("R", "L"):
++        return
+     if not stabilize or _PF_OPERATOR_STOP:
+         return
+     st = _PF_CACHED_STATUS
+@@ -5025,9 +5325,13 @@ def _prefeeder_process_halt(*, stabilize: bool = True) -> None:
+         _push_event(msg, "error" if codes else "info")
+ 
+ 
+-def _prefeeder_process_halt_async(*, stabilize: bool = True) -> None:
++def _prefeeder_process_halt_async(
++    *, stabilize: bool = True, sides: str | None = None
++) -> None:
+     threading.Thread(
+-        target=_prefeeder_process_halt, kwargs={"stabilize": stabilize}, daemon=True
++        target=_prefeeder_process_halt,
++        kwargs={"stabilize": stabilize, "sides": sides},
++        daemon=True,
+     ).start()
+ 
+ 
+@@ -6762,7 +7066,7 @@ def _andon_publish_from_state() -> None:
+                 and msg.get("state") == desired
+             ):
+                 accepted = True
+-                # El MCU limpia mute al cambiar de estado; espejar en HMI.
++                # Mute persiste en el MCU; espejar valor actual en HMI.
+                 if "buzzer_muted" in msg:
+                     reply_muted = bool(msg.get("buzzer_muted"))
+                 break
+@@ -6785,8 +7089,6 @@ def _andon_call_toggle(name: str) -> str:
+         cur = str(_MACHINE_STATE.get("andon_call") or "")
+         nxt = "" if cur == name else name
+         _MACHINE_STATE["andon_call"] = nxt
+-        # Cambio de llamada: el buzzer puede sonar de nuevo hasta un mute nuevo.
+-        _MACHINE_STATE["andon_buzzer_muted"] = False
+     # Fuerza reenvío aunque el estado torre coincida con un intento fallido previo.
+     global _andon_state_sent, _andon_attempted
+     with _andon_serial_lock:
+@@ -7340,16 +7642,16 @@ def _sent_ok(sent: dict, fallback: str) -> bool:
+ 
+ def _cycle_enter_step(step_id: str, step_index: int) -> None:
+     labels = {
+-        "1": ("running", "Ciclo en marcha", "Secuencia automática iniciada."),
+-        "2": ("running", "Ciclo en marcha", "Activando holder y encoder."),
+-        "3": ("running", "Ciclo en marcha", "Alimentación L/R — láser."),
+-        "4": ("running", "Ciclo en marcha", "Pinzas y antes de jalar."),
+-        "5": ("running", "Ciclo en marcha", "LM Guide hacia corte."),
+-        "6": ("running", "Ciclo en marcha", "Corte neumático R/L."),
+-        "7": ("running", "Ciclo en marcha", "Descarga de pieza."),
+-        "8": ("running", "Ciclo en marcha", "Regreso a home y blower."),
++        "1": ("running", "En proceso", "Secuencia automática iniciada."),
++        "2": ("running", "En proceso", "Activando holder y encoder."),
++        "3": ("running", "En proceso", "Alimentación L/R — láser."),
++        "4": ("running", "En proceso", "Pinzas y antes de jalar."),
++        "5": ("running", "En proceso", "LM Guide hacia corte."),
++        "6": ("running", "En proceso", "Corte neumático R/L."),
++        "7": ("running", "En proceso", "Descarga de pieza."),
++        "8": ("running", "En proceso", "Regreso a home y blower."),
+     }
+-    estado, elabel, msg = labels.get(step_id, ("running", "Ciclo en marcha", step_id))
++    estado, elabel, msg = labels.get(step_id, ("running", "En proceso", step_id))
+     msg = _cycle_piece_prefix() + msg
+     global _STEP4_CLOSES
+     if step_id == "4" and _STEP4_CLOSES:
+@@ -7449,7 +7751,14 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
+         _MACHINE_STATE.get("ciclo_en_curso")
+         or _MACHINE_STATE.get("estado") in ("running", "error")
+     ):
+-        _prefeeder_process_halt_async()
++        # Falla de un solo lado / material con sano: no tumbar el PreFeeder bueno.
++        halt_sides = _prefeeder_halt_sides_for_context()
++        codes = tuple(error_codes.codes_from_text(code) or [code])
++        if halt_sides == "RL":
++            pf_sides = _prefeeder_sides_from_fault_codes(codes)
++            if pf_sides in ("R", "L"):
++                halt_sides = pf_sides
++        _prefeeder_process_halt_async(sides=halt_sides)
+ 
+ 
+ def _cycle_latch_reset() -> None:
+@@ -7897,12 +8206,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
+                 )
+             else:
+                 msg = "Se requiere material en ambos lados"
+-            _set_machine_ui(
+-                estado="paused",
+-                estado_label="Sin material",
+-                mensaje=msg,
+-                en_curso=bool(_LOT.get("active")),
+-            )
++            _pause_sin_material(msg, en_curso=bool(_LOT.get("active")))
+             return False
+         use_edge = bool(_FEED_EDGE_NEXT)
+         _FEED_EDGE_NEXT = False
+@@ -8170,14 +8474,18 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
+             return False
+         _overlap_try_start_feed()
+         _overlap_poll_feed(0.05)
+-        # Error en el tramo con pieza sujeta: no abrir pinzas (retención).
+-        if _cycle_should_abort():
+-            return False
+         # Material ausente: depósito listo, pinzas cerradas hasta Liberar del operador.
++        # Antes que abort genérico: no dejar pieza atrapada solo con «Sin material».
+         if _material_on_deposit_hold():
+             _CYCLE_LATCH["discharge_done"] = True
+             _material_finish_at_deposit()
+             return False
++        # Error en el tramo con pieza sujeta: no abrir pinzas (retención).
++        if _cycle_should_abort():
++            if _piece_held_in_grippers():
++                _CYCLE_LATCH["discharge_done"] = True
++                _material_force_liberar_if_held()
++            return False
+         # Abrir pinzas + conteo UI en paralelo; no esperar settle/ack para el paso 8.
+         if not _cycle_gripper_off_overlap_wait(params):
+             return False
+@@ -8957,7 +9265,7 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
+     sync_piece = int(_LOT["cycles_done"]) + 2
+     _set_machine_ui(
+         estado="running",
+-        estado_label="Ciclo en marcha",
++        estado_label="En proceso",
+         mensaje=(
+             _cycle_piece_prefix()
+             + f"Pieza {nxt} de {total}: sync ReleasePart∩Feed (paso 3 en paralelo)…"
+@@ -9110,7 +9418,7 @@ def _home_after_tray() -> bool:
+     _LOT["home_before"] = False
+     _set_machine_ui(
+         estado="running",
+-        estado_label="Ciclo en marcha",
++        estado_label="En proceso",
+         mensaje="Charola vacía. Regresando el eje a cero.",
+         en_curso=True,
+     )
+@@ -9170,7 +9478,7 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
+         # carrera tras un abort, no se debe tratar el corte como offset relativo.
+         _set_machine_ui(
+             estado="running",
+-            estado_label="Ciclo en marcha",
++            estado_label="En proceso",
+             mensaje=_cycle_piece_prefix() + "LM Guide a home (absoluto).",
+             en_curso=True,
+             step_id="1",
+@@ -9260,7 +9568,7 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
+                     tiempo_corriendo_s=pause_elapsed,
+                 )
+                 _push_event(event, "warn")
+-                _prefeeder_process_halt_async()
++                _prefeeder_process_halt_async(sides=_prefeeder_halt_sides_for_context())
+                 return False
+             # Pausa normal tras el paso 8: dejar el flag; el worker pausa
+             # entre piezas (antes se limpiaba y el lote seguía).
+@@ -9306,7 +9614,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
+                     "AMBOS",
+                 )
+                 _set_machine_ui(
+-                    estado_label="Ciclo en marcha",
++                    estado_label="En proceso",
+                     mensaje="Purga inicial…",
+                 )
+                 ok_purge = _auto_purge_core(dual=dual)
+@@ -9333,7 +9641,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
+                     estado_label=(
+                         "Paso a paso"
+                         if _CYCLE_CTRL.get("step_mode")
+-                        else "Ciclo en marcha"
++                        else "En proceso"
+                     ),
+                     mensaje="Secuencia automática iniciada.",
+                 )
+@@ -9371,12 +9679,22 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
+                 # Si queda un lado sano esperando al pendiente, no bloquearlo.
+                 if (not _SIDE_READY.get("R")) and (not _SIDE_READY.get("L")):
+                     _SIDE_READY["both_empty_lock"] = True
++                msg = (
++                    "Se requiere material en ambos lados"
++                    if not _sides_ready_mask()
++                    else "Esperando material del lado pendiente"
++                )
++                # Pieza aún en pinzas: Liberar, no un banner «Sin material» muerto.
++                if _material_force_liberar_if_held():
++                    _set_machine_ui(
++                        progreso_pct=_lot_progress_pct(0),
++                        tiempo_ciclo_s=round(_LAST_PIECE_S, 1),
++                    )
++                    return
+                 _set_machine_ui(
+                     estado="paused",
+                     estado_label="Sin material",
+-                    mensaje="Se requiere material en ambos lados"
+-                    if not _sides_ready_mask()
+-                    else "Esperando material del lado pendiente",
++                    mensaje=msg,
+                     en_curso=True,
+                     progreso_pct=_lot_progress_pct(0),
+                     tiempo_ciclo_s=round(_LAST_PIECE_S, 1),
+@@ -9403,7 +9721,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
+                     ui_kw["estado_label"] = (
+                         "Paso a paso"
+                         if _CYCLE_CTRL.get("step_mode")
+-                        else "Ciclo en marcha"
++                        else "En proceso"
+                     )
+             _set_machine_ui(**ui_kw)
+             if _lot_targets_met():
+@@ -9457,7 +9775,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
+                     paralelo_id="",
+                 )
+                 _push_event("Pausa — pieza completada.", "warn")
+-                _prefeeder_process_halt_async()
++                _prefeeder_process_halt_async(sides=_prefeeder_halt_sides_for_context())
+                 return
+             catchup_now = _lot_catchup_side()
+             if catchup_now:
+@@ -9561,10 +9879,11 @@ def _cycle_start(
+     mat_on = _material_motion_sides_on()
+     conf = str(confirm_single_side or "").strip().upper()
+     if mat_on == "":
+-        _set_machine_ui(
+-            estado="paused" if (_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso")) else "idle",
+-            estado_label="Sin material",
+-            mensaje="Sin material",
++        if _material_force_liberar_if_held():
++            return False, "Pieza retenida en pinzas. Usa Liberar piezas."
++        _pause_sin_material(
++            "Sin material",
++            en_curso=bool(_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso")),
+         )
+         return False, "Sin material"
+     if mat_on in ("R", "L"):
+@@ -9729,7 +10048,7 @@ def _cycle_start(
+             event_msg = "Prueba paso a paso iniciada."
+         else:
+             ui_estado = "running"
+-            ui_label = "Ciclo en marcha"
++            ui_label = "En proceso"
+             ui_msg = "Secuencia automática iniciada."
+             event_msg = None
+         est0 = None
+@@ -9781,7 +10100,7 @@ def _cycle_pause() -> None:
+     _CYCLE_CTRL["pause_after_step"].set()
+     _set_machine_ui(
+         estado="running",
+-        estado_label="Paso a paso" if _CYCLE_CTRL.get("step_mode") else "Ciclo en marcha",
++        estado_label="Paso a paso" if _CYCLE_CTRL.get("step_mode") else "En proceso",
+         mensaje="Pausa solicitada. Terminando el paso en curso…",
+     )
+     _push_event("Pausa solicitada — se detendrá al completar el paso.", "warn")
+@@ -9817,7 +10136,9 @@ def _cycle_resume(
+     mat_on = _material_motion_sides_on()
+     conf = str(confirm_single_side or "").strip().upper()
+     if mat_on == "":
+-        _set_machine_ui(estado_label="Sin material", mensaje="Sin material")
++        if _material_force_liberar_if_held():
++            return False, "Pieza retenida en pinzas. Usa Liberar piezas."
++        _pause_sin_material("Sin material")
+         return False, "Sin material"
+     if mat_on in ("R", "L") and conf not in (mat_on, "OK", "1", "YES", "SI", "SÍ"):
+         # Si el lote ya está en un solo lado listo y coincide, no preguntar de nuevo.
+@@ -9935,7 +10256,7 @@ def _cycle_resume_banner(idx: int, step_mode: bool) -> None:
+     else:
+         _set_machine_ui(
+             estado="running",
+-            estado_label="Ciclo en marcha",
++            estado_label="En proceso",
+             mensaje="Reanudando secuencia.",
+             en_curso=True,
+             publish_andon=False,
+@@ -9993,7 +10314,7 @@ def _charola_vacia(_data=None) -> tuple[bool, str]:
+         _cycle_latch_reset()
+         _set_machine_ui(
+             estado="running",
+-            estado_label="Ciclo en marcha",
++            estado_label="En proceso",
+             mensaje="Charola vacía. Regresando el eje a cero.",
+             en_curso=True,
+         )
+@@ -10161,11 +10482,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
+             _set_machine_ui(estado="paused", estado_label="Recuperación", ciclo_error="")
+             return True, "Sigue la recuperación de material."
+         return False, "Usa las acciones del aviso de recuperación de material."
+-    # Holgura: Confirmar = Reset; exige sensores OK en R/L antes de avanzar.
+-    if rec_now.get("kind") == "holgura":
+-        ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
+-        if not ok_h:
+-            return False, err_h
+     def _keep_lot() -> bool:
+         return bool(
+             _MACHINE_STATE.get("ciclo_en_curso")
+@@ -10173,6 +10489,14 @@ def _cycle_reset_error() -> tuple[bool, str]:
+             or _LOT.get("tray_wait")
+         )
+ 
++    # Holgura E099/E100: Confirmar con holgura OK cierra el error y conserva el lote.
++    # No entra a láser+purga (eso obligaba a Detener/abortar para salir).
++    if _recovery_is_holgura_limit(rec_now):
++        ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
++        if not ok_h:
++            return False, err_h
++        return _recovery_finish_holgura(keep=_keep_lot())
++
+     def _finish_reset_to_purge(keep: bool) -> tuple[bool, str]:
+         # Ruta especial: tras Reset la purga es obligatoria antes de Reanudar/Start.
+         # El reset PLC apaga válvulas lógicas: libera holder/pinzas (suelta la pieza).
+@@ -10903,15 +11227,20 @@ def _feeder_test(side: str, tune: dict) -> dict:
+ 
+ 
+ def _purge_feed_side() -> str | None:
+-    """Lado de purga. None = ambos.
++    """Lado de purga. None = ambos (LR).
+ 
+-    En purga de limpieza no se limita a SIDE_READY de producción: el lado
+-    inhabilitado también debe poder vaciarse.
++    Respeta feed_sides / lados listos. Checklist dual fuerza ambos.
+     """
+     if _purge_uses_both_sides():
+         return None
+     sides = _run_sides()
+-    return sides if sides in ("R", "L") else None
++    if sides in ("R", "L"):
++        return sides
++    if sides in ("LR", "RL"):
++        return None
++    # Sin máscara de listos: usar el parámetro de producción.
++    fs = _feed_sides_of(_load_cycle_params())
++    return fs if fs in ("R", "L") else None
+ 
+ 
+ def _purga_sides_mask() -> str:
+@@ -11798,7 +12127,7 @@ def _motion_hw_init_fail_message(sent: dict) -> str:
+     if isinstance(reply, dict) and reply.get("ok") is False:
+         err = str(reply.get("error") or "").strip().lower()
+         if err == "safety":
+-            return "Seguridad activa. Libérala y vuelve a Iniciar servos."
++            return "Error de seguridad / Maquina apagada."
+         if err == "feeder_init":
+             return "Los alimentadores CAN no quedaron listos. Reintenta Iniciar servos."
+         if err in ("lmguide_init", "lmguide_home"):
+@@ -11847,7 +12176,7 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
+         st = _PF_CACHED_STATUS
+         sig = _prefeeder_fault_sig(st) if st else ()
+         if sig:
+-            _prefeeder_raise_fault(sig)
++            _prefeeder_raise_fault(sig, status=st)
+         else:
+             codes = _prefeeder_not_ready_codes(st)
+             if codes:
+@@ -12018,9 +12347,20 @@ def _checklist_com_probe_one(which: str) -> dict:
+             if info.get("watched") and not info.get("online")
+         ]
+         if offline:
+-            msg = f"Maestro en {port}; sin enlace lado {'/'.join(offline)}."
++            link_codes = [
++                "E094" if side == "L" else "E097"
++                for side in offline
++                if side in ("L", "R")
++            ]
++            if len(offline) >= 2:
++                err = "PreAlimentador: el maestro no ve a los esclavos " + "/".join(offline) + "."
++            else:
++                err = "PreAlimentador: el esclavo " + offline[0] + " no tiene enlace."
+             try:
+-                _set_module_online(which, ok=False, message=msg)
++                # El maestro contestó. La tarjeta de Conexión no se marca como fallo del maestro.
++                _set_module_online(
++                    which, ok=True, message=f"Maestro en {port} en línea."
++                )
+             except OSError:
+                 pass
+             return {
+@@ -12028,7 +12368,8 @@ def _checklist_com_probe_one(which: str) -> dict:
+                 "ok": False,
+                 "skipped": False,
+                 "port": port,
+-                "message": msg,
++                "message": err,
++                "code": link_codes[0] if link_codes else "E092",
+                 "master_ok": True,
+                 "sides": sides,
+             }
+@@ -12118,24 +12459,47 @@ def _checklist_com_probar(_data=None) -> tuple[bool, str]:
+     if blocked:
+         return False, blocked
+     results = {}
+-    labels = {
+-        "motion": "Motion",
+-        "plc": "PLC",
+-        "andon": "Andon",
+-        "prefeeder": "Prealimentador R/L",
+-    }
+     for which in ("motion", "plc", "andon", "prefeeder"):
+         results[which] = _checklist_com_probe_one(which)
+-    failed = []
+-    for which, label in labels.items():
++    fail_codes: list[str] = []
++    for which in ("motion", "plc", "andon", "prefeeder"):
+         item = results.get(which) or {}
+         if item.get("ok") or item.get("skipped"):
+             continue
+-        failed.append(label)
+-    com_ok = not failed
++        code = str(item.get("code") or "").strip().upper()
++        if code:
++            fail_codes.append(code)
++        fail_codes.extend(error_codes.codes_from_text(item.get("message") or ""))
++        # Prefeeder: si fallan L y R, el probe ya trae ambos en message.
++        if which == "prefeeder":
++            sides = item.get("sides") or {}
++            for side, info in sides.items():
++                if not isinstance(info, dict) or not info.get("watched"):
++                    continue
++                if info.get("online"):
++                    continue
++                fail_codes.append("E094" if side == "L" else "E097")
++    # Únicos en orden.
++    ordered: list[str] = []
++    seen: set[str] = set()
++    for code in fail_codes:
++        c = str(code or "").strip().upper()
++        if not c or c in seen:
++            continue
++        seen.add(c)
++        ordered.append(c)
++    com_ok = not ordered
+     _checklist_update(com_results=results, com_ok=com_ok, hw_init_ok=False)
+     if not com_ok:
+-        return False, "COM con fallas. Revisa " + ", ".join(failed) + "."
++        pf = results.get("prefeeder") or {}
++        pf_msg = str(pf.get("message") or "").strip()
++        pf_names = "maestro" in pf_msg.lower() or "esclavo" in pf_msg.lower()
++        others = [c for c in ordered if c not in ("E094", "E097")]
++        if pf_msg and pf_names and not pf.get("ok"):
++            if others:
++                return False, pf_msg + " " + error_codes.format_messages(others)
++            return False, pf_msg
++        return False, error_codes.format_messages(ordered)
+     _push_event("Checklist: prueba de COM correcta.")
+     return True, "COM correctos."
+ 
+@@ -12538,7 +12902,7 @@ def _checklist_actuadores_continuar(data=None) -> tuple[bool, str]:
+ def _checklist_home_run() -> None:
+     """Legado: referencia LM aislada (ya cubierta por motion_hw_init en paso 2)."""
+     _set_routine_ui(rutina="checklist", mensaje="Buscando la referencia mecánica del eje.")
+-    # Acercamiento viaje + torque: mismo presupuesto que motion_hw_init.
++    # Torque home (tope = carrera útil): mismo presupuesto que motion_hw_init.
+     sent = _cycle_motion_send({"op": "lmguide_home"}, timeout_s=120.0)
+     if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(sent, "lmguide_home"):
+         _set_routine_ui(rutina="", mensaje="La referencia del eje no se completó.")
+@@ -12881,6 +13245,12 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
+         )
+     if rec.get("step") not in ("piezas", "error"):
+         return False, "Primero limpia el error con Reset."
++    # Si quedó atrapado en paso 2 tras un E099/E100 viejo: cerrar sin purga ni abort.
++    if rec.get("step") == "piezas" and _recovery_is_holgura_limit(rec):
++        ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
++        if not ok_h:
++            return False, err_h
++        return _recovery_finish_holgura()
+     if _MACHINE_STATE.get("estado") == "error" or _MACHINE_STATE.get("ciclo_error"):
+         return False, "Todavía hay un error activo. Pulsa Reset."
+     if rec.get("step") == "error":
+@@ -14303,17 +14673,19 @@ def motion_cmd():
+             _actuators_set("online")
+         elif command_ok is False:
+             _actuators_set("offline")
+-    return jsonify(
+-        {
+-            "ok": True,
+-            "op": op,
+-            "tune": tune,
+-            "lines": lines,
+-            "command_ok": command_ok,
+-            **_motion_scale(tune),
+-            **sent,
+-        }
+-    )
++    body_out = {
++        "ok": True,
++        "op": op,
++        "tune": tune,
++        "lines": lines,
++        "command_ok": command_ok,
++        **_motion_scale(tune),
++        **sent,
++    }
++    if op == "motion_hw_init" and command_ok is False:
++        sent["last_payload"] = {"op": "motion_hw_init"}
++        body_out["error"] = _motion_hw_init_fail_message(sent)
++    return jsonify(body_out)
+ 
+ 
+ @app.route("/api/motion/data", methods=["GET", "POST"])
+diff --git a/static/js/main.js b/static/js/main.js
+index 5671d46..1069c2f 100644
+--- a/static/js/main.js
++++ b/static/js/main.js
+@@ -947,14 +947,15 @@
+     const loteTerminado = !!state.lote_terminado;
+     if (state.rutina_manos) bannerEstado = "stopped";
+     else if (state.rutina) bannerEstado = "manual";
+-    else if (recoveryErrorActive || estado === "error") bannerEstado = "error";
++    else if (recoveryErrorActive || estado === "error" || !!state.ciclo_error)
++      bannerEstado = "error";
+     else if (loteTerminado) bannerEstado = "done";
+     else if (checklistBanner) bannerEstado = "warning";
+     els.statusBanner.className =
+       "status-banner status-banner--full " +
+       (bannerClassByEstado[bannerEstado] || bannerClassByEstado.idle);
+     const showErrorLine =
+-      recoveryErrorActive || estado === "error";
++      recoveryErrorActive || estado === "error" || !!state.ciclo_error;
+     if (showErrorLine) {
+       const errCode = recNow.code || state.ciclo_error || "";
+       const errMsg = recNow.mensaje || state.mensaje || "";
+@@ -965,7 +966,34 @@
+     } else if (checklistBanner) {
+       els.statusBannerLabel.textContent = "Revisión de arranque pendiente";
+     } else {
+-      els.statusBannerLabel.textContent = state.estado_label || "En espera";
++      // Ciclo/lote: solo el estado (En proceso, pausa, etc.). Sin detalle de paso.
++      const busy =
++        !!state.ciclo_en_curso ||
++        estado === "running" ||
++        !!state.lote_activo ||
++        !!state.charola_llena;
++      // Rechazo de Iniciar/COM sin latch: no dejar solo «En espera».
++      const looseMsg = String(state.mensaje || "").trim();
++      const looseCodes = looseMsg.match(/\bE\d{3}\b/i);
++      if (busy) {
++        els.statusBannerLabel.textContent =
++          state.estado_label || "En proceso";
++      } else if (looseCodes) {
++        const parsed = parseRecoveryError(looseCodes[0].toUpperCase(), looseMsg);
++        els.statusBannerLabel.textContent = formatErrorStandard(
++          parsed,
++          looseCodes[0].toUpperCase()
++        );
++        els.statusBanner.className =
++          "status-banner status-banner--full " + bannerClassByEstado.error;
++      } else if (looseMsg) {
++        els.statusBannerLabel.textContent = looseMsg;
++        els.statusBanner.className =
++          "status-banner status-banner--full " +
++          (bannerClassByEstado.warning || bannerClassByEstado.error);
++      } else {
++        els.statusBannerLabel.textContent = state.estado_label || "En espera";
++      }
+     }
+     // Detalle: sin duplicar poco material / catch-up (van solo en statusBannerLowMat).
+     // Durante recuperación: solo el error en el label + botón Abrir.
+@@ -1690,10 +1718,28 @@
+       readSensorValue(recoveryMotionReading, "L", "laser") === false;
+   }
+ 
++  function seedRecoveryMotionReading() {
++    if (
++      recoveryMotionReading &&
++      Date.now() - recoveryMotionReading.at < SENSOR_MAX_AGE_MS
++    ) {
++      return;
++    }
++    if (lastMotionSnap && lastMotionSnap.encoder) {
++      recoveryMotionReading = {
++        at: Date.now(),
++        encoder: lastMotionSnap.encoder,
++      };
++    }
++  }
++
+   async function pollRecoverySensors() {
+     if (!els.recoveryModal || els.recoveryModal.hidden) return;
+     const currentMode = String(els.recoveryModal.dataset.sensorMode || "");
+-    if (currentMode === "laser") syncRecoveryLaserReading();
++    if (currentMode === "laser") {
++      seedRecoveryMotionReading();
++      syncRecoveryLaserReading();
++    }
+     if (currentMode === "material") syncRecoveryMaterialReading();
+     if (recoveryPollBusy) return;
+     recoveryPollBusy = true;
+@@ -1707,7 +1753,10 @@
+         if (els.recoveryModal.hidden ||
+             els.recoveryModal.dataset.sensorMode !== mode ||
+             viewKey !== recoveryViewKey) return;
+-        recoveryMotionReading = validMotionEncoder(data);
++        const next = validMotionEncoder(data);
++        // Si Motion está ocupado (sent=false), conservar la última lectura válida.
++        if (next) recoveryMotionReading = next;
++        else seedRecoveryMotionReading();
+         if (mode === "laser") syncRecoveryLaserReading();
+         if (mode === "material") syncRecoveryMaterialReading();
+       }
+@@ -1756,17 +1805,16 @@
+     setRecoverySensorEl(els.recoverySensorR, readSensorValue(recoveryMotionReading, "R", "laser"), "laser");
+     setRecoverySensorEl(els.recoverySensorL, readSensorValue(recoveryMotionReading, "L", "laser"), "laser");
+     const clear = recoveryLasersClear();
++    const busy = modal.dataset.recoveryBusy === "1";
+     const btn = els.recoveryActions && els.recoveryActions.querySelector('[data-recovery="piezas"]');
+-    if (btn) {
+-      btn.disabled = modal.dataset.recoveryBusy === "1" ||
+-        modal.dataset.enError === "1" || !clear;
+-    }
++    // Paso sensores: solo busy / láseres. No bloquear por enError (ya hubo Reset).
++    if (btn) btn.disabled = busy || !clear;
+     const liberarCont =
+       els.recoveryActions &&
+       els.recoveryActions.querySelector('[data-recovery="liberar_continue"]');
+     if (liberarCont) {
+       liberarCont.disabled =
+-        modal.dataset.recoveryBusy === "1" ||
++        busy ||
+         modal.dataset.grippersOpened !== "1" ||
+         !clear;
+     }
+@@ -1867,6 +1915,13 @@
+       recoveryInstructionListHtml(steps.length ? steps : ["—"]);
+   }
+ 
++  function recoveryIsHolguraLimit(rec) {
++    if (String((rec && rec.kind) || "") === "holgura") return true;
++    const blob =
++      String((rec && rec.code) || "") + " " + String((rec && rec.mensaje) || "");
++    return /\bE099\b|\bE100\b/i.test(blob);
++  }
++
+   function recoveryHolguraSidesOk() {
+     const st = lastPrefeederStatus || {};
+     return ["R", "L"].every(function (side) {
+@@ -1878,14 +1933,17 @@
+   function syncRecoveryHolguraConfirm() {
+     const modal = els.recoveryModal;
+     if (!modal || modal.hidden || modal.dataset.sensorMode !== "holgura") return;
+-    const btn =
+-      els.recoveryActions &&
+-      els.recoveryActions.querySelector(
+-        '[data-recovery="reset"][data-recovery-need="holgura"]'
+-      );
+-    if (!btn) return;
+-    btn.disabled =
+-      modal.dataset.recoveryBusy === "1" || !recoveryHolguraSidesOk();
++    const busy = modal.dataset.recoveryBusy === "1";
++    const ok = recoveryHolguraSidesOk();
++    const btns =
++      (els.recoveryActions &&
++        els.recoveryActions.querySelectorAll(
++          '[data-recovery="reset"][data-recovery-need="holgura"], [data-recovery="piezas"][data-recovery-need="holgura"]'
++        )) ||
++      [];
++    Array.prototype.forEach.call(btns, function (btn) {
++      btn.disabled = busy || !ok;
++    });
+   }
+ 
+   function placeRecoveryActions(showHolguraGuide) {
+@@ -2170,6 +2228,19 @@
+     }
+     if (step === "piezas" || step === "manguera") {
+       const required = recoveryActionsGroup("required", "Recuperación");
++      const holguraLimit =
++        els.recoveryModal && els.recoveryModal.dataset.holguraLimit === "1";
++      if (holguraLimit) {
++        // E099/E100 atrapado en paso 2: Confirmar cierra con holgura OK (sin purga).
++        const conf = recoveryPrimaryButton("Confirmar", "btn-start", "piezas");
++        conf.setAttribute("data-recovery-need", "holgura");
++        conf.disabled = true;
++        required.appendChild(conf);
++        els.recoveryActions.appendChild(required);
++        placeRecoveryActions(true);
++        syncRecoveryHolguraConfirm();
++        return;
++      }
+       const conf = recoveryPrimaryButton(
+         "Confirmar sensores apagados",
+         "btn-start",
+@@ -2339,13 +2410,19 @@
+ 
+     const errorFixed = String(rec.mensaje || "").trim();
+     const kind = String(rec.kind || "");
++    const holguraLimit = recoveryIsHolguraLimit(rec);
++    const holguraGuide =
++      "1. Recupera la holgura (botones físicos o Prealimentar). " +
++      "2. Apóyate en la imagen de referencia. " +
++      "3. Con holgura en R y L, pulsa Confirmar.";
+     const sensorGuide =
+       "1. Retira el material hasta apagar ambos sensores láser. " +
+       "2. Pulsa Confirmar. " +
+       "3. No introduzcas las manos: la purga arranca sola.";
+     const stepGuideRaw = String(rec.guide || "").trim();
+-    const stepGuide =
+-      (viewStep === "piezas" || viewStep === "manguera") && kind !== "material"
++    const stepGuide = holguraLimit
++      ? holguraGuide
++      : (viewStep === "piezas" || viewStep === "manguera") && kind !== "material"
+         ? sensorGuide
+         : stepGuideRaw;
+     const stepMeta = recoveryStepMeta(kind, viewStep);
+@@ -2386,7 +2463,11 @@
+         panel.classList.toggle("is-hands-warn", viewStep === "purga");
+         panel.classList.toggle(
+           "is-holgura",
+-          kind === "holgura" && (viewStep === "error" || viewStep === "liberar")
++          holguraLimit &&
++            (viewStep === "error" ||
++              viewStep === "liberar" ||
++              viewStep === "piezas" ||
++              viewStep === "manguera")
+         );
+       }
+     }
+@@ -2430,8 +2511,13 @@
+     }
+ 
+     // Material liberar: láseres (como paso 2 común). Seleccionar: sensores material.
++    // E099/E100: guía de holgura también si quedó en paso 2 (sin forzar láser/purga).
+     const showHolguraGuide =
+-      kind === "holgura" && (viewStep === "error" || viewStep === "liberar");
++      holguraLimit &&
++      (viewStep === "error" ||
++        viewStep === "liberar" ||
++        viewStep === "piezas" ||
++        viewStep === "manguera");
+     const showSensors =
+       !showHolguraGuide &&
+       (((viewStep === "piezas" || viewStep === "manguera") &&
+@@ -2445,6 +2531,7 @@
+         : "laser";
+     if (els.recoveryModal) {
+       els.recoveryModal.dataset.sensorMode = sensorMode;
++      els.recoveryModal.dataset.holguraLimit = holguraLimit ? "1" : "";
+       els.recoveryModal.dataset.lmAtPark = rec.lm_at_park ? "1" : "";
+       els.recoveryModal.dataset.recoveryBusy = rec.busy ? "1" : "";
+       els.recoveryModal.dataset.recoveryKind = kind;
+@@ -2479,15 +2566,22 @@
+     setRecoveryPoll((showSensors || showHolguraGuide) && !!modalOpen);
+ 
+     if (key !== recoveryViewKey) {
+-      recoveryMotionReading = null;
++      const prevStep = String(recoveryViewKey || "").split("|")[0] || "";
++      // Solo invalidar lectura al cambiar de paso; un re-render no debe apagar Confirmar.
++      if (prevStep !== viewStep) recoveryMotionReading = null;
+       recoveryViewKey = key;
+       renderRecoveryActions(viewStep, rutina);
+       if (showHolguraGuide) placeRecoveryActions(true);
++      if (showSensors && sensorMode === "laser") {
++        seedRecoveryMotionReading();
++        syncRecoveryLaserReading();
++      }
+       syncRecoveryMaterialReading();
+       if (showSensors || showHolguraGuide) pollRecoverySensors();
+     } else {
+       syncRecoverySkipLink(viewStep, rutina);
+       if (showHolguraGuide) placeRecoveryActions(true);
++      if (showSensors && sensorMode === "laser") syncRecoveryLaserReading();
+       if (showSensors || showHolguraGuide) pollRecoverySensors();
+     }
+   }
+@@ -3210,6 +3304,11 @@
+       if (data && data.command_ok === true) latchLmServo(on);
+       return;
+     }
++    if (op === "lmguide_alarm_reset") {
++      const data = await sendMotionOp(op);
++      if (data && data.command_ok === true) latchLmServo(false);
++      return;
++    }
+     if (op === "feeder_servo") {
+       const on = btn.getAttribute("aria-pressed") !== "true";
+       extra.on = on;
+@@ -3864,14 +3963,21 @@
+     const msg = String(message || "").toLowerCase();
+     if (!msg || msg.indexOf("sin puerto") >= 0) return "Error — sin puerto";
+     if (msg.indexOf("ausente") >= 0) return "Error — puerto ausente";
++    if (msg.indexOf("no tiene wifi") >= 0) return "Error — maestro sin WiFi";
++    if (msg.indexOf("no ve a los esclavos") >= 0) return "Error — maestro sin enlace";
++    if (msg.indexOf("esclavo") >= 0 || msg.indexOf("el lado no") >= 0) {
++      return "Error — esclavo sin enlace";
++    }
+     if (
+       msg.indexOf("timeout") >= 0 ||
+       msg.indexOf("agotado") >= 0 ||
+       msg.indexOf("espera") >= 0 ||
+       msg.indexOf("no responde") >= 0 ||
++      msg.indexOf("no respondió") >= 0 ||
++      msg.indexOf("no respondio") >= 0 ||
+       msg.indexOf("sin respuesta") >= 0
+     ) {
+-      return "Error — tiempo de espera agotado";
++      return "Error — sin respuesta";
+     }
+     if (msg.indexOf("ocupado") >= 0 || msg.indexOf("busy") >= 0) {
+       return "Error — ocupado";
+@@ -4499,6 +4605,23 @@
+       return;
+     }
+     if (op === "piezas") {
++      const holguraLimit =
++        els.recoveryModal && els.recoveryModal.dataset.holguraLimit === "1";
++      if (holguraLimit) {
++        if (!recoveryHolguraSidesOk()) {
++          syncRecoveryHolguraConfirm();
++          pushLocalEvent("Holgura sin detección en R/L.", "error");
++          return;
++        }
++        if (btn) btn.disabled = true;
++        try {
++          await sendAction("operacion_manual", "recovery_confirm_piezas");
++        } finally {
++          recoveryViewKey = "";
++          await fetchState();
++        }
++        return;
++      }
+       if (!els.recoveryModal || els.recoveryModal.dataset.sensorMode !== "laser" ||
+           !recoveryLasersClear()) {
+         syncRecoveryLaserReading();
+@@ -5321,10 +5444,20 @@
+     return out;
+   }
+ 
+-  function pfPaintBanner(el, sideData) {
++  function pfPaintBanner(el, sideData, status) {
+     if (!el) return;
+     if (!sideData || !sideData.online) {
+-      el.textContent = sideData ? "Sin enlace" : "—";
++      if (!sideData) {
++        el.textContent = "—";
++        return;
++      }
++      const wifi = status && status.wifi;
++      const left = status && status.L;
++      const right = status && status.R;
++      const bothOff = (!left || left.online !== true) && (!right || right.online !== true);
++      if (wifi === false) el.textContent = "Maestro sin WiFi";
++      else if (bothOff && wifi !== true) el.textContent = "Maestro sin enlace";
++      else el.textContent = "Esclavo sin enlace";
+       return;
+     }
+     if (sideData.state === "error" || Number(sideData.fault || 0) > 0) {
+@@ -5362,7 +5495,7 @@
+     const tuneFromMaster = {};
+     ["L", "R"].forEach(function (side) {
+       const block = status[side];
+-      pfPaintBanner(side === "L" ? els.pfBanL : els.pfBanR, block);
++      pfPaintBanner(side === "L" ? els.pfBanL : els.pfBanR, block, status);
+       const sen = (block && block.sensors) || {};
+       pfPaintSensor(document.getElementById("pfCyl" + side), !!sen.cylinder, true);
+       pfPaintSensor(document.getElementById("pfHolg" + side), !!sen.holgura, false);
+@@ -5868,15 +6001,29 @@
+           } else if (trayBtn || enableOpenBtn) {
+             btn.disabled = false;
+           } else if (stopBtn) {
++            // Siempre usable mientras Alimentar/Expulsar/Corte se mueven.
+             btn.disabled = !purgeBusy;
++            setButtonOn(btn, purgeBusy);
++            btn.title = purgeBusy
++              ? "Detiene la etapa en curso y vuelve al menú de purga."
++              : "No hay movimiento de purga en curso.";
+           } else if (liberarBtn) {
+             btn.disabled = false;
+           } else if (continuarBtn) {
+             // Idle + láseres ON de los lados activos (syncPurgeContinuarButton).
+             btn.disabled = !purgeIdle || !purgeLasersReady(purgeLaserSides);
+             if (purgeIdle) syncPurgeContinuarButton();
++            setButtonOn(btn, false);
++          } else if (alimentarBtn) {
++            btn.disabled = !purgeIdle;
++            setButtonOn(btn, fase === "alimentar");
++            btn.title =
++              fase === "alimentar"
++                ? "Alimentando… usa Detener para abortar."
++                : "";
+           } else {
+             btn.disabled = !purgeIdle;
++            setButtonOn(btn, false);
+           }
+         });
+       // Liberar/Bloquear tubo sigue al espejo PLC (banner + helper de recuperación).
+@@ -6298,7 +6445,12 @@
+         el.textContent = "Enlace OK";
+         el.classList.add("is-ok");
+       } else if (block) {
+-        el.textContent = "Sin enlace";
++        const wifi = st.wifi;
++        const bothOff =
++          (!st.L || st.L.online !== true) && (!st.R || st.R.online !== true);
++        if (wifi === false) el.textContent = "Maestro sin WiFi";
++        else if (bothOff && wifi !== true) el.textContent = "Maestro sin enlace";
++        else el.textContent = "Esclavo sin enlace";
+         el.classList.add("is-err");
+       } else {
+         // Sin muestra aún: conserva el texto de la última prueba COM.
+@@ -6424,7 +6576,7 @@
+             bstatus.textContent = "Enlace OK";
+             bstatus.classList.add("is-ok");
+           } else if (item.master_ok) {
+-            bstatus.textContent = "Sin enlace";
++            bstatus.textContent = "Esclavo sin enlace";
+             bstatus.classList.add("is-err");
+           } else {
+             bstatus.textContent = "Sin maestro";
+diff --git a/templates/index.html b/templates/index.html
+index 352aa54..e3c9b8c 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -661,6 +661,7 @@
+                     </div>
+                     <div class="lm-guide__row lm-guide__row--servo">
+                       <button type="button" class="btn btn-power" id="lmServoToggle" data-motion-op="lmguide_servo" aria-pressed="false">Apagado</button>
++                      <button type="button" class="btn btn-manual" data-motion-op="lmguide_alarm_reset" title="ASDA P0.001=0 (DI.ARST)">Reset alarma</button>
+                       <button type="button" class="btn btn-manual" data-motion-op="lmguide_home">Buscar Home</button>
+                       <button type="button" class="btn btn-estop" data-motion-op="lmguide_stop">Paro de emergencia</button>
+                     </div>

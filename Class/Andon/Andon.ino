@@ -13,7 +13,7 @@
  *   jefe            = buzzer
  *   terminado       = LED verde parpadeando + buzzer (~10 s); luego todo off
  *   presostato HIGH = LED rojo + buzzer (prioridad)
- *   mute_buzzer     = silencia solo el buzzer (LEDs siguen)
+ *   mute_buzzer     = silencia solo el buzzer (LEDs siguen); persiste hasta unmute
  */
 
 #include <Arduino.h>
@@ -160,14 +160,12 @@ static void handleSerialLine(char* line) {
       return;
     }
     if ((uint8_t)next != gState) {
-      /* Nueva condición: el buzzer vuelve a poder sonar hasta un mute nuevo. */
-      gBuzzerMuted = false;
+      /* Mute persiste entre estados; solo mute_buzzer lo cambia. */
       if ((uint8_t)next == ANDON_TERMINADO) {
         gTerminadoSinceMs = millis();
       }
     }
     gState = (uint8_t)next;
-    if (gState == ANDON_SIMPLE) gBuzzerMuted = false;
     applyIndicators();
     Serial.print(F("{\"op\":\"set_state\",\"ok\":true,\"state\":\""));
     Serial.print(kStateName[gState]);

@@ -1770,6 +1770,13 @@ static void handleSerialLine(char* line) {
     Serial.println(F("}"));
     return;
   }
+  if (strstr(line, "\"op\":\"lmguide_alarm_reset\"")) {
+    bool ok = lmguideAlarmReset();
+    Serial.print(F("{\"op\":\"lmguide_alarm_reset\",\"ok\":"));
+    Serial.print(ok ? "true" : "false");
+    Serial.println(F("}"));
+    return;
+  }
   if (strstr(line, "\"op\":\"lmguide_home\"")) {
     if (safetyIsActive()) {
       Serial.println(F("{\"op\":\"lmguide_home\",\"ok\":false,\"error\":\"safety\"}"));
