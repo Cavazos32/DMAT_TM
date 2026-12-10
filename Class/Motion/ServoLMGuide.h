@@ -500,9 +500,9 @@ static void lmguideWaitRetry() {
   }
 }
 
-// Corte: estado mientras se mueve; posición al llegar. Exige tolerancia,
-// estabilidad, eje detenido y correspondencia con el PUU pedido.
-// No aceptar la posición de partida ni una confirmación anterior.
+// Corte: estado mientras se mueve; una lectura de posición detenida en destino.
+// Exige tolerancia, eje detenido y correspondencia con el PUU pedido.
+// No aceptar la posición de partida.
 // Viaje: estado mientras se mueve; una lectura de posición detenida en destino.
 // Lectura Modbus fallida: reintentar hasta timeout.
 static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
@@ -512,8 +512,6 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
   uint32_t t0 = millis();
   bool sawLeave = false;
   bool sawMotion = false;
-  bool havePrev = false;
-  int32_t prevPos = 0;
   int32_t firstPos = 0;
   bool haveFirst = false;
   while (millis() - t0 < timeoutMs) {
@@ -527,10 +525,7 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
     }
     if ((dwo & ASDA_DO_BIT_TPOS) == 0) sawLeave = true;
     bool stopped = (dwo & ASDA_DO_BIT_ZSPD) != 0;
-    bool needEvidence =
-        cut && haveStart && startPuu != targetPuu && !sawLeave && !sawMotion;
-
-    if (!stopped && !needEvidence) {
+    if (!stopped) {
       lmguideWaitRetry();
       continue;
     }
@@ -542,20 +537,15 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
     }
     gLmLastActualPuu = pos;
     gLmLastActualValid = true;
-    if (!haveFirst) {
-      firstPos = pos;
-      haveFirst = true;
-    } else if (pos != firstPos) {
-      sawMotion = true;
-    }
-    if (haveStart && pos != startPuu) sawMotion = true;
-
-    if (!stopped) {
-      lmguideWaitRetry();
-      continue;
-    }
 
     if (!cut) {
+      if (!haveFirst) {
+        firstPos = pos;
+        haveFirst = true;
+      } else if (pos != firstPos) {
+        sawMotion = true;
+      }
+      if (haveStart && pos != startPuu) sawMotion = true;
       if (!lmPositionWithinTol(pos, targetPuu, tolMm)) {
         lmguideWaitRetry();
         continue;
@@ -566,21 +556,12 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
       continue;
     }
 
-    bool stable = havePrev && prevPos == pos;
-    prevPos = pos;
-    havePrev = true;
-    if (!stable || !lmPositionWithinTol(pos, targetPuu, tolMm)) {
+    if (!lmPositionWithinTol(pos, targetPuu, tolMm)) {
       lmguideWaitRetry();
       continue;
     }
     if (!haveStart || startPuu == targetPuu) return true;
-    if (pos != startPuu) {
-      int32_t errNow = pos - targetPuu;
-      if (errNow < 0) errNow = -errNow;
-      int32_t errStart = startPuu - targetPuu;
-      if (errStart < 0) errStart = -errStart;
-      if (errNow <= errStart || sawLeave || sawMotion) return true;
-    }
+    if (pos != startPuu || sawLeave) return true;
     lmguideWaitRetry();
   }
   return false;
@@ -588,10 +569,8 @@ static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeou
 
 static bool lmguideConfirmHeld(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
                                LmMoveProfile profile) {
-  const bool cut = (profile == LM_PROFILE_CUT);
+  (void)profile;
   uint32_t t0 = millis();
-  bool havePrev = false;
-  int32_t prevPos = 0;
   while (millis() - t0 < timeoutMs) {
     lmPoll();
     if (lmAbortRequested()) return false;
@@ -613,17 +592,7 @@ static bool lmguideConfirmHeld(int32_t targetPuu, float tolMm, uint32_t timeoutM
     }
     gLmLastActualPuu = pos;
     gLmLastActualValid = true;
-    if (!cut) {
-      if (lmPositionWithinTol(pos, targetPuu, tolMm)) return true;
-      lmguideWaitRetry();
-      continue;
-    }
-    bool stable = havePrev && prevPos == pos;
-    prevPos = pos;
-    havePrev = true;
-    if (stable && lmPositionWithinTol(pos, targetPuu, tolMm) && pos == targetPuu) {
-      return true;
-    }
+    if (lmPositionWithinTol(pos, targetPuu, tolMm)) return true;
     lmguideWaitRetry();
   }
   return false;
