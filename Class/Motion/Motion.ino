@@ -414,6 +414,134 @@ static int64_t feedEncoderRaw(MotionSide side) {
   return (side == MOTION_SIDE_R) ? gEncoders.right().rawCount : gEncoders.left().rawCount;
 }
 
+static const uint8_t FEED_LASER_LOG_MAX = 12;
+
+struct FeedLaserLog {
+  int rawStart;
+  bool onStart;
+  int rawStop;
+  bool onStop;
+  int rawAfter;
+  bool onAfter;
+  bool stopped;
+  uint8_t n;
+  uint8_t dropped;
+  uint16_t dt[FEED_LASER_LOG_MAX];
+  int raw[FEED_LASER_LOG_MAX];
+  bool on[FEED_LASER_LOG_MAX];
+  bool lastOn;
+  bool seen;
+};
+
+static FeedLaserLog gFeedLaserLog[MOTION_SIDE_COUNT] = {};
+static bool gFeedLaserLogActive = false;
+
+static int laserRawLevel(MotionSide side) {
+  int pin = (side == MOTION_SIDE_R) ? LASER_PIN_R : LASER_PIN_L;
+  return digitalRead(pin);
+}
+
+static bool laserLevelOn(int level) {
+  if (LASER_ACTIVE_HIGH) return level == HIGH;
+  return level == LOW;
+}
+
+static void feedLaserLogReset() {
+  memset(gFeedLaserLog, 0, sizeof(gFeedLaserLog));
+  gFeedLaserLogActive = true;
+  for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
+    gFeedLaserLog[i].rawStart = -1;
+    gFeedLaserLog[i].rawStop = -1;
+    gFeedLaserLog[i].rawAfter = -1;
+  }
+}
+
+static void feedLaserLogSample(MotionSide side, bool start) {
+  if (!gFeedLaserLogActive) return;
+  int i = (int)side;
+  int raw = laserRawLevel(side);
+  bool on = laserLevelOn(raw);
+  FeedLaserLog& lg = gFeedLaserLog[i];
+  if (start || !lg.seen) {
+    lg.rawStart = raw;
+    lg.onStart = on;
+    lg.lastOn = on;
+    lg.seen = true;
+    return;
+  }
+  if (on == lg.lastOn) return;
+  lg.lastOn = on;
+  if (lg.n >= FEED_LASER_LOG_MAX) {
+    if (lg.dropped < 255) lg.dropped++;
+    return;
+  }
+  uint32_t dt = millis() - gFeedBeginMs;
+  lg.dt[lg.n] = (dt > 65535u) ? 65535u : (uint16_t)dt;
+  lg.raw[lg.n] = raw;
+  lg.on[lg.n] = on;
+  lg.n++;
+}
+
+static void feedLaserLogStop(MotionSide side) {
+  if (!gFeedLaserLogActive) return;
+  int i = (int)side;
+  FeedLaserLog& lg = gFeedLaserLog[i];
+  lg.rawStop = laserRawLevel(side);
+  lg.onStop = laserLevelOn(lg.rawStop);
+  lg.stopped = true;
+}
+
+static void feedLaserLogAfter(MotionSide side) {
+  if (!gFeedLaserLogActive) return;
+  int i = (int)side;
+  FeedLaserLog& lg = gFeedLaserLog[i];
+  lg.rawAfter = laserRawLevel(side);
+  lg.onAfter = laserLevelOn(lg.rawAfter);
+}
+
+static void feedLaserLogPrintSide(MotionSide side) {
+  int i = (int)side;
+  const FeedLaserLog& lg = gFeedLaserLog[i];
+  int rawEnd = laserRawLevel(side);
+  bool onEnd = laserLevelOn(rawEnd);
+  Serial.print(F("{\"op\":\"laser_log\",\"side\":\""));
+  Serial.print(side == MOTION_SIDE_R ? 'R' : 'L');
+  Serial.print(F("\",\"edge\":"));
+  Serial.print(gFeedReq.waitNewEdge ? "true" : "false");
+  Serial.print(F(",\"start_raw\":"));
+  Serial.print(lg.rawStart);
+  Serial.print(F(",\"start_on\":"));
+  Serial.print(lg.onStart ? "true" : "false");
+  Serial.print(F(",\"stop_raw\":"));
+  Serial.print(lg.rawStop);
+  Serial.print(F(",\"stop_on\":"));
+  Serial.print(lg.stopped ? (lg.onStop ? "true" : "false") : "null");
+  Serial.print(F(",\"after_raw\":"));
+  Serial.print(lg.rawAfter);
+  Serial.print(F(",\"after_on\":"));
+  Serial.print(lg.stopped ? (lg.onAfter ? "true" : "false") : "null");
+  Serial.print(F(",\"end_raw\":"));
+  Serial.print(rawEnd);
+  Serial.print(F(",\"end_on\":"));
+  Serial.print(onEnd ? "true" : "false");
+  Serial.print(F(",\"mark\":"));
+  Serial.print(gFeedOut.side[i].laserOn ? "true" : "false");
+  Serial.print(F(",\"chg\":["));
+  for (uint8_t k = 0; k < lg.n; k++) {
+    if (k) Serial.print(',');
+    Serial.print('[');
+    Serial.print(lg.dt[k]);
+    Serial.print(',');
+    Serial.print(lg.raw[k]);
+    Serial.print(',');
+    Serial.print(lg.on[k] ? 1 : 0);
+    Serial.print(']');
+  }
+  Serial.print(F("],\"drop\":"));
+  Serial.print(lg.dropped);
+  Serial.println(F("}"));
+}
+
 static void feedDiagPrintSide(MotionSide side) {
   int i = (int)side;
   const FeedSideDiag& d = gFeedDiag[i];
@@ -534,10 +662,25 @@ static FeedStageRequest feedStageDefaultRequest() {
 
 static void printFeedStageResultJson(const FeedStageResult& r);
 
+/* Tras una parada sin láser sostenido, reanuda ese lado a la velocidad vigente. */
+static bool feedStageResumeSide(MotionSide side) {
+  int i = (int)side;
+  uint32_t pps = gFeedSpeed2Sent[i] ? gFeedVel2Pps[i] : gFeedVel1Pps[i];
+  int32_t cmd = feederSignedVelocityPps(side, pps);
+  if (!feederStartPv(side, cmd)) return false;
+  gFeedSideStopped[i] = false;
+  if (side == MOTION_SIDE_R) gFeedRunR = true;
+  else gFeedRunL = true;
+  gFeedOut.side[i].laserOn = false;
+  gFeedSideValidated[i] = false;
+  return true;
+}
+
 /* Paro por láser (begin o tick). false = fallo de paro (gFeedFail seteado). */
 static bool feedStageStopForLaser(MotionSide side) {
   int i = (int)side;
   if (gFeedSideStopped[i]) return true;
+  feedLaserLogStop(side);
   // Recoger confirms pendientes antes del flush de feederStop.
   feederVelPendService(gFeedVelSdo, MOTION_SIDE_COUNT);
   feedVelSdoClear(side);
@@ -547,6 +690,17 @@ static bool feedStageStopForLaser(MotionSide side) {
   if (!stopOk) {
     gFeedFail = FEED_STAGE_ERR_FEEDER;
     return false;
+  }
+  feedLaserLogAfter(side);
+  // La marca solo vale si el láser de ese lado sigue ON al terminar la parada.
+  if (!laserIsOn(side)) {
+    if (side == MOTION_SIDE_R) gFeedRunR = false;
+    else gFeedRunL = false;
+    if (!feedStageResumeSide(side)) {
+      gFeedFail = FEED_STAGE_ERR_FEEDER;
+      return false;
+    }
+    return true;
   }
   gFeedOut.side[i].laserOn = true;
   gFeedSideValidated[i] = true;
@@ -572,6 +726,11 @@ static void feedStageFinish() {
   if (gFeedFail != FEED_STAGE_OK) gFeedOut.error = gFeedFail;
   gLastFeedStage = gFeedOut;
   gFeedStageBusy = false;
+  if (gFeedLaserLogActive) {
+    if (gFeedReq.useR) feedLaserLogPrintSide(MOTION_SIDE_R);
+    if (gFeedReq.useL) feedLaserLogPrintSide(MOTION_SIDE_L);
+    gFeedLaserLogActive = false;
+  }
   if (gFeedReq.useR) feedDiagPrintSide(MOTION_SIDE_R);
   if (gFeedReq.useL) feedDiagPrintSide(MOTION_SIDE_L);
 }
@@ -587,6 +746,7 @@ static bool feedStageBegin(FeedStageRequest req) {
     gFeedOut.error = FEED_STAGE_ERR_BUSY;
     return false;
   }
+  feedLaserLogReset();
   if ((req.useR && !gRt.feederReady[MOTION_SIDE_R]) ||
       (req.useL && !gRt.feederReady[MOTION_SIDE_L])) {
     gFeedOut.error = FEED_STAGE_ERR_FEEDER;
@@ -644,6 +804,8 @@ static bool feedStageBegin(FeedStageRequest req) {
     if (req.useR) positioned[MOTION_SIDE_R] = laserIsOn(MOTION_SIDE_R);
     if (req.useL) positioned[MOTION_SIDE_L] = laserIsOn(MOTION_SIDE_L);
   }
+  if (req.useR) feedLaserLogSample(MOTION_SIDE_R, true);
+  if (req.useL) feedLaserLogSample(MOTION_SIDE_L, true);
   // waitNewEdge + láser ON: no armado (falta OFF). No retrasa V1.
   gFeedLaserEdgeArmed[MOTION_SIDE_R] =
       !req.useR || req.ignoreLaser || !req.waitNewEdge || !laserIsOn(MOTION_SIDE_R);
@@ -696,15 +858,11 @@ static bool feedStageBegin(FeedStageRequest req) {
   }
   gFeedDiag[MOTION_SIDE_R].tPrepDone = millis();
   gFeedDiag[MOTION_SIDE_L].tPrepDone = gFeedDiag[MOTION_SIDE_R].tPrepDone;
-  // Liberar Halt; consigna 0 ya escrita en prepare. Luego V1.
+  // Halt sigue puesto; cada lado quita Halt después de cargar su velocidad V1.
   if (gFeedFail == FEED_STAGE_OK && (gFeedRunR || gFeedRunL)) {
     motionYieldMs(SERVO_CAN_CIA402_SHORT_MS);
     if (gLmAbortRequested || gFeedAbortRequested) {
       gFeedFail = FEED_STAGE_ERR_STOP;
-    } else {
-      if (gFeedRunR && !feederReleasePv(MOTION_SIDE_R)) gFeedFail = FEED_STAGE_ERR_FEEDER;
-      if (gFeedFail == FEED_STAGE_OK && gFeedRunL && !feederReleasePv(MOTION_SIDE_L))
-        gFeedFail = FEED_STAGE_ERR_FEEDER;
     }
   }
   // Misma lógica normal/paralelo: V1 al arrancar (no creep/V2).
@@ -771,12 +929,15 @@ static bool feedStageStartSideNow(MotionSide side) {
   gFeedSpeed2Sent[i] = false;
 
   int32_t cmd = feederSignedVelocityPps(side, gFeedVel1Pps[i]);
-  uint32_t tTx = 0;
+  uint32_t tTx = millis();
   gFeedSideStopped[i] = false;
-  if (!feedVelFire(side, cmd, 1, &tTx)) {
+  // Velocidad de este lado primero; Halt se quita después, con esa consigna ya cargada.
+  if (!feederStartPv(side, cmd)) {
     gFeedSideStopped[i] = true;
     return false;
   }
+  gFeedV1Confirmed[i] = true;
+  gFeedDiag[i].tV1Ack = millis();
   gFeedSideStarted[i] = true;
   gFeedSideTxMs[i] = tTx;
   gFeedDiag[i].tV1Tx = tTx;
@@ -889,6 +1050,7 @@ static bool feedStageTick() {
         if (gFeedSideValidated[i]) continue;
         MotionSide side = (MotionSide)i;
 
+        feedLaserLogSample(side, false);
         bool laserOn = laserIsOn(side);
         // Solape: ON heredado no cuenta. OFF arma el flanco. V1 ya corre.
         if (gFeedReq.waitNewEdge && !gFeedLaserEdgeArmed[i]) {

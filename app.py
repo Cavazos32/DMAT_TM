@@ -3523,8 +3523,11 @@ def _send_andon_serial(lines):
 
     replies = []
     global _andon_serial
+    with _STATE_LOCK:
+        mute_latched = bool(_MACHINE_STATE.get("andon_buzzer_muted"))
     try:
         with _andon_serial_lock:
+            opened = False
             if (
                 _andon_serial is None
                 or not _andon_serial.is_open
@@ -3546,7 +3549,14 @@ def _send_andon_serial(lines):
                 time.sleep(0.05)
                 _serial_rx_flush(ser)
                 _andon_serial = ser
+                opened = True
             ser = _andon_serial
+            # Abrir el COM reinicia el ESP: el mute en RAM se pierde.
+            if opened and mute_latched:
+                restore = _compact({"op": "mute_buzzer", "on": True})
+                ser.write((restore + "\n").encode("ascii", "replace"))
+                ser.flush()
+                replies.extend(_read_lines_until_op(ser, "mute_buzzer", 2.0))
             for line in lines:
                 ser.write((line + "\n").encode("ascii", "replace"))
                 ser.flush()
@@ -7335,9 +7345,15 @@ def _andon_publish_from_state() -> None:
         if desired == _andon_state_sent or desired == _andon_attempted:
             return
         _andon_attempted = desired
-    sent = _send_andon_serial([_compact({"op": "set_state", "state": desired})])
+    with _STATE_LOCK:
+        mute_latched = bool(_MACHINE_STATE.get("andon_buzzer_muted"))
+    lines = [_compact({"op": "set_state", "state": desired})]
+    # El latch del maestro manda. Si el MCU soltó el mute al cambiar de estado
+    # (firmware viejo o reset), se vuelve a silenciar en la misma orden.
+    if mute_latched:
+        lines.append(_compact({"op": "mute_buzzer", "on": True}))
+    sent = _send_andon_serial(lines)
     accepted = False
-    reply_muted = None
     if sent.get("sent"):
         for raw in sent.get("replies") or []:
             try:
@@ -7350,15 +7366,9 @@ def _andon_publish_from_state() -> None:
                 and msg.get("state") == desired
             ):
                 accepted = True
-                # El MCU limpia mute al cambiar de estado; espejar en HMI.
-                if "buzzer_muted" in msg:
-                    reply_muted = bool(msg.get("buzzer_muted"))
                 break
     if accepted:
         _andon_state_sent = desired
-        if reply_muted is not None:
-            with _STATE_LOCK:
-                _MACHINE_STATE["andon_buzzer_muted"] = reply_muted
         return
     _push_event(error_codes.format_message("E072"), "error")
 
@@ -7373,8 +7383,6 @@ def _andon_call_toggle(name: str) -> str:
         cur = str(_MACHINE_STATE.get("andon_call") or "")
         nxt = "" if cur == name else name
         _MACHINE_STATE["andon_call"] = nxt
-        # Cambio de llamada: el buzzer puede sonar de nuevo hasta un mute nuevo.
-        _MACHINE_STATE["andon_buzzer_muted"] = False
     # Fuerza reenvío aunque el estado torre coincida con un intento fallido previo.
     global _andon_state_sent, _andon_attempted
     with _andon_serial_lock:
@@ -8140,6 +8148,30 @@ def _cycle_latch_mark_step_done(step_index: int) -> None:
     _cycle_latch_after_completed_index(step_index)
 
 
+_LASER_LOG_PENDING: list[str] = []
+
+
+def _note_laser_logs(replies) -> None:
+    for raw in replies or []:
+        text = str(raw or "")
+        if '"op":"laser_log"' not in text:
+            continue
+        if text not in _LASER_LOG_PENDING:
+            _LASER_LOG_PENDING.append(text)
+
+
+def _flush_laser_logs() -> None:
+    if not _LASER_LOG_PENDING:
+        return
+    lines = list(_LASER_LOG_PENDING)
+    _LASER_LOG_PENDING.clear()
+    for raw in lines:
+        try:
+            _prod_write("LASER | " + raw)
+        except Exception:
+            pass
+
+
 def _read_feed_stage(sent: dict):
     """Respuesta de feed_stage: encontrada, ok, nombre de error, lectura L/R, warn."""
     feed = {"R": None, "L": None}
@@ -8147,6 +8179,7 @@ def _read_feed_stage(sent: dict):
     ok = False
     error_name = ""
     warn_name = ""
+    _note_laser_logs(sent.get("replies") or [])
     for raw in sent.get("replies") or []:
         try:
             msg = json.loads(raw)
@@ -8165,6 +8198,8 @@ def _read_feed_stage(sent: dict):
                     "laser": block.get("laser"),
                     "warn": str(block.get("warn") or ""),
                 }
+    if found:
+        _flush_laser_logs()
     return found, ok, error_name, feed, warn_name
 
 
@@ -9617,6 +9652,8 @@ def _motion_drain_replies(
 def _overlap_try_accept_from_replies(replies) -> None:
     if _OVERLAP["feed_done"]:
         return
+    if replies:
+        _note_laser_logs(replies)
     if replies and _replies_have_op(replies, "feed_stage"):
         _overlap_accept_feed(replies)
 
@@ -9626,6 +9663,7 @@ def _overlap_poll_feed(budget_s: float = 0.35) -> None:
         return
     lines = _motion_drain_replies("feed_stage", budget_s, blocking=budget_s >= 0.35)
     if lines:
+        _note_laser_logs(lines)
         _overlap_accept_feed(lines)
 
 
@@ -11431,7 +11469,7 @@ def _rearm_piece(mensaje: str) -> None:
     global _PIECE_FEED, _PIECE_BLOWER_MM, _PIECE_TICK0
     _overlap_reset()
     _cycle_latch_reset()
-    _lm_confirm_invalidate()
+    _cut_piece_reset()
     _PIECE_FEED = {"R": None, "L": None}
     _PIECE_BLOWER_MM = None
     _PIECE_TICK0 = None
@@ -14057,6 +14095,33 @@ def _recovery_material_purga_run():
     _purga_finish(False)
 
 
+def _release_idle_purga_for_recovery() -> None:
+    """Cierra una purga manual ya detenida para que la recuperación pueda arrancar la suya."""
+    if str(_MACHINE_STATE.get("rutina") or "") != "purga":
+        return
+    th = _ROUTINE.get("thread")
+    if th is not None and th.is_alive():
+        return
+    rec = _recovery_get()
+    if not rec.get("active"):
+        return
+    if str(rec.get("step") or "") == "purga":
+        return
+    with _STATE_LOCK:
+        if str(_MACHINE_STATE.get("rutina") or "") != "purga":
+            return
+        th = _ROUTINE.get("thread")
+        if th is not None and th.is_alive():
+            return
+        _MACHINE_STATE["rutina"] = ""
+        _MACHINE_STATE["rutina_fase"] = ""
+        _MACHINE_STATE["rutina_manos"] = False
+    _ROUTINE["soft_stop"] = False
+    _ROUTINE.pop("checklist_dual", None)
+    _ROUTINE.pop("helper_only", None)
+    _ROUTINE["from_lote"] = False
+
+
 def _recovery_material_continue(data=None) -> tuple[bool, str]:
     """Continuar: valida selección y arranca purga automática (sin reanudar solo)."""
     stop_epoch = int(_CYCLE_CTRL.get("stop_epoch") or 0)
@@ -14065,6 +14130,7 @@ def _recovery_material_continue(data=None) -> tuple[bool, str]:
         return False, "No hay recuperación de material."
     if str(rec.get("step") or "") not in ("seleccionar", "purga_error"):
         return False, "Primero selecciona el lado con material."
+    _release_idle_purga_for_recovery()
     if _MACHINE_STATE.get("rutina") == "purga":
         return False, "Ya hay una purga en curso."
     busy = _motion_owner_busy()
@@ -14264,6 +14330,7 @@ def _recovery_start_auto_purga() -> tuple[bool, str]:
     stop_epoch = int(_CYCLE_CTRL.get("stop_epoch") or 0)
     if _MACHINE_STATE.get("estado") == "error" or _MACHINE_STATE.get("ciclo_error"):
         return False, "Todavía hay un error activo."
+    _release_idle_purga_for_recovery()
     if _MACHINE_STATE.get("rutina") == "purga":
         return False, "Ya hay una purga en curso."
     busy = _motion_owner_busy()
