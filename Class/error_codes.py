@@ -45,7 +45,7 @@ CATALOG: dict[str, tuple[str, str]] = {
     "E036": ("Motion", "Encoder fuera de tolerancia lado L."),
     "E037": ("Motion", "Fallo al aplicar compensación."),
     "E038": ("Motion", "Fallo durante la alimentación."),
-    "E039": ("Motion", "Señal de seguridad activa."),
+    "E039": ("Motion", "Error de seguridad / Maquina apagada."),
     "E040": ("Motion", "Sin respuesta de status."),
     "E041": ("Motion", "No hay puerto seleccionado."),
     "E042": ("Motion", "El puerto seleccionado no es el MCU Motion."),

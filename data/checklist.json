@@ -444,5 +444,15 @@
     "ciclos_mant_l": 2480,
     "mm_l": 200.0,
     "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-10 07:01:01",
+    "resultado": "ok",
+    "ciclos_mant": 3547,
+    "ciclos_mant_r": 2437,
+    "ciclos_mant_l": 2624,
+    "mm_l": 200.0,
+    "mm_r": 200.0
   }
 ]

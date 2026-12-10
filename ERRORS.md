@@ -50,7 +50,7 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E036 | Motion | Error | Encoder fuera de tolerancia lado L. | Verifica la medición del lado izquierdo y la longitud del modelo; solicita revisión si persiste. |
 | E037 | Motion | Error | Fallo al aplicar compensación. | Verifica el ajuste de compensación del modelo; solicita revisión antes de repetir el movimiento. |
 | E038 | Motion | Error | Fallo durante la alimentación. | Verifica el estado de alimentación y solicita revisión si no se identifica una causa específica. |
-| E039 | Motion | Error | Señal de seguridad activa. | Identifica la condición de seguridad activa; no restablezcas ni reanudes hasta verificar que es seguro. |
+| E039 | Motion | Error | Error de seguridad / Maquina apagada. | Identifica la condición de seguridad activa; no restablezcas ni reanudes hasta verificar que es seguro. |
 | E040 | Motion | Comunicación | Sin respuesta de status. | Abre Conexión y prueba el puerto de Motion; si no responde, solicita revisión. |
 | E041 | Motion | Comunicación | No hay puerto seleccionado. | Abre Conexión, selecciona el puerto de Motion y pulsa Probar. |
 | E042 | Motion | Comunicación | El puerto seleccionado no es el MCU Motion. | Abre Conexión, selecciona el puerto correcto de Motion y pulsa Probar. |

@@ -3210,6 +3210,11 @@
       if (data && data.command_ok === true) latchLmServo(on);
       return;
     }
+    if (op === "lmguide_alarm_reset") {
+      const data = await sendMotionOp(op);
+      if (data && data.command_ok === true) latchLmServo(false);
+      return;
+    }
     if (op === "feeder_servo") {
       const on = btn.getAttribute("aria-pressed") !== "true";
       extra.on = on;
@@ -5321,10 +5326,20 @@
     return out;
   }
 
-  function pfPaintBanner(el, sideData) {
+  function pfPaintBanner(el, sideData, status) {
     if (!el) return;
     if (!sideData || !sideData.online) {
-      el.textContent = sideData ? "Sin enlace" : "—";
+      if (!sideData) {
+        el.textContent = "—";
+        return;
+      }
+      const wifi = status && status.wifi;
+      const left = status && status.L;
+      const right = status && status.R;
+      const bothOff = (!left || left.online !== true) && (!right || right.online !== true);
+      if (wifi === false) el.textContent = "Maestro sin WiFi";
+      else if (bothOff && wifi !== true) el.textContent = "Maestro sin enlace";
+      else el.textContent = "Esclavo sin enlace";
       return;
     }
     if (sideData.state === "error" || Number(sideData.fault || 0) > 0) {
@@ -5362,7 +5377,7 @@
     const tuneFromMaster = {};
     ["L", "R"].forEach(function (side) {
       const block = status[side];
-      pfPaintBanner(side === "L" ? els.pfBanL : els.pfBanR, block);
+      pfPaintBanner(side === "L" ? els.pfBanL : els.pfBanR, block, status);
       const sen = (block && block.sensors) || {};
       pfPaintSensor(document.getElementById("pfCyl" + side), !!sen.cylinder, true);
       pfPaintSensor(document.getElementById("pfHolg" + side), !!sen.holgura, false);

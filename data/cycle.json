@@ -20,9 +20,9 @@
   "feed_sides": "LR",
   "holder_before_cut": true,
   "encoder_before_cut": false,
-  "cantidad": 50,
+  "cantidad": 10,
   "numero_modelo": "TRIAL-TUBE",
-  "longitud_modelo_mm": 480.0,
+  "longitud_modelo_mm": 230.0,
   "modelo_desc": "Modelo trial (develop)",
   "modelo_color": "GREEN",
   "app_mode": "develop"

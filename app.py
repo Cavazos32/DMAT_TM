@@ -1796,14 +1796,12 @@ def _run_sides() -> str:
 
 
 def _purge_uses_both_sides() -> bool:
-    """Purga/calibración de limpieza: ambos lados, aunque producción sea un solo lado.
+    """True solo cuando la purga debe operar L+R a la fuerza.
 
-    Un lado inhabilitado (poco material) puede seguir con tubo; hay que poder
-    alimentarlo y cortarlo al purgar.
+    Checklist dual sí. En producción de un solo lado, Alimentar/Continuar
+    siguen feed_sides / lados listos — no exigir L si solo R está activo.
+    La recuperación de material elige lados con selected_sides.
     """
-    rutina = str(_MACHINE_STATE.get("rutina") or "")
-    if rutina in ("purga", "cal_feeder"):
-        return True
     return bool(_ROUTINE.get("checklist_dual"))
 
 
@@ -1874,6 +1872,8 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
         if body.get("on"):
             return tune, ['{"op":"lmguide_servo_on"}']
         return tune, ['{"op":"lmguide_servo_off"}']
+    if op == "lmguide_alarm_reset":
+        return tune, ['{"op":"lmguide_alarm_reset"}']
     if op == "feeder_servo":
         side = str(body.get("side") or "").strip().upper()
         payload = {"op": "feeder_servo_on" if body.get("on") else "feeder_servo_off"}
@@ -3690,15 +3690,33 @@ def _prefeeder_not_ready_message(status: dict | None) -> str:
     return "PreAlimentador no confirmó listo."
 
 
-def _prefeeder_stop_now() -> None:
-    """Frena alimentación manual y bloquea de inmediato."""
+def _prefeeder_stop_now(sides: str | None = None) -> None:
+    """Frena PreFeeder. sides R|L = solo ese lado; None/RL = ambos + feed_lock."""
     if not _prefeeder_required():
         return
+    raw = str(sides or "RL").strip().upper().replace(" ", "")
+    if raw in ("R", "L"):
+        targets = (raw,)
+        full = False
+    else:
+        targets = ("L", "R")
+        full = True
     with _PF_MANUAL_HOLD_LOCK:
-        _PF_MANUAL_HOLD.update(L=0.0, R=0.0)
-    _prefeeder_set_force("L", False)
-    _prefeeder_set_force("R", False)
-    _prefeeder_set_feed_lock(True)
+        for s in targets:
+            _PF_MANUAL_HOLD[s] = 0.0
+    for s in targets:
+        _prefeeder_set_force(s, False)
+    if full:
+        _prefeeder_set_feed_lock(True)
+    else:
+        # Solo el lado malo: el sano puede seguir recuperándose / rearma.
+        try:
+            _send_prefeeder_serial(
+                [_compact({"op": "stop_feed", "side": targets[0]})],
+                deadline=time.monotonic() + 1.0,
+            )
+        except Exception:
+            pass
     _prefeeder_refresh_cache()
 
 
@@ -4069,8 +4087,7 @@ def _sides_block_next_piece() -> bool:
 
 def _valve_allowed_for_ready_sides(valve: str) -> str | None:
     """None = omitir. Puede reducir cutters al lado listo."""
-    # Checklist / purga de limpieza: ambos cortadores (no heredar un solo lado
-    # de producción; el lado inhabilitado también debe poder vaciarse).
+    # Checklist dual / purga dual: ambos cortadores. Si no, solo lados listos.
     if _MACHINE_STATE.get("rutina") == "checklist" or _purge_uses_both_sides():
         ready = "LR"
     else:
@@ -4190,8 +4207,15 @@ def _material_in_pull_phase() -> bool:
     return idx >= 3
 
 
-def _material_block_next_feed() -> None:
-    """No armar solape ni siguiente ciclo automático del lado afectado."""
+def _material_block_next_feed(*, keep_side: str = "") -> None:
+    """No armar solape del lado afectado. keep_side sano: deja que ese solape siga."""
+    keep = str(keep_side or "").strip().upper()
+    if keep in ("R", "L") and _OVERLAP.get("on") and not _OVERLAP.get("feed_done"):
+        ov = str(_OVERLAP.get("sides") or "").strip().upper()
+        # Solape solo del sano, o dual → reducir al sano; no matar su recuperación.
+        if ov == keep or ov in ("LR", "RL", ""):
+            _OVERLAP["sides"] = keep
+            return
     if _OVERLAP.get("on") and not _OVERLAP.get("feed_done"):
         _OVERLAP["feed_error"] = True
         if not _OVERLAP.get("feed_error_name"):
@@ -4466,7 +4490,17 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
 
     code = _material_code_for_side(side_m)
     msg = error_codes.format_message(code)
-    _material_block_next_feed()
+    # Primero el lado sano: no matar su solape ni su PreFeeder.
+    if healthy and _LOT.get("active"):
+        _LOT["cycle_sides"] = healthy
+    _material_block_next_feed(keep_side=healthy)
+    if _prefeeder_required():
+        if healthy in ("R", "L") and side_m in ("R", "L"):
+            _prefeeder_stop_now(side_m)
+        elif healthy in ("R", "L") and side_m == "RL":
+            _prefeeder_stop_now("R" if healthy == "L" else "L")
+        elif not healthy:
+            _prefeeder_stop_now("RL")
     clas = _material_compute_classifiable(side_m)
     _MATERIAL_REC["classifiable"] = clas
 
@@ -4501,8 +4535,6 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
         return
 
     # Terminar pieza sana y/o completar Pull (dimensionamiento) antes de la UI.
-    if healthy and _LOT.get("active"):
-        _LOT["cycle_sides"] = healthy
     if healthy or _material_in_pull_phase():
         _MATERIAL_REC["defer_finish"] = True
         _MATERIAL_REC["hold_grippers"] = bool(
@@ -4513,7 +4545,8 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
                 _push_event(
                     f"Material terminado en {_material_side_label(side_m)}. "
                     f"Se completa la pieza del lado {healthy}; "
-                    "pinzas quedan cerradas al depósito.",
+                    "pinzas quedan cerradas al depósito. "
+                    f"PreFeeder {healthy} sigue recuperándose.",
                     "warn",
                 )
             else:
@@ -10903,15 +10936,20 @@ def _feeder_test(side: str, tune: dict) -> dict:
 
 
 def _purge_feed_side() -> str | None:
-    """Lado de purga. None = ambos.
+    """Lado de purga. None = ambos (LR).
 
-    En purga de limpieza no se limita a SIDE_READY de producción: el lado
-    inhabilitado también debe poder vaciarse.
+    Respeta feed_sides / lados listos. Checklist dual fuerza ambos.
     """
     if _purge_uses_both_sides():
         return None
     sides = _run_sides()
-    return sides if sides in ("R", "L") else None
+    if sides in ("R", "L"):
+        return sides
+    if sides in ("LR", "RL"):
+        return None
+    # Sin máscara de listos: usar el parámetro de producción.
+    fs = _feed_sides_of(_load_cycle_params())
+    return fs if fs in ("R", "L") else None
 
 
 def _purga_sides_mask() -> str:
@@ -11798,7 +11836,7 @@ def _motion_hw_init_fail_message(sent: dict) -> str:
     if isinstance(reply, dict) and reply.get("ok") is False:
         err = str(reply.get("error") or "").strip().lower()
         if err == "safety":
-            return "Seguridad activa. Libérala y vuelve a Iniciar servos."
+            return "Error de seguridad / Maquina apagada."
         if err == "feeder_init":
             return "Los alimentadores CAN no quedaron listos. Reintenta Iniciar servos."
         if err in ("lmguide_init", "lmguide_home"):
