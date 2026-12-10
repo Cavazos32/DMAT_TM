@@ -68,6 +68,8 @@ static const uint16_t ASDA_REG_P6_002 = 0x0604;  // PR1 property
 static const uint16_t ASDA_REG_P6_003 = 0x0606;  // PR1 position
 static const uint16_t ASDA_REG_P6_004 = 0x0608;  // PR2 property
 static const uint16_t ASDA_REG_P6_005 = 0x060A;  // PR2 position
+static const uint16_t ASDA_REG_P6_006 = 0x060C;  // PR3 property
+static const uint16_t ASDA_REG_P6_007 = 0x060E;  // PR3 position
 
 static const uint16_t ASDA_DO_BIT_ZSPD = 0x0004;
 static const uint16_t ASDA_DO_BIT_TPOS = 0x0010;  // P0.046 bit4 — target position reached
@@ -86,6 +88,21 @@ static MotionPollFn gLmPoll = nullptr;
 static MotionSafetyFn gLmSafety = nullptr;
 static bool gLmProfilesApplied = false;
 static uint16_t gLmModbusWrites = 0;  // contador por movimiento (medición)
+static int32_t gLmLastTargetPuu = 0;
+static int32_t gLmLastActualPuu = 0;
+static bool gLmLastActualValid = false;
+static bool gLmCutConfirmValid = false;
+static int32_t gLmCutConfirmPuu = 0;
+static bool gLmCutPathsValid = false;
+static bool gLmCutPathsReserved = false;
+static int32_t gLmCutPuuR = 0;
+static int32_t gLmCutPuuL = 0;
+static int32_t gLmCutReadR = 0;
+static int32_t gLmCutReadL = 0;
+static uint8_t gLmCutPathReq = 0;
+static uint8_t gLmLastCutPath = 0;
+static bool gLmCutPathsWrote = false;
+static bool gLmCutPathFault = false;
 
 static void lmPoll() {
   if (gLmPoll) gLmPoll();
@@ -124,13 +141,29 @@ static uint16_t modbusCrc16(const uint8_t* data, size_t len) {
 }
 
 static bool modbusParseRxOk(const uint8_t* tx, size_t txLen, const uint8_t* rx, size_t rxLen) {
-  if (rxLen < 4) return false;
+  if (rxLen < 5 || txLen < 2) return false;
   uint16_t crc = modbusCrc16(rx, rxLen - 2);
   if (rx[rxLen - 2] != (uint8_t)(crc & 0xFF) || rx[rxLen - 1] != (uint8_t)(crc >> 8)) return false;
   if (rx[0] != MODBUS_ASDA_SLAVE_ID) return false;
-  if (tx[1] == 0x06 && rxLen >= 8) return memcmp(tx, rx, 6) == 0;
-  if (tx[1] == 0x10 && rxLen >= 8) return rx[1] == 0x10;
-  if (tx[1] == 0x03 && rxLen >= 5) return rx[1] == 0x03;
+  if (rx[1] == (uint8_t)(tx[1] | 0x80)) return false;
+  if (tx[1] == 0x06) {
+    if (rxLen != 8) return false;
+    return memcmp(tx, rx, 6) == 0;
+  }
+  if (tx[1] == 0x10) {
+    if (rxLen != 8 || rx[1] != 0x10) return false;
+    if (rx[2] != tx[2] || rx[3] != tx[3]) return false;
+    if (rx[4] != tx[4] || rx[5] != tx[5]) return false;
+    return true;
+  }
+  if (tx[1] == 0x03) {
+    if (rx[1] != 0x03 || txLen < 6) return false;
+    uint16_t qty = ((uint16_t)tx[4] << 8) | tx[5];
+    uint8_t expectBytes = (uint8_t)(qty * 2u);
+    if (rx[2] != expectBytes) return false;
+    if (rxLen != (size_t)(5 + expectBytes)) return false;
+    return true;
+  }
   return false;
 }
 
@@ -151,6 +184,7 @@ static bool modbusTxRx(const uint8_t* tx, size_t txLen, uint8_t* rx, size_t* rxL
       rx[n++] = (uint8_t)ModbusSerial.read();
     }
     if (n >= 5) {
+      if (rx[1] == (uint8_t)(tx[1] | 0x80) && n >= 5) break;
       if (tx[1] == 0x03 && n >= (size_t)(5 + rx[2])) break;
       if ((tx[1] == 0x06 || tx[1] == 0x10) && n >= 8) break;
     }
@@ -201,8 +235,13 @@ static bool modbusWriteReg32(uint16_t addr, int32_t value) {
   return ok;
 }
 
+static void lmguideInvalidateCutPaths();
+static bool lmguideApplyProfiles();
+static bool modbusReadReg32(uint16_t addr, int32_t* out);
+
 static void lmguideInvalidateProfiles() {
   gLmProfilesApplied = false;
+  lmguideInvalidateCutPaths();
 }
 
 static bool lmguideProfilesApplied() {
@@ -211,6 +250,112 @@ static bool lmguideProfilesApplied() {
 
 static uint16_t lmguideLastModbusWrites() {
   return gLmModbusWrites;
+}
+
+static int32_t lmguideLastTargetPuu() {
+  return gLmLastTargetPuu;
+}
+
+static int32_t lmguideLastActualPuu() {
+  return gLmLastActualPuu;
+}
+
+static bool lmguideLastActualValid() {
+  return gLmLastActualValid;
+}
+
+static void lmguideInvalidateCutConfirm() {
+  gLmCutConfirmValid = false;
+}
+
+static void lmguideInvalidateCutPaths() {
+  gLmCutPathsValid = false;
+}
+
+static void lmguideReleaseCutPaths() {
+  gLmCutPathsValid = false;
+  gLmCutPathsReserved = false;
+}
+
+static void lmguideSetCutPathRequest(uint8_t path) {
+  gLmCutPathReq = path;
+}
+
+static uint8_t lmguideLastCutPath() {
+  return gLmLastCutPath;
+}
+
+static bool lmguideCutPathFault() {
+  return gLmCutPathFault;
+}
+
+static bool lmguideCutPathsWrote() {
+  return gLmCutPathsWrote;
+}
+
+static int32_t lmguideCutReadR() {
+  return gLmCutReadR;
+}
+
+static int32_t lmguideCutReadL() {
+  return gLmCutReadL;
+}
+
+static bool lmguideConfigureCutPaths(int32_t rPuu, int32_t lPuu, bool allowSkip) {
+  gLmCutPathsWrote = false;
+  gLmModbusWrites = 0;
+  if (allowSkip && gLmCutPathsValid && gLmCutPuuR == rPuu && gLmCutPuuL == lPuu) {
+    int32_t gotR = 0;
+    int32_t gotL = 0;
+    if (modbusReadReg32(ASDA_REG_P6_003, &gotR) &&
+        modbusReadReg32(ASDA_REG_P6_007, &gotL) &&
+        gotR == rPuu && gotL == lPuu) {
+      gLmCutReadR = gotR;
+      gLmCutReadL = gotL;
+      gLmCutPathsReserved = true;
+      return true;
+    }
+    gLmCutPathsValid = false;
+  }
+  gLmCutPathsValid = false;
+  if (!gLmProfilesApplied && !lmguideApplyProfiles()) return false;
+  if (!modbusWriteReg32(ASDA_REG_P6_006, (int32_t)ASDA_PR1_PATH_DEF)) return false;
+  if (!modbusWriteReg32(ASDA_REG_P6_003, rPuu)) return false;
+  if (!modbusWriteReg32(ASDA_REG_P6_007, lPuu)) return false;
+  int32_t gotR = 0;
+  int32_t gotL = 0;
+  if (!modbusReadReg32(ASDA_REG_P6_003, &gotR)) return false;
+  if (!modbusReadReg32(ASDA_REG_P6_007, &gotL)) return false;
+  gLmCutReadR = gotR;
+  gLmCutReadL = gotL;
+  gLmCutPathsWrote = true;
+  if (gotR != rPuu || gotL != lPuu) return false;
+  gLmCutPuuR = rPuu;
+  gLmCutPuuL = lPuu;
+  gLmCutPathsValid = true;
+  gLmCutPathsReserved = true;
+  return true;
+}
+
+static bool lmguideIssueCutPath(int32_t targetPuu, uint8_t path) {
+  if (!gLmCutPathsValid) return false;
+  if (path != 1 && path != 3) return false;
+  int32_t expected = (path == 3) ? gLmCutPuuL : gLmCutPuuR;
+  if (expected != targetPuu) return false;
+  gLmLastCutPath = path;
+  if (!modbusWriteReg16(ASDA_REG_P5_007, path)) {
+    gLmCutPathsValid = false;
+    return false;
+  }
+  return true;
+}
+
+static bool lmguideCutConfirmValid() {
+  return gLmCutConfirmValid;
+}
+
+static int32_t lmguideCutConfirmPuu() {
+  return gLmCutConfirmPuu;
 }
 
 static bool modbusReadReg32(uint16_t addr, int32_t* out) {
@@ -294,6 +439,7 @@ static bool lmguideApplyProfiles() {
   if (!modbusWriteReg16(ASDA_REG_P5_021, cutDecel)) return false;
   if (!modbusWriteReg32(ASDA_REG_P5_060, cutSpeed01)) return false;
   if (!modbusWriteReg32(ASDA_REG_P6_002, (int32_t)ASDA_PR1_PATH_DEF)) return false;
+  if (!modbusWriteReg32(ASDA_REG_P6_006, (int32_t)ASDA_PR1_PATH_DEF)) return false;
 
   if (!modbusWriteReg16(ASDA_REG_P5_022, travelAccel)) return false;
   if (!modbusWriteReg16(ASDA_REG_P5_023, travelDecel)) return false;
@@ -347,68 +493,138 @@ static bool lmguideIssueMove(int32_t targetPuu, LmMoveProfile profile) {
   return modbusWriteReg16(ASDA_REG_P5_007, 2);
 }
 
-// Espera DO.TPOS (P0.046). Más rápido que ZSPD + P5.016 en cada vuelta:
-// un solo registro 16-bit hasta llegar; P5.016 solo una vez al confirmar.
-// Moves cortos (2º corte dual ~0.25–1 mm) a veces no bajan TPOS: aceptar
-// con TPOS+tol solo si hubo flanco OFF o recorrido ≥50 % del delta pedido.
-// No aceptar TPOS+tol pegado en la partida (falso “llegué” sin moverse).
-// Lectura Modbus fallida: reintentar hasta timeout (como release_part). Un
-// CRC/turno RS485 puntual no debe abortar el move → E044 intermitente.
+static void lmguideWaitRetry() {
+  for (uint8_t s = 0; s < 5; s++) {
+    lmPoll();
+    delay(1);
+  }
+}
+
+// Corte: estado mientras se mueve; posición al llegar. Exige tolerancia,
+// estabilidad, eje detenido y correspondencia con el PUU pedido.
+// No aceptar la posición de partida ni una confirmación anterior.
+// Viaje: estado mientras se mueve; una lectura de posición detenida en destino.
+// Lectura Modbus fallida: reintentar hasta timeout.
 static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
-                                 int32_t startPuu, bool haveStart) {
+                                 int32_t startPuu, bool haveStart,
+                                 LmMoveProfile profile) {
+  const bool cut = (profile == LM_PROFILE_CUT);
   uint32_t t0 = millis();
   bool sawLeave = false;
+  bool sawMotion = false;
+  bool havePrev = false;
+  int32_t prevPos = 0;
+  int32_t firstPos = 0;
+  bool haveFirst = false;
   while (millis() - t0 < timeoutMs) {
     lmPoll();
     if (lmAbortRequested()) return false;
     if (lmSafetyActive()) return false;
     uint16_t dwo = 0;
     if (!modbusReadReg16(ASDA_REG_P0_046, &dwo)) {
-      for (uint8_t s = 0; s < 5; s++) {
-        lmPoll();
-        delay(1);
-      }
+      lmguideWaitRetry();
       continue;
     }
-    if ((dwo & ASDA_DO_BIT_TPOS) == 0) {
-      sawLeave = true;
-      // 1 ms + lmPoll: el feed async del solape debe tickear (láser/V2);
-      // delay(5) seguido dejaba el alimentador en V1 y se pasaba el flanco.
-      for (uint8_t s = 0; s < 5; s++) {
-        lmPoll();
-        delay(1);
+    if ((dwo & ASDA_DO_BIT_TPOS) == 0) sawLeave = true;
+    bool stopped = (dwo & ASDA_DO_BIT_ZSPD) != 0;
+    bool needEvidence =
+        cut && haveStart && startPuu != targetPuu && !sawLeave && !sawMotion;
+
+    if (!stopped && !needEvidence) {
+      lmguideWaitRetry();
+      continue;
+    }
+
+    int32_t pos = 0;
+    if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) {
+      lmguideWaitRetry();
+      continue;
+    }
+    gLmLastActualPuu = pos;
+    gLmLastActualValid = true;
+    if (!haveFirst) {
+      firstPos = pos;
+      haveFirst = true;
+    } else if (pos != firstPos) {
+      sawMotion = true;
+    }
+    if (haveStart && pos != startPuu) sawMotion = true;
+
+    if (!stopped) {
+      lmguideWaitRetry();
+      continue;
+    }
+
+    if (!cut) {
+      if (!lmPositionWithinTol(pos, targetPuu, tolMm)) {
+        lmguideWaitRetry();
+        continue;
       }
+      if (!haveStart || startPuu == targetPuu) return true;
+      if (pos != startPuu || sawLeave || sawMotion) return true;
+      lmguideWaitRetry();
+      continue;
+    }
+
+    bool stable = havePrev && prevPos == pos;
+    prevPos = pos;
+    havePrev = true;
+    if (!stable || !lmPositionWithinTol(pos, targetPuu, tolMm)) {
+      lmguideWaitRetry();
+      continue;
+    }
+    if (!haveStart || startPuu == targetPuu) return true;
+    if (pos != startPuu) {
+      int32_t errNow = pos - targetPuu;
+      if (errNow < 0) errNow = -errNow;
+      int32_t errStart = startPuu - targetPuu;
+      if (errStart < 0) errStart = -errStart;
+      if (errNow <= errStart || sawLeave || sawMotion) return true;
+    }
+    lmguideWaitRetry();
+  }
+  return false;
+}
+
+static bool lmguideConfirmHeld(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
+                               LmMoveProfile profile) {
+  const bool cut = (profile == LM_PROFILE_CUT);
+  uint32_t t0 = millis();
+  bool havePrev = false;
+  int32_t prevPos = 0;
+  while (millis() - t0 < timeoutMs) {
+    lmPoll();
+    if (lmAbortRequested()) return false;
+    if (lmSafetyActive()) return false;
+    uint16_t dwo = 0;
+    if (!modbusReadReg16(ASDA_REG_P0_046, &dwo)) {
+      lmguideWaitRetry();
+      continue;
+    }
+    bool stopped = (dwo & ASDA_DO_BIT_ZSPD) != 0;
+    if (!stopped) {
+      lmguideWaitRetry();
       continue;
     }
     int32_t pos = 0;
     if (!modbusReadReg32(ASDA_REG_P5_016, &pos)) {
-      for (uint8_t s = 0; s < 5; s++) {
-        lmPoll();
-        delay(1);
-      }
+      lmguideWaitRetry();
       continue;
     }
-    if (!lmPositionWithinTol(pos, targetPuu, tolMm)) {
-      for (uint8_t s = 0; s < 5; s++) {
-        lmPoll();
-        delay(1);
-      }
+    gLmLastActualPuu = pos;
+    gLmLastActualValid = true;
+    if (!cut) {
+      if (lmPositionWithinTol(pos, targetPuu, tolMm)) return true;
+      lmguideWaitRetry();
       continue;
     }
-    if (!haveStart || startPuu == targetPuu || sawLeave) {
+    bool stable = havePrev && prevPos == pos;
+    prevPos = pos;
+    havePrev = true;
+    if (stable && lmPositionWithinTol(pos, targetPuu, tolMm) && pos == targetPuu) {
       return true;
     }
-    int32_t cmd = targetPuu - startPuu;
-    if (cmd < 0) cmd = -cmd;
-    int32_t traveled = pos - startPuu;
-    if (traveled < 0) traveled = -traveled;
-    int32_t minTravel = cmd / 2;
-    if (minTravel < 1) minTravel = 1;
-    if (traveled >= minTravel) return true;
-    for (uint8_t s = 0; s < 5; s++) {
-      lmPoll();
-      delay(1);
-    }
+    lmguideWaitRetry();
   }
   return false;
 }
@@ -417,22 +633,57 @@ static bool lmguideMove(int32_t targetPuu, LmMoveProfile profile) {
   if (!gLmRt || !gLmAbort) return false;
   *gLmAbort = false;
   gLmModbusWrites = 0;
+  gLmLastTargetPuu = targetPuu;
+  gLmLastActualValid = false;
+  gLmLastCutPath = 0;
+  gLmCutPathFault = false;
+  lmguideInvalidateCutConfirm();
+  uint8_t pathReq = gLmCutPathReq;
+  gLmCutPathReq = 0;
   if (targetPuu != 0) gLmRt->lmguideHomed = false;
   // No saltar el comando por la tol de llegada (0.10 mm): un 2º corte dual con
   // offset 0.25–0.7 mm debe moverse. Solo omitir si ya está en el PUU pedido.
   for (uint8_t attempt = 1; attempt <= PARAM_LM_MOVE_MAX_ATTEMPTS; attempt++) {
     int32_t startPuu = 0;
     bool haveStart = modbusReadReg32(ASDA_REG_P5_016, &startPuu);
+    if (haveStart) {
+      gLmLastActualPuu = startPuu;
+      gLmLastActualValid = true;
+    }
     if (haveStart && startPuu == targetPuu) {
+      if (!lmguideConfirmHeld(targetPuu, PARAM_LM_MOVE_TOLERANCE_MM,
+                              PARAM_LM_MOVE_DONE_TIMEOUT_MS, profile)) {
+        return false;
+      }
       gLmRt->lmguideServoOn = true;
       if (targetPuu == 0) gLmRt->lmguideHomed = true;
+      if (profile == LM_PROFILE_CUT) {
+        gLmCutConfirmValid = true;
+        gLmCutConfirmPuu = targetPuu;
+      }
       return true;
     }
-    if (!lmguideIssueMove(targetPuu, profile)) return false;
+    if (profile == LM_PROFILE_CUT && (pathReq == 1 || pathReq == 3)) {
+      gLmLastCutPath = pathReq;
+      if (!lmguideIssueCutPath(targetPuu, pathReq)) {
+        gLmCutPathFault = true;
+        return false;
+      }
+    } else if (profile == LM_PROFILE_CUT && gLmCutPathsReserved) {
+      gLmCutPathFault = true;
+      return false;
+    } else if (!lmguideIssueMove(targetPuu, profile)) {
+      return false;
+    }
     if (lmguideWaitForTarget(targetPuu, PARAM_LM_MOVE_TOLERANCE_MM,
-                             PARAM_LM_MOVE_DONE_TIMEOUT_MS, startPuu, haveStart)) {
+                             PARAM_LM_MOVE_DONE_TIMEOUT_MS, startPuu, haveStart,
+                             profile)) {
       gLmRt->lmguideServoOn = true;
       if (targetPuu == 0) gLmRt->lmguideHomed = true;
+      if (profile == LM_PROFILE_CUT) {
+        gLmCutConfirmValid = true;
+        gLmCutConfirmPuu = targetPuu;
+      }
       return true;
     }
     if (lmAbortRequested()) return false;
@@ -461,6 +712,7 @@ static bool lmguideServoOn() {
   if (gLmYield) gLmYield(ASDA_SERVO_ON_SETTLE_MS);
   else delay(ASDA_SERVO_ON_SETTLE_MS);
   gLmRt->lmguideServoOn = true;
+  lmguideInvalidateCutPaths();
   return true;
 }
 
@@ -486,6 +738,7 @@ static bool lmguideAlarmReset() {
 
 static bool lmguideStop() {
   if (gLmAbort) *gLmAbort = true;
+  lmguideInvalidateCutConfirm();
   return modbusWriteReg16(ASDA_REG_P5_007, 1000);
 }
 
@@ -530,6 +783,7 @@ static bool lmguideHome() {
   /* Pedido explícito de home: siempre buscar tope por torque.
    * No adoptar HOME latcheado en un PUU 0 falso (queda “home donde sea”). */
   gLmRt->lmguideHomed = false;
+  lmguideInvalidateCutConfirm();
   if (!lmguideServoOn()) return false;
   int32_t puuStart = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;

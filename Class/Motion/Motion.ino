@@ -1039,15 +1039,30 @@ static void printFeedStageResultJson(const FeedStageResult& r) {
 }
 
 // Ack de movimiento con estado útil (evita status aparte tras lmguide_move).
-static void printLmguideMoveResult(bool ok, bool setDataApplied) {
+static void printLmguideMoveResult(bool ok, bool setDataApplied, long moveId,
+                                 int32_t requestedPuu) {
   Serial.print(F("{\"op\":\"lmguide_move\",\"ok\":"));
   Serial.print(ok ? "true" : "false");
+  Serial.print(F(",\"move_id\":"));
+  Serial.print(moveId);
+  Serial.print(F(",\"puu\":"));
+  Serial.print((long)requestedPuu);
+  Serial.print(F(",\"actual_puu\":"));
+  if (lmguideLastActualValid()) Serial.print((long)lmguideLastActualPuu());
+  else Serial.print(F("null"));
   Serial.print(F(",\"lm_homed\":"));
   Serial.print(gRt.lmguideHomed ? "true" : "false");
   Serial.print(F(",\"modbus_writes\":"));
   Serial.print((unsigned)lmguideLastModbusWrites());
   Serial.print(F(",\"profiles_applied\":"));
   Serial.print(lmguideProfilesApplied() ? "true" : "false");
+  Serial.print(F(",\"confirm\":"));
+  Serial.print(ok ? "true" : "false");
+  Serial.print(F(",\"cut_path\":"));
+  Serial.print((unsigned)lmguideLastCutPath());
+  if (!ok && lmguideCutPathFault()) {
+    Serial.print(F(",\"error\":\"cut_paths\""));
+  }
   if (setDataApplied) {
     Serial.print(F(",\"set_data\":true"));
   }
@@ -1102,11 +1117,16 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   const bool useBlower = (blowerMs > 0);
 
   int32_t startPuu = 0;
+  lmguideInvalidateCutConfirm();
   if (modbusReadReg32(ASDA_REG_P5_016, &startPuu) &&
       lmPositionWithinTol(startPuu, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
-    gRt.lmguideHomed = true;
-    gRt.lmguideServoOn = true;
-    return true;
+    uint16_t dwoHome = 0;
+    if (modbusReadReg16(ASDA_REG_P0_046, &dwoHome) &&
+        (dwoHome & ASDA_DO_BIT_ZSPD)) {
+      gRt.lmguideHomed = true;
+      gRt.lmguideServoOn = true;
+      return true;
+    }
   }
 
   gLmModbusWrites = 0;
@@ -1146,27 +1166,18 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
       continue;
     }
 
-    bool atTarget = false;
-    if ((dwo & ASDA_DO_BIT_TPOS) != 0) {
+    // En movimiento solo se lee el estado. La posición se lee con el eje detenido.
+    // Al cumplir tolerancia y paro, se acepta sin otra lectura.
+    if ((dwo & ASDA_DO_BIT_ZSPD) != 0) {
       int32_t pos = 0;
       if (modbusReadReg32(ASDA_REG_P5_016, &pos) &&
           lmPositionWithinTol(pos, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
-        atTarget = true;
+        gRt.lmguideHomed = true;
+        gRt.lmguideServoOn = true;
+        // Llegó a home antes de vencer el delay → omitir blower (rules §4.8).
+        if (blowerStarted) blowerOff();
+        return true;
       }
-    }
-
-    // Llegó a home antes de vencer el delay → omitir blower (rules §4.8).
-    if (atTarget && !blowerStarted) {
-      gRt.lmguideHomed = true;
-      gRt.lmguideServoOn = true;
-      return true;
-    }
-
-    if (atTarget) {
-      gRt.lmguideHomed = true;
-      gRt.lmguideServoOn = true;
-      blowerOff();
-      return true;
     }
     delay(5);
   }
@@ -1788,18 +1799,56 @@ static void handleSerialLine(char* line) {
     Serial.println(F("}"));
     return;
   }
+  if (strstr(line, "\"op\":\"lmguide_cut_release\"")) {
+    lmguideReleaseCutPaths();
+    Serial.println(F("{\"op\":\"lmguide_cut_release\",\"ok\":true}"));
+    return;
+  }
+  if (strstr(line, "\"op\":\"lmguide_cut_cfg\"")) {
+    if (safetyIsActive()) {
+      Serial.println(F("{\"op\":\"lmguide_cut_cfg\",\"ok\":false,\"error\":\"safety\"}"));
+      return;
+    }
+    int32_t rPuu = (int32_t)jsonReadLong(line, "r_puu", 0);
+    int32_t lPuu = (int32_t)jsonReadLong(line, "l_puu", 0);
+    bool allowSkip = jsonReadBool(line, "verify", true);
+    bool ok = lmguideConfigureCutPaths(rPuu, lPuu, allowSkip);
+    Serial.print(F("{\"op\":\"lmguide_cut_cfg\",\"ok\":"));
+    Serial.print(ok ? "true" : "false");
+    Serial.print(F(",\"r_puu\":"));
+    Serial.print((long)rPuu);
+    Serial.print(F(",\"l_puu\":"));
+    Serial.print((long)lPuu);
+    Serial.print(F(",\"r_read\":"));
+    Serial.print((long)lmguideCutReadR());
+    Serial.print(F(",\"l_read\":"));
+    Serial.print((long)lmguideCutReadL());
+    Serial.print(F(",\"wrote\":"));
+    Serial.print(lmguideCutPathsWrote() ? "true" : "false");
+    Serial.print(F(",\"modbus_writes\":"));
+    Serial.print((unsigned)lmguideLastModbusWrites());
+    Serial.println(F("}"));
+    return;
+  }
   if (strstr(line, "\"op\":\"lmguide_move\"")) {
     if (safetyIsActive()) {
-      Serial.println(F("{\"op\":\"lmguide_move\",\"ok\":false,\"error\":\"safety\"}"));
+      long moveIdSafe = jsonReadLong(line, "move_id", 0);
+      Serial.print(F("{\"op\":\"lmguide_move\",\"ok\":false,\"error\":\"safety\",\"move_id\":"));
+      Serial.print(moveIdSafe);
+      Serial.println(F("}"));
       return;
     }
     bool setDataApplied = false;
+    long moveId = jsonReadLong(line, "move_id", 0);
     if (strstr(line, "target_length_mm") || strstr(line, "tolerance_mm") ||
         strstr(line, "modelo_id") || strstr(line, "measure_comp_mm")) {
       applyDataFromJson(line);
       setDataApplied = true;
     }
     LmMoveProfile profile = jsonReadLmProfile(line, LM_PROFILE_TRAVEL);
+    long cutPath = jsonReadLong(line, "cut_path", 0);
+    if (cutPath == 1 || cutPath == 3) lmguideSetCutPathRequest((uint8_t)cutPath);
+    else lmguideSetCutPathRequest(0);
     // Compat: rampas embebidas sin perfiles aplicados (App antigua).
     if (!lmguideProfilesApplied() &&
         (strstr(line, "lm_pr_speed_rpm") || strstr(line, "lm_accel_ms") ||
@@ -1818,11 +1867,15 @@ static void handleSerialLine(char* line) {
     }
     long customPuu = jsonReadLong(line, "puu", LONG_MIN);
     bool ok = false;
-    if (customPuu != LONG_MIN)
-      ok = lmguideMove((int32_t)customPuu, profile);
-    else
+    int32_t requestedPuu = 0;
+    if (customPuu != LONG_MIN) {
+      requestedPuu = (int32_t)customPuu;
+      ok = lmguideMove(requestedPuu, profile);
+    } else {
       ok = lmguideMoveNamed(target, profile);
-    printLmguideMoveResult(ok, setDataApplied);
+      requestedPuu = lmguideLastTargetPuu();
+    }
+    printLmguideMoveResult(ok, setDataApplied, moveId, requestedPuu);
     return;
   }
   if (strstr(line, "\"op\":\"feeder_reverse\"")) {

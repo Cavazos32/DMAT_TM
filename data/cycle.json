@@ -10,7 +10,7 @@
   "ms_at_home_end": 50,
   "cut_offset_mm": 0.0,
   "cut_comp_mode": true,
-  "cut_comp_dual_mm": 0.5,
+  "cut_comp_dual_mm": -0.5,
   "cut_comp_r_mm": 2.0,
   "cut_comp_l_mm": 1.8,
   "deposit_batch_size": 50,

@@ -57,7 +57,7 @@ INPROCESS_API_URL = (
     os.environ.get("HMI_INPROCESS_API", "").strip()
     or f"http://reynosa:5003/api/WorkstationSlots/inprocess/{WORKSTATION_ID}"
 )
-INPROCESS_TIMEOUT_S = 3
+INPROCESS_TIMEOUT_S = 10
 
 # Vías de operador. No son parámetros del ciclo automático.
 PURGE_PARK_MM = 250.0
@@ -847,6 +847,9 @@ _WORK_ORDER = {
     "qty": None,
     "updated_at": None,
 }
+_WORK_ORDER_FETCH_LOCK = threading.Lock()
+_WORK_ORDER_FETCHING = False
+_WORK_ORDER_SEQ = 0
 
 # produccion = orden API; develop = modelo trial editable (qty + longitud).
 _APP_MODE = "produccion"
@@ -1355,6 +1358,438 @@ def _mm_to_puu(mm, tune=None) -> int:
     return int(round(LMGUIDE_PUU_SIGN * snapped * _lm_steps_per_mm(tune)))
 
 
+def _mm_to_puu_scaled(mm, steps_per_mm: float) -> int:
+    snapped = _snap_lm_mm(mm)
+    return int(round(LMGUIDE_PUU_SIGN * snapped * float(steps_per_mm)))
+
+
+def _lm_tol_puu(steps_per_mm: float) -> int:
+    return int(round(LMGUIDE_MM_RES * float(steps_per_mm)))
+
+
+_LM_MOVE_SEQ = 0
+_LM_CUT_CONFIRM = {
+    "valid": False,
+    "move_id": 0,
+    "target_puu": None,
+    "actual_puu": None,
+}
+_CUT_PIECE = {
+    "ready": False,
+    "sides": "",
+    "kind": "inicial",
+    "plan": None,
+    "cut_r": "",
+    "cut_l": "",
+    "apply_after": False,
+}
+_CUT_PENDING = None
+_CUT_PATHS = {"valid": False, "r_puu": None, "l_puu": None}
+
+
+def _cut_paths_invalidate() -> None:
+    _CUT_PATHS["valid"] = False
+    _CUT_PATHS["r_puu"] = None
+    _CUT_PATHS["l_puu"] = None
+    _lm_confirm_invalidate()
+
+
+def _cut_path_for_side(side: str) -> int:
+    return 3 if str(side).upper() == "L" else 1
+
+
+def _release_cut_paths() -> None:
+    _cut_paths_invalidate()
+    try:
+        _cycle_motion_send({"op": "lmguide_cut_release"}, timeout_s=2.0)
+    except Exception:
+        pass
+
+
+def _ensure_cut_paths(cfg: dict | None = None) -> tuple[bool, str]:
+    if cfg is None:
+        if _LOT.get("active"):
+            cfg = _lot_cut_cfg()
+        elif isinstance(_CUT_PIECE.get("plan"), dict):
+            plan = _CUT_PIECE["plan"]
+            cfg = {"r_puu": plan.get("r_puu"), "l_puu": plan.get("l_puu")}
+        else:
+            cfg, err = _ensure_cut_cfg_for_piece()
+            if err:
+                return False, err
+    if not isinstance(cfg, dict):
+        return False, "Plan de corte incompleto."
+    try:
+        r_puu = int(cfg["r_puu"])
+        l_puu = int(cfg["l_puu"])
+    except (KeyError, TypeError, ValueError):
+        return False, "Plan de corte incompleto."
+    if (
+        _CUT_PATHS.get("valid")
+        and _CUT_PATHS.get("r_puu") == r_puu
+        and _CUT_PATHS.get("l_puu") == l_puu
+    ):
+        return True, ""
+    sent = _cycle_motion_send(
+        {
+            "op": "lmguide_cut_cfg",
+            "r_puu": r_puu,
+            "l_puu": l_puu,
+            "verify": True,
+        },
+        timeout_s=4.0,
+    )
+    if not sent.get("sent"):
+        _cut_paths_invalidate()
+        return False, "No se configuraron las rutas de corte."
+    msg = _motion_reply_op(sent, "lmguide_cut_cfg") or {}
+    if not msg or not bool(msg.get("ok")):
+        _cut_paths_invalidate()
+        return False, "La configuración de PR1/PR3 no quedó verificada."
+    try:
+        if int(msg.get("r_read")) != r_puu or int(msg.get("l_read")) != l_puu:
+            _cut_paths_invalidate()
+            return False, "La lectura de PR1/PR3 no coincide con el plan."
+    except (TypeError, ValueError):
+        _cut_paths_invalidate()
+        return False, "La lectura de PR1/PR3 no coincide con el plan."
+    _CUT_PATHS["valid"] = True
+    _CUT_PATHS["r_puu"] = r_puu
+    _CUT_PATHS["l_puu"] = l_puu
+    _prod_write(
+        f"PR CUT | PR1={r_puu} | PR3={l_puu} | "
+        f"R_READ={msg.get('r_read')} | L_READ={msg.get('l_read')} | "
+        f"WROTE={1 if msg.get('wrote') else 0} | "
+        f"MODBUS_WRITES={int(msg.get('modbus_writes') or 0)}"
+    )
+    return True, ""
+
+
+def _next_lm_move_id() -> int:
+    global _LM_MOVE_SEQ
+    _LM_MOVE_SEQ = (_LM_MOVE_SEQ + 1) & 0x7FFFFFFF
+    if _LM_MOVE_SEQ == 0:
+        _LM_MOVE_SEQ = 1
+    return _LM_MOVE_SEQ
+
+
+def _lm_confirm_invalidate() -> None:
+    _LM_CUT_CONFIRM["valid"] = False
+    _LM_CUT_CONFIRM["move_id"] = 0
+    _LM_CUT_CONFIRM["target_puu"] = None
+    _LM_CUT_CONFIRM["actual_puu"] = None
+
+
+def _lm_reply_matches(msg: dict, move_id: int, puu: int | None) -> bool:
+    if not isinstance(msg, dict) or msg.get("op") != "lmguide_move":
+        return False
+    try:
+        if int(msg.get("move_id")) != int(move_id):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if puu is None:
+        return True
+    try:
+        return int(msg.get("puu")) == int(puu)
+    except (TypeError, ValueError):
+        return False
+
+
+def _parse_cut_number(value, name: str) -> tuple[float | None, str]:
+    if isinstance(value, bool) or value is None:
+        return None, f"{name} no es un número válido."
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None, f"{name} no es un número válido."
+    if not math.isfinite(number):
+        return None, f"{name} no es un número finito."
+    return number, ""
+
+
+def _validate_cut_comp_values(src: dict) -> tuple[dict | None, str]:
+    out = {}
+    for key, label in (
+        ("cut_comp_dual_mm", "Compensación Dual"),
+        ("cut_comp_r_mm", "Compensación R"),
+        ("cut_comp_l_mm", "Compensación L"),
+    ):
+        raw = src.get(key, 0.0) if isinstance(src, dict) else None
+        if raw is None:
+            raw = 0.0
+        number, err = _parse_cut_number(raw, label)
+        if err:
+            return None, err
+        out[key] = _snap_lm_mm(number)
+    return out, ""
+
+
+def _build_frozen_cut_cfg(
+    length, dual, comp_r, comp_l, steps_per_mm
+) -> tuple[dict | None, str]:
+    length_n, err = _parse_cut_number(length, "Longitud nominal")
+    if err:
+        return None, err
+    if length_n <= 0:
+        return None, "Longitud nominal inválida."
+    steps_n, err = _parse_cut_number(steps_per_mm, "Escala PUU")
+    if err:
+        return None, err
+    if steps_n <= 0:
+        return None, "Escala de conversión a PUU inválida."
+    comps, err = _validate_cut_comp_values(
+        {
+            "cut_comp_dual_mm": dual,
+            "cut_comp_r_mm": comp_r,
+            "cut_comp_l_mm": comp_l,
+        }
+    )
+    if err:
+        return None, err
+    base = abs(length_n) - LMGUIDE_PIECE_OFFSET_MM
+    dual_mm = float(comps["cut_comp_dual_mm"])
+    comp_r_mm = float(comps["cut_comp_r_mm"])
+    comp_l_mm = float(comps["cut_comp_l_mm"])
+    r_mm = base + dual_mm + comp_r_mm
+    l_mm = base + dual_mm + comp_l_mm
+    if not math.isfinite(r_mm) or not math.isfinite(l_mm):
+        return None, "Posición de corte no finita."
+    travel = float(LMGUIDE_MAX_TRAVEL_MM)
+    if abs(r_mm) > travel or abs(l_mm) > travel:
+        return None, "Posición de corte fuera de la carrera del LM Guide."
+    r_cmd = _snap_lm_mm(r_mm)
+    l_cmd = _snap_lm_mm(l_mm)
+    return {
+        "valid": True,
+        "length_mm": abs(length_n),
+        "dual_mm": dual_mm,
+        "comp_r_mm": comp_r_mm,
+        "comp_l_mm": comp_l_mm,
+        "base_mm": base,
+        "r_mm": r_cmd,
+        "l_mm": l_cmd,
+        "r_puu": _mm_to_puu_scaled(r_cmd, steps_n),
+        "l_puu": _mm_to_puu_scaled(l_cmd, steps_n),
+        "steps_per_mm": steps_n,
+    }, ""
+
+
+def _freeze_lot_cut_cfg(params: dict, length: float) -> tuple[bool, str]:
+    comps, err = _validate_cut_comp_values(params)
+    if err:
+        return False, err
+    steps = _lm_steps_per_mm()
+    cfg, err = _build_frozen_cut_cfg(
+        length,
+        comps["cut_comp_dual_mm"],
+        comps["cut_comp_r_mm"],
+        comps["cut_comp_l_mm"],
+        steps,
+    )
+    if err or cfg is None:
+        return False, err or "Plan de corte inválido."
+    _LOT["cut_cfg"] = cfg
+    _cut_paths_invalidate()
+    _LOT["cut_comp_mode"] = True
+    _LOT["cut_comp_dual_mm"] = cfg["dual_mm"]
+    _LOT["cut_comp_r_mm"] = cfg["comp_r_mm"]
+    _LOT["cut_comp_l_mm"] = cfg["comp_l_mm"]
+    _LOT["length_mm"] = cfg["length_mm"]
+    return True, ""
+
+
+def _lot_cut_cfg() -> dict | None:
+    cfg = _LOT.get("cut_cfg")
+    if isinstance(cfg, dict) and cfg.get("valid"):
+        return cfg
+    return None
+
+
+def _cut_piece_reset() -> None:
+    _CUT_PIECE["ready"] = False
+    _CUT_PIECE["sides"] = ""
+    _CUT_PIECE["plan"] = None
+    _CUT_PIECE["cut_r"] = ""
+    _CUT_PIECE["cut_l"] = ""
+    _lm_confirm_invalidate()
+
+
+def _piece_sides_for_cut() -> str:
+    if _MACHINE_STATE.get("rutina") == "checklist":
+        return "LR"
+    if _LOT.get("active"):
+        return _lot_cycle_sides_now()
+    return _feed_sides_of(_load_cycle_params())
+
+
+def _plan_from_frozen(cfg: dict, sides: str) -> dict:
+    sides = str(sides or "R").strip().upper()
+    if sides not in ("R", "L", "LR"):
+        sides = "R"
+    r_mm = float(cfg["r_mm"])
+    l_mm = float(cfg["l_mm"])
+    r_puu = int(cfg["r_puu"])
+    l_puu = int(cfg["l_puu"])
+
+    def side_name(side: str) -> str:
+        return {"R": "derecho", "L": "izquierdo", "LR": "L y R"}[side]
+
+    def valve_of(side: str) -> str:
+        return {"R": "cutter_r", "L": "cutter_l"}[side]
+
+    if sides == "R":
+        order = [("R", r_mm, r_puu)]
+    elif sides == "L":
+        order = [("L", l_mm, l_puu)]
+    elif r_puu == l_puu:
+        order = [("R", r_mm, r_puu), ("L", l_mm, l_puu)]
+    elif abs(r_puu) < abs(l_puu):
+        # Menor desplazamiento físico desde home, con signo de trabajo -1.
+        order = [("R", r_mm, r_puu), ("L", l_mm, l_puu)]
+    else:
+        order = [("L", l_mm, l_puu), ("R", r_mm, r_puu)]
+
+    first_side, first_mm, first_puu = order[0]
+    if len(order) > 1:
+        second_side, second_mm, second_puu = order[1]
+    else:
+        second_side, second_mm, second_puu = "", first_mm, first_puu
+    last_mm = max(item[1] for item in order)
+    return {
+        "mode": True,
+        "sequential": len(order) > 1,
+        "base_mm": float(cfg["base_mm"]),
+        "general_mm": float(cfg["dual_mm"]),
+        "last_mm": last_mm,
+        "first_side": first_side,
+        "first_mm": first_mm,
+        "first_puu": first_puu,
+        "first_valve": valve_of(first_side),
+        "first_label": side_name(first_side),
+        "second_side": second_side,
+        "second_mm": second_mm,
+        "second_puu": second_puu,
+        "second_valve": valve_of(second_side) if second_side else "",
+        "second_label": side_name(second_side) if second_side else "",
+        "comp_dual_mm": float(cfg["dual_mm"]),
+        "comp_r_mm": float(cfg["comp_r_mm"]),
+        "comp_l_mm": float(cfg["comp_l_mm"]),
+        "r_mm": r_mm,
+        "l_mm": l_mm,
+        "r_puu": r_puu,
+        "l_puu": l_puu,
+        "same_puu": r_puu == l_puu,
+        "length_mm": float(cfg["length_mm"]),
+        "steps_per_mm": float(cfg["steps_per_mm"]),
+        "sides": sides,
+    }
+
+
+def _ensure_cut_cfg_for_piece() -> tuple[dict | None, str]:
+    if _LOT.get("active"):
+        cfg = _lot_cut_cfg()
+        if cfg is None:
+            return None, "Plan de corte del lote incompleto."
+        return cfg, ""
+    params = _load_cycle_params()
+    length = _target_length_mm()
+    comps, err = _validate_cut_comp_values(params)
+    if err:
+        return None, err
+    cfg, err = _build_frozen_cut_cfg(
+        length,
+        comps["cut_comp_dual_mm"],
+        comps["cut_comp_r_mm"],
+        comps["cut_comp_l_mm"],
+        _lm_steps_per_mm(),
+    )
+    if err or cfg is None:
+        return None, err or "Plan de corte inválido."
+    return cfg, ""
+
+
+def _capture_piece_cut_plan() -> tuple[dict | None, str]:
+    if _CUT_PIECE.get("ready") and isinstance(_CUT_PIECE.get("plan"), dict):
+        return _CUT_PIECE["plan"], ""
+    cfg, err = _ensure_cut_cfg_for_piece()
+    if err or cfg is None:
+        return None, err or "Plan de corte inválido."
+    sides = _piece_sides_for_cut()
+    plan = _plan_from_frozen(cfg, sides)
+    _CUT_PIECE["ready"] = True
+    _CUT_PIECE["sides"] = sides
+    _CUT_PIECE["plan"] = plan
+    if _LOT.get("active"):
+        _LOT["cut_mm"] = float(plan["last_mm"])
+    return plan, ""
+
+
+def _side_cut_state(side: str) -> str:
+    if side == "R":
+        return str(_CUT_PIECE.get("cut_r") or "")
+    if side == "L":
+        return str(_CUT_PIECE.get("cut_l") or "")
+    return ""
+
+
+def _side_cut_mark(side: str, state: str) -> None:
+    if side == "R":
+        _CUT_PIECE["cut_r"] = state
+    elif side == "L":
+        _CUT_PIECE["cut_l"] = state
+
+
+def _piece_has_cut_progress() -> bool:
+    return _side_cut_state("R") in ("done", "uncertain", "started") or _side_cut_state(
+        "L"
+    ) in ("done", "uncertain", "started")
+
+
+def _cycle_kind_label() -> str:
+    if _MACHINE_STATE.get("estado_label") == "Pausa" or _CUT_PIECE.get("kind") == "reanudado":
+        return str(_CUT_PIECE.get("kind") or "reanudado")
+    if int(_LOT.get("cycles_done") or 0) <= 0:
+        return "inicial"
+    return "continuo"
+
+
+def _prod_log_cut_side(
+    side: str,
+    plan: dict,
+    *,
+    target_mm: float,
+    target_puu: int,
+    actual_puu,
+    move_id,
+    position_ok: bool,
+    cut_ok: bool | None,
+) -> None:
+    try:
+        actual = int(actual_puu) if actual_puu is not None else None
+    except (TypeError, ValueError):
+        actual = None
+    delta = "" if actual is None else str(int(actual) - int(target_puu))
+    comp = plan["comp_r_mm"] if side == "R" else plan["comp_l_mm"]
+    cycle_no = int(_LOT.get("cycles_done") or 0) + 1
+    lot_id = int(_LOT.get("log_id") or 0)
+    line = (
+        f"CYCLE {cycle_no:03d} | {side} | LOT={lot_id} | "
+        f"NOM={float(plan['length_mm']):.1f} | "
+        f"DUAL={float(plan['comp_dual_mm']):+.1f} | "
+        f"COMP_{side}={float(comp):+.1f} | "
+        f"TARGET_MM={float(target_mm):.1f} | "
+        f"TARGET_PUU={int(target_puu)} | "
+        f"ACTUAL_PUU={'' if actual is None else actual} | "
+        f"DELTA_PUU={delta} | MOVE_ID={move_id} | "
+        f"{'POSITION_OK' if position_ok else 'POSITION_FAIL'} | "
+        f"{'CUT_OK' if cut_ok else ('CUT_SKIP' if cut_ok is None else 'CUT_FAIL')} | "
+        f"PR={_cut_path_for_side(side)} | "
+        f"{_cycle_kind_label()}"
+    )
+    _prod_write(line)
+
+
 def _calibrate_lm_steps_per_mm(tune: dict, mm_cmd, mm_real) -> dict:
     """Recalcula steps_per_mm con un punto: pedido vs real medido."""
     try:
@@ -1554,32 +1989,22 @@ def _cut_mm_of(length: float, params: dict | None = None) -> float:
 
 
 def _active_cut_plan() -> dict | None:
-    """Plan de corte del ciclo en curso. None si no hay longitud."""
-    if _MACHINE_STATE.get("rutina") == "checklist":
-        length = _target_length_mm()
-        return _build_cut_plan(length, _load_cycle_params(), "LR") if length > 0 else None
-    if _LOT["active"]:
-        length = float(_LOT.get("length_mm") or 0.0)
-        if length <= 0:
-            return None
-        params = {
-            "cut_comp_dual_mm": _LOT.get("cut_comp_dual_mm"),
-            "cut_comp_r_mm": _LOT.get("cut_comp_r_mm"),
-            "cut_comp_l_mm": _LOT.get("cut_comp_l_mm"),
-        }
-        return _build_cut_plan(length, params, _lot_cycle_sides_now())
-    params = _load_cycle_params()
-    length = _target_length_mm()
-    if length <= 0:
+    """Plan de corte del ciclo en curso. None si no hay longitud o plan inválido."""
+    plan, err = _capture_piece_cut_plan()
+    if err:
         return None
-    return _build_cut_plan(length, params, _feed_sides_of(params))
+    return plan
 
 
 def _sync_active_lot_cut_comp(params: dict | None = None) -> bool:
-    """Aplica dual + R/L al lote en curso (corte/depósito siguientes)."""
+    """Guarda compensaciones pendientes. El plan activo no cambia hasta Reanudar."""
+    global _CUT_PENDING
     if not _LOT.get("active"):
         return False
-    comps = _cut_comp_params_of(params)
+    src = params if isinstance(params, dict) else _load_cycle_params()
+    comps, err = _validate_cut_comp_values(src)
+    if err or comps is None:
+        return False
     dual = float(comps["cut_comp_dual_mm"])
     comp_r = float(comps["cut_comp_r_mm"])
     comp_l = float(comps["cut_comp_l_mm"])
@@ -1591,14 +2016,65 @@ def _sync_active_lot_cut_comp(params: dict | None = None) -> bool:
         or abs(prev_r - comp_r) >= LMGUIDE_MM_RES
         or abs(prev_l - comp_l) >= LMGUIDE_MM_RES
     )
-    _LOT["cut_comp_mode"] = True
-    _LOT["cut_comp_dual_mm"] = dual
-    _LOT["cut_comp_r_mm"] = comp_r
-    _LOT["cut_comp_l_mm"] = comp_l
-    plan = _active_cut_plan()
-    if plan is not None:
-        _LOT["cut_mm"] = float(plan["last_mm"])
+    _CUT_PENDING = {
+        "cut_comp_dual_mm": dual,
+        "cut_comp_r_mm": comp_r,
+        "cut_comp_l_mm": comp_l,
+    }
     return changed
+
+
+def _apply_pending_cut_comp_on_resume() -> tuple[bool, str]:
+    """Aplica compensaciones guardadas en pausa. Conserva cortes ya hechos."""
+    global _CUT_PENDING
+    if not _LOT.get("active") or not isinstance(_CUT_PENDING, dict):
+        return True, ""
+    pending = dict(_CUT_PENDING)
+    length = float(_LOT.get("length_mm") or 0.0)
+    cfg, err = _build_frozen_cut_cfg(
+        length,
+        pending.get("cut_comp_dual_mm"),
+        pending.get("cut_comp_r_mm"),
+        pending.get("cut_comp_l_mm"),
+        float((_lot_cut_cfg() or {}).get("steps_per_mm") or _lm_steps_per_mm()),
+    )
+    if err or cfg is None:
+        return False, err or "Compensaciones pendientes inválidas."
+    if _piece_has_cut_progress():
+        _CUT_PIECE["apply_after"] = True
+        _CUT_PIECE["pending_cfg"] = cfg
+        _CUT_PENDING = None
+        return True, ""
+    _LOT["cut_cfg"] = cfg
+    _cut_paths_invalidate()
+    _LOT["cut_comp_dual_mm"] = cfg["dual_mm"]
+    _LOT["cut_comp_r_mm"] = cfg["comp_r_mm"]
+    _LOT["cut_comp_l_mm"] = cfg["comp_l_mm"]
+    _CUT_PENDING = None
+    if _CUT_PIECE.get("ready"):
+        sides = str(_CUT_PIECE.get("sides") or _piece_sides_for_cut())
+        plan = _plan_from_frozen(cfg, sides)
+        _CUT_PIECE["plan"] = plan
+        _LOT["cut_mm"] = float(plan["last_mm"])
+        _lm_confirm_invalidate()
+    return True, ""
+
+
+def _apply_deferred_cut_comp() -> None:
+    global _CUT_PENDING
+    if not _CUT_PIECE.get("apply_after"):
+        return
+    cfg = _CUT_PIECE.get("pending_cfg")
+    _CUT_PIECE["apply_after"] = False
+    _CUT_PIECE.pop("pending_cfg", None)
+    if not isinstance(cfg, dict) or not cfg.get("valid"):
+        return
+    _LOT["cut_cfg"] = cfg
+    _cut_paths_invalidate()
+    _LOT["cut_comp_dual_mm"] = cfg["dual_mm"]
+    _LOT["cut_comp_r_mm"] = cfg["comp_r_mm"]
+    _LOT["cut_comp_l_mm"] = cfg["comp_l_mm"]
+    _cut_piece_reset()
 
 
 def _clear_of(deposit: float, clearance: float) -> float:
@@ -1869,10 +2345,12 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
     if op == "lmguide_init":
         return tune, ['{"op":"lmguide_servo_on"}']
     if op == "lmguide_servo":
+        _cut_paths_invalidate()
         if body.get("on"):
             return tune, ['{"op":"lmguide_servo_on"}']
         return tune, ['{"op":"lmguide_servo_off"}']
     if op == "lmguide_alarm_reset":
+        _cut_paths_invalidate()
         return tune, ['{"op":"lmguide_alarm_reset"}']
     if op == "feeder_servo":
         side = str(body.get("side") or "").strip().upper()
@@ -1883,7 +2361,7 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
     if op == "lmguide_home":
         return tune, ['{"op":"lmguide_home"}']
     if op == "lmguide_move_home":
-        payload = {"op": "lmguide_move", "target": "home"}
+        payload = {"op": "lmguide_move", "target": "home", "move_id": _next_lm_move_id()}
         payload.update(
             _lm_move_exec_fields(
                 tune, for_cut=_parse_bool(body.get("for_cut"), False)
@@ -1893,9 +2371,15 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
     if op == "lmguide_move":
         if body.get("mm") is None or body.get("mm") == "":
             raise ValueError("Falta la posición en mm.")
+        if _parse_bool(body.get("for_cut"), False) and (
+            _LOT.get("active") or _CUT_PATHS.get("valid")
+        ):
+            raise ValueError(
+                "Hay un lote o rutas de corte reservadas. El movimiento manual de corte no puede sobrescribir PR1/PR3."
+            )
         puu = _mm_to_puu(body.get("mm"), tune)
         tune["lmguide"]["pos_puu"] = puu
-        payload = {"op": "lmguide_move", "puu": puu}
+        payload = {"op": "lmguide_move", "puu": puu, "move_id": _next_lm_move_id()}
         # Manual: for_cut elige cut (PR1) o travel (PR2).
         payload.update(
             _lm_move_exec_fields(
@@ -2823,6 +3307,8 @@ def _read_lines_until_op(
     trace_prefix: str | None = None,
     inject=None,
     on_line=None,
+    expect_move_id: int | None = None,
+    expect_puu: int | None = None,
 ) -> list[str]:
     """Lee líneas completas hasta la respuesta pedida, conservando las intermedias.
 
@@ -2857,6 +3343,8 @@ def _read_lines_until_op(
         # ReleasePart / lmguide_move terminan por su propio ack.
         # feed_stage del solape se recoge por on_line/poll; no bloquear el
         # bloque principal (sync solo antes del STEP 04).
+        if expect_move_id is not None and want_op == "lmguide_move":
+            return _lm_reply_matches(msg, expect_move_id, expect_puu)
         return want_op in seen
 
     while time.time() < deadline and len(out) < max_lines:
@@ -5738,11 +6226,26 @@ def _send_motion_serial(
                 ser.write((line + "\n").encode("ascii", "replace"))
                 ser.flush()
             try:
-                expected_op = str(json.loads(line).get("op") or "")
+                request_obj = json.loads(line)
+                expected_op = str(request_obj.get("op") or "")
             except (TypeError, json.JSONDecodeError):
+                request_obj = {}
                 expected_op = ""
             if reply_until_op and index == len(lines) - 1:
                 expected_op = reply_until_op
+            expect_move_id = None
+            expect_puu = None
+            if expected_op == "lmguide_move" and isinstance(request_obj, dict):
+                if request_obj.get("move_id") is not None:
+                    try:
+                        expect_move_id = int(request_obj.get("move_id"))
+                    except (TypeError, ValueError):
+                        expect_move_id = None
+                if request_obj.get("puu") is not None:
+                    try:
+                        expect_puu = int(request_obj.get("puu"))
+                    except (TypeError, ValueError):
+                        expect_puu = None
             wait_s = line_timeout_s if line_timeout_s is not None else _reply_wait_s(line)
             if expected_op:
                 got = _read_lines_until_op(
@@ -5752,6 +6255,8 @@ def _send_motion_serial(
                     trace_prefix="[Motion RX]" if trace_motion else None,
                     inject=inject if index == len(lines) - 1 else None,
                     on_line=on_line if index == len(lines) - 1 else None,
+                    expect_move_id=expect_move_id,
+                    expect_puu=expect_puu,
                 )
                 replies.extend(got)
                 # status mudo ⇒ handle zombie (Monitor Serial / USB). No marcar
@@ -5984,12 +6489,8 @@ def _work_order_public() -> dict:
     if status not in _WORK_ORDER_STATUS_LABEL:
         status = "sin_orden"
     develop = _is_develop()
-    has_item = bool(str(_WORK_ORDER.get("item") or "").strip())
-    # Solo bloquea setup con orden activa. Lote terminado ya quitó la orden.
-    qty_locked = (not develop) and (
-        status == "cargada"
-        or (status == "error" and has_item)
-    )
+    # Bloquea setup con orden activa o mientras el aviso conserva los datos.
+    qty_locked = (not develop) and status in ("cargada", "terminada")
     label = "Develop / trial" if develop else _WORK_ORDER_STATUS_LABEL[status]
     return {
         "status": "develop" if develop else status,
@@ -6005,6 +6506,7 @@ def _work_order_public() -> dict:
         "setup_locked": qty_locked,
         "length_editable": develop,
         "mode": _app_mode(),
+        "consultando": bool(_WORK_ORDER_FETCHING),
     }
 
 
@@ -6123,15 +6625,22 @@ def _restore_prod_snapshot_locked(snap: dict | None) -> None:
 
 def _set_app_mode(mode: str) -> tuple[bool, str]:
     """Cambia produccion ↔ develop en local (sin API). Develop = trial."""
-    global _APP_MODE, _PROD_SNAPSHOT
+    global _APP_MODE, _PROD_SNAPSHOT, _WORK_ORDER_SEQ
     want = str(mode or "").strip().lower()
     if want not in ("produccion", "develop"):
         return False, "Modo no válido."
     if want == _app_mode():
         return True, ""
+    if _WORK_ORDER_FETCHING:
+        return False, "Espera a que termine la consulta de la orden."
+    if _lote_terminado_active():
+        return False, "Espera a que termine el aviso de lote terminado."
     with _CYCLE_SPAWN_LOCK:
         if _LOT["active"] or _LOT["tray_wait"]:
             return False, "No se cambia el modo con un lote en curso."
+        if _WORK_ORDER_FETCHING:
+            return False, "Espera a que termine la consulta de la orden."
+        _WORK_ORDER_SEQ += 1
         if want == "develop":
             _PROD_SNAPSHOT = _capture_prod_snapshot()
             ok, err = _apply_trial_model_locked()
@@ -6160,34 +6669,49 @@ def _work_order_clear_fields() -> None:
     _WORK_ORDER["qty"] = None
 
 
-def _fetch_inprocess_slots() -> list:
-    """Lista de slots. Vacío / sin material → [] (Sin orden), no Error."""
+def _work_order_clear_visible(*, status: str, error: str = "") -> None:
+    """Quita datos visibles de la orden y deja el estado indicado."""
+    _work_order_clear_fields()
+    _WORK_ORDER["status"] = status
+    _WORK_ORDER["error"] = error
+    _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
+    _apply_modelo_selection("", None)
+    with _CYCLE_SPAWN_LOCK:
+        if not (_LOT["active"] or _LOT["tray_wait"]):
+            _MACHINE_STATE["cantidad"] = 1
+    _save_hmi_cycle_extras()
+
+
+def _orden_log(elapsed_s: float, http_code, detail: str) -> None:
+    print(
+        f"[ORDEN] {elapsed_s:.2f}s HTTP {http_code if http_code else '-'} {detail}",
+        flush=True,
+    )
+
+
+def _fetch_inprocess_slots() -> tuple[list, int]:
+    """Una consulta HTTP. Solo una lista JSON es respuesta válida."""
     req = urllib.request.Request(INPROCESS_API_URL, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=INPROCESS_TIMEOUT_S) as resp:
+        code = int(getattr(resp, "status", None) or resp.getcode() or 0)
         raw = resp.read().decode("utf-8").strip()
     if not raw:
-        return []
-    payload = json.loads(raw)
-    if payload is None:
-        return []
-    if isinstance(payload, dict):
-        # Objeto sin ítem (p. ej. mensaje "sin material en proceso") = sin orden.
-        if not (payload.get("item") or payload.get("modelo")):
-            return []
-        payload = [payload]
+        raise ValueError("Respuesta vacía")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON inválido: {exc}") from exc
     if not isinstance(payload, list):
         raise ValueError("La respuesta no es una lista")
-    out = []
-    for row in payload:
-        if isinstance(row, dict) and (row.get("item") or row.get("modelo")):
-            out.append(row)
-    return out
+    return payload, code
 
 
-def _apply_work_order_entry(entry: dict) -> tuple[bool, str]:
+def _apply_work_order_entry(entry: dict, seq: int) -> tuple[bool, str]:
     """Aplica item/desc/longitud/color/qty de la API al estado de máquina."""
     mid = str(entry.get("modelo") or "").strip()
     length = entry.get("longitud_mm")
+    if not mid:
+        return False, "La orden no trae número de parte."
     if length is None:
         return False, "La orden no trae longitud."
     try:
@@ -6207,8 +6731,12 @@ def _apply_work_order_entry(entry: dict) -> tuple[bool, str]:
         return False, "La cantidad de la orden tiene que ser al menos 1."
 
     with _CYCLE_SPAWN_LOCK:
+        if seq != _WORK_ORDER_SEQ or _is_develop():
+            return False, "La consulta quedó invalidada."
         if _LOT["active"] or _LOT["tray_wait"]:
             return False, "No se actualiza la orden con un lote en curso."
+        if _lote_terminado_active():
+            return False, "Espera a que termine el aviso de lote terminado."
         ok, err = _apply_modelo_selection(
             mid,
             length_f,
@@ -6218,8 +6746,7 @@ def _apply_work_order_entry(entry: dict) -> tuple[bool, str]:
         if not ok:
             return False, err
         color_name = entry.get("color")
-        if color_name:
-            _MACHINE_STATE["modelo_color"] = color_name
+        _MACHINE_STATE["modelo_color"] = color_name or None
         _MACHINE_STATE["cantidad"] = qty_n
         _WORK_ORDER["status"] = "cargada"
         _WORK_ORDER["error"] = ""
@@ -6235,73 +6762,118 @@ def _apply_work_order_entry(entry: dict) -> tuple[bool, str]:
 
 def _refresh_work_order() -> tuple[bool, str]:
     """Consulta WorkstationSlots y carga la primera orden válida."""
+    global _WORK_ORDER_FETCHING, _WORK_ORDER_SEQ
+    if _is_develop():
+        return False, "En develop no se usa la API de orden. Cambia a Producción."
+    if _lote_terminado_active():
+        return False, "Espera a que termine el aviso de lote terminado."
     with _CYCLE_SPAWN_LOCK:
         if _LOT["active"] or _LOT["tray_wait"]:
             return False, "No se actualiza la orden con un lote en curso."
+    if not _WORK_ORDER_FETCH_LOCK.acquire(blocking=False):
+        return False, "Ya hay una consulta de orden en curso."
+    _WORK_ORDER_FETCHING = True
+    _WORK_ORDER_SEQ += 1
+    seq = _WORK_ORDER_SEQ
+    t0 = time.monotonic()
+    http_code = 0
     try:
-        slots = _fetch_inprocess_slots()
-    except (TimeoutError, socket.timeout):
-        _WORK_ORDER["status"] = "error"
-        _WORK_ORDER["error"] = "Timeout sin respuesta"
-        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-        return False, _WORK_ORDER["error"]
-    except urllib.error.HTTPError as exc:
-        _WORK_ORDER["status"] = "error"
-        _WORK_ORDER["error"] = f"HTTP {exc.code}"
-        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-        return False, _WORK_ORDER["error"]
-    except urllib.error.URLError as exc:
-        reason = getattr(exc, "reason", None)
-        text = str(reason or exc).replace("\n", " ").strip()
-        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in text.lower() or "timeout" in text.lower():
-            text = "Timeout sin respuesta"
-        _WORK_ORDER["status"] = "error"
-        _WORK_ORDER["error"] = text[:120] or "Sin respuesta"
-        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-        return False, _WORK_ORDER["error"]
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        text = str(exc).replace("\n", " ").strip()
-        if "timed out" in text.lower() or "timeout" in text.lower():
-            text = "Timeout sin respuesta"
-        _WORK_ORDER["status"] = "error"
-        _WORK_ORDER["error"] = (text[:120] if text else "Error de consulta")
-        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-        return False, _WORK_ORDER["error"]
+        try:
+            slots, http_code = _fetch_inprocess_slots()
+        except (TimeoutError, socket.timeout):
+            msg = "Timeout sin respuesta"
+            _orden_log(time.monotonic() - t0, http_code, msg)
+            if seq == _WORK_ORDER_SEQ and not _is_develop():
+                _work_order_clear_visible(status="error", error=msg)
+            _push_event(f"Orden: {msg}", "error")
+            return False, msg
+        except urllib.error.HTTPError as exc:
+            http_code = int(exc.code or 0)
+            msg = f"HTTP {exc.code}"
+            _orden_log(time.monotonic() - t0, http_code, msg)
+            if seq == _WORK_ORDER_SEQ and not _is_develop():
+                _work_order_clear_visible(status="error", error=msg)
+            _push_event(f"Orden: {msg}", "error")
+            return False, msg
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", None)
+            text = str(reason or exc).replace("\n", " ").strip()
+            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in text.lower() or "timeout" in text.lower():
+                text = "Timeout sin respuesta"
+            msg = text[:120] or "Sin respuesta"
+            _orden_log(time.monotonic() - t0, http_code, msg)
+            if seq == _WORK_ORDER_SEQ and not _is_develop():
+                _work_order_clear_visible(status="error", error=msg)
+            _push_event(f"Orden: {msg}", "error")
+            return False, msg
+        except (OSError, ValueError) as exc:
+            text = str(exc).replace("\n", " ").strip()
+            if "timed out" in text.lower() or "timeout" in text.lower():
+                text = "Timeout sin respuesta"
+            msg = (text[:120] if text else "Error de consulta")
+            _orden_log(time.monotonic() - t0, http_code, msg)
+            if seq == _WORK_ORDER_SEQ and not _is_develop():
+                _work_order_clear_visible(status="error", error=msg)
+            _push_event(f"Orden: {msg}", "error")
+            return False, msg
 
-    entries = []
-    for raw in slots:
-        entry = _normalize_modelo_entry(raw)
-        if entry and entry.get("longitud_mm") is not None:
-            entries.append(entry)
+        if seq != _WORK_ORDER_SEQ or _is_develop():
+            _orden_log(time.monotonic() - t0, http_code, "Consulta invalidada")
+            return False, "La consulta quedó invalidada."
 
-    if not entries:
-        _WORK_ORDER["status"] = "sin_orden"
-        _WORK_ORDER["error"] = ""
-        _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-        _work_order_clear_fields()
-        _apply_modelo_selection("", None)
-        with _CYCLE_SPAWN_LOCK:
-            if not (_LOT["active"] or _LOT["tray_wait"]):
-                _MACHINE_STATE["cantidad"] = 1
-        _save_hmi_cycle_extras()
+        if not slots:
+            _work_order_clear_visible(status="sin_orden")
+            _orden_log(time.monotonic() - t0, http_code, "Sin orden")
+            return True, ""
+
+        entry = None
+        for raw in slots:
+            if isinstance(raw, dict) and (raw.get("item") or raw.get("modelo")):
+                entry = _normalize_modelo_entry(raw)
+                break
+        if not entry:
+            msg = "Respuesta inválida"
+            _orden_log(time.monotonic() - t0, http_code, msg)
+            _work_order_clear_visible(status="error", error=msg)
+            _push_event(f"Orden: {msg}", "error")
+            return False, msg
+
+        ok, err = _apply_work_order_entry(entry, seq)
+        if not ok:
+            if err == "La consulta quedó invalidada.":
+                _orden_log(time.monotonic() - t0, http_code, err)
+                return False, err
+            if err in (
+                "No se actualiza la orden con un lote en curso.",
+                "Espera a que termine el aviso de lote terminado.",
+            ):
+                _orden_log(time.monotonic() - t0, http_code, err)
+                return False, err
+            _orden_log(time.monotonic() - t0, http_code, err)
+            _work_order_clear_visible(status="error", error=err)
+            _push_event(f"Orden: {err}", "error")
+            return False, err
+        _orden_log(
+            time.monotonic() - t0,
+            http_code,
+            f"cargada {entry.get('modelo')}",
+        )
         return True, ""
-
-    return _apply_work_order_entry(entries[0])
+    finally:
+        _WORK_ORDER_FETCHING = False
+        _WORK_ORDER_FETCH_LOCK.release()
 
 
 def _mark_work_order_finished() -> None:
-    """Al completar el lote: quita la orden y deja estado Lote terminado."""
+    """Cierra el registro del lote. El borrado visual espera el fin del Andon."""
     _gross_time_close()
+    if _is_develop():
+        return
     if str(_WORK_ORDER.get("status") or "") != "cargada" and not _WORK_ORDER.get("item"):
         return
-    _work_order_clear_fields()
     _WORK_ORDER["status"] = "terminada"
     _WORK_ORDER["error"] = ""
     _WORK_ORDER["updated_at"] = datetime.now().strftime("%H:%M:%S")
-    _apply_modelo_selection("", None)
-    with _CYCLE_SPAWN_LOCK:
-        if not (_LOT["active"] or _LOT["tray_wait"]):
-            _MACHINE_STATE["cantidad"] = 1
     _save_hmi_cycle_extras()
 
 
@@ -6621,40 +7193,13 @@ def _hydrate_hmi_from_cycle() -> None:
         with _CYCLE_SPAWN_LOCK:
             _apply_trial_model_locked()
         return
-    # Producción: solo estado local. La API se consulta al pulsar Actualizar orden.
-    modelo_id = str(params.get("numero_modelo") or "").strip()
-    saved_len = params.get("longitud_modelo_mm")
-    saved_desc = str(params.get("modelo_desc") or "").strip()
-    saved_color, _ = _resolve_bom_color(params.get("modelo_color"))
-    if not modelo_id and saved_len is None:
-        return
-    try:
-        ok, _err = _apply_modelo_selection(modelo_id, saved_len, saved_desc or None)
-    except (OSError, json.JSONDecodeError):
-        ok = False
-    if ok and saved_color:
-        _MACHINE_STATE["modelo_color"] = saved_color
-    if not ok and modelo_id:
-        try:
-            length = float(saved_len) if saved_len is not None else None
-        except (TypeError, ValueError):
-            length = None
-        if length is None or length <= 0:
-            return
-        _MACHINE_STATE["numero_modelo"] = modelo_id
-        _MACHINE_STATE["modelo_desc"] = saved_desc
-        _MACHINE_STATE["modelo_color"] = saved_color
-        _MACHINE_STATE["longitud_modelo_mm"] = length
-        _MOTION_DATA["modelo_id"] = modelo_id
-        _MOTION_DATA["target_length_mm"] = length
-    if modelo_id:
-        _WORK_ORDER["status"] = "cargada"
-        _WORK_ORDER["error"] = ""
-        _WORK_ORDER["item"] = modelo_id
-        _WORK_ORDER["desc"] = saved_desc
-        _WORK_ORDER["length_mm"] = _MACHINE_STATE.get("longitud_modelo_mm")
-        _WORK_ORDER["color"] = _MACHINE_STATE.get("modelo_color")
-        _WORK_ORDER["qty"] = _MACHINE_STATE.get("cantidad")
+    # Producción: sin orden al arrancar. La API se consulta al pulsar Actualizar.
+    _apply_modelo_selection("", None)
+    _MACHINE_STATE["cantidad"] = 1
+    _work_order_clear_fields()
+    _WORK_ORDER["status"] = "sin_orden"
+    _WORK_ORDER["error"] = ""
+    _WORK_ORDER["updated_at"] = None
 
 
 def _cycle_step_meta(step_id: str):
@@ -6732,7 +7277,8 @@ def _lote_terminado_active(machine: dict | None = None) -> bool:
 
 
 def _clear_lote_terminado_banner_if_due() -> bool:
-    """Al apagarse el Andon (fin de ventana), quita el banner Lote terminado."""
+    """Al apagarse el Andon (fin de ventana), quita el banner y limpia la orden."""
+    clear_order = False
     with _STATE_LOCK:
         until = float(_MACHINE_STATE.get("lote_terminado_until") or 0)
         if until <= 0 or time.time() < until:
@@ -6744,8 +7290,17 @@ def _clear_lote_terminado_banner_if_due() -> bool:
         if msg.startswith("Lote terminado"):
             _MACHINE_STATE["mensaje"] = ""
         if str(_WORK_ORDER.get("status") or "") == "terminada":
-            _WORK_ORDER["status"] = "sin_orden"
-            _WORK_ORDER["error"] = ""
+            clear_order = True
+    if clear_order:
+        _work_order_clear_visible(status="sin_orden")
+        _LOT["pieces_r"] = 0
+        _LOT["pieces_l"] = 0
+        _LOT["qty_total"] = 0
+        _LOT["cycles_done"] = 0
+        _LOT["cycles_total"] = 0
+        _LOT["target_r"] = 0
+        _LOT["target_l"] = 0
+        _MACHINE_STATE["progreso_pct"] = 0
     return True
 
 
@@ -7284,6 +7839,19 @@ def _serial_reply_ok(sent: dict, op: str, fallback: str) -> bool:
         except (TypeError, json.JSONDecodeError):
             continue
         if msg.get("op") == op:
+            if op == "lmguide_move":
+                payload = sent.get("last_payload") or {}
+                if payload.get("move_id") is not None:
+                    try:
+                        want_puu = (
+                            int(payload.get("puu"))
+                            if payload.get("puu") is not None
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        want_puu = None
+                    if not _lm_reply_matches(msg, int(payload.get("move_id")), want_puu):
+                        continue
             if not bool(msg.get("ok", True)):
                 _cycle_fail(
                     "E044"
@@ -7470,6 +8038,7 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
             _prod_log_error(code, msg)
         except Exception:
             pass
+    _lm_confirm_invalidate()
     _cycle_motion_halt_for_error()
     if _gripper_holding():
         _push_event(
@@ -7486,6 +8055,7 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
 
 
 def _cycle_latch_reset() -> None:
+    """Limpia enclavamientos. No borra una posición de corte aún confirmada."""
     _gripper_holding_set(False)
     with _STATE_LOCK:
         for key in _CYCLE_LATCH:
@@ -7652,13 +8222,24 @@ def _feed_stage_material_side(feed: dict | None, sides: str) -> str:
 
 
 def _motion_reply_op(sent: dict, op: str) -> dict | None:
+    payload = sent.get("last_payload") or {}
+    want_id = payload.get("move_id") if op == "lmguide_move" else None
+    want_puu = payload.get("puu") if op == "lmguide_move" else None
     for raw in reversed(sent.get("replies") or []):
         try:
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") == op:
-            return msg if isinstance(msg, dict) else None
+        if msg.get("op") != op:
+            continue
+        if want_id is not None:
+            try:
+                puu = int(want_puu) if want_puu is not None else None
+            except (TypeError, ValueError):
+                puu = None
+            if not _lm_reply_matches(msg, int(want_id), puu):
+                continue
+        return msg if isinstance(msg, dict) else None
     return None
 
 
@@ -7711,17 +8292,78 @@ def _cycle_push_set_data_if_needed(*, force: bool = False) -> bool:
 
 
 def _cycle_move_lm_send(
-    mm: float, inject=None, on_line=None, *, for_cut: bool = False
+    mm: float,
+    inject=None,
+    on_line=None,
+    *,
+    for_cut: bool = False,
+    puu: int | None = None,
+    cut_side: str | None = None,
 ) -> dict:
     tune = _load_motion_tune()
-    puu = _mm_to_puu(mm)
-    payload = {"op": "lmguide_move", "puu": puu}
+    if puu is None:
+        puu = _mm_to_puu(mm)
+    _lm_confirm_invalidate()
+    payload = {"op": "lmguide_move", "puu": int(puu), "move_id": _next_lm_move_id()}
     payload.update(_lm_move_exec_fields(tune, for_cut=for_cut))
-    return _cycle_motion_send(
+    if for_cut and cut_side in ("R", "L"):
+        payload["cut_side"] = cut_side
+        payload["cut_path"] = _cut_path_for_side(cut_side)
+    sent = _cycle_motion_send(
         payload,
         timeout_s=_MOTION_LM_MOVE_TIMEOUT_S,
         inject=inject,
         on_line=on_line,
+    )
+    if for_cut and cut_side in ("R", "L"):
+        msg = _motion_reply_op(sent, "lmguide_move") or {}
+        if str(msg.get("error") or "") == "cut_paths":
+            _cut_paths_invalidate()
+            ok_paths, _err = _ensure_cut_paths()
+            if ok_paths:
+                _lm_confirm_invalidate()
+                payload["move_id"] = _next_lm_move_id()
+                sent = _cycle_motion_send(
+                    payload,
+                    timeout_s=_MOTION_LM_MOVE_TIMEOUT_S,
+                    inject=inject,
+                    on_line=on_line,
+                )
+    return sent
+
+
+def _lm_cut_reply_confirmed(sent: dict, target_puu: int, steps_per_mm: float) -> tuple[bool, dict]:
+    msg = _motion_reply_op(sent, "lmguide_move") or {}
+    if not msg or not bool(msg.get("ok")):
+        return False, msg
+    try:
+        actual = int(msg.get("actual_puu"))
+        reached = int(msg.get("puu"))
+    except (TypeError, ValueError):
+        return False, msg
+    if reached != int(target_puu):
+        return False, msg
+    if abs(actual - int(target_puu)) > _lm_tol_puu(steps_per_mm):
+        return False, msg
+    want_path = (sent.get("last_payload") or {}).get("cut_path")
+    if want_path in (1, 3) and "cut_path" in msg:
+        try:
+            got_path = int(msg.get("cut_path") or 0)
+        except (TypeError, ValueError):
+            return False, msg
+        if got_path not in (0, int(want_path)):
+            return False, msg
+    _LM_CUT_CONFIRM["valid"] = True
+    _LM_CUT_CONFIRM["move_id"] = int(msg.get("move_id") or 0)
+    _LM_CUT_CONFIRM["target_puu"] = int(target_puu)
+    _LM_CUT_CONFIRM["actual_puu"] = actual
+    return True, msg
+
+
+def _lm_cut_position_ready(target_puu: int) -> bool:
+    return bool(
+        _LM_CUT_CONFIRM.get("valid")
+        and _LM_CUT_CONFIRM.get("target_puu") == int(target_puu)
     )
 
 
@@ -7741,7 +8383,8 @@ def _cycle_lm_home_absolute(*, with_set_data: bool = False) -> bool:
     """
     global _CYCLE_SET_DATA_ON_HOME
     tune = _load_motion_tune()
-    payload = {"op": "lmguide_move", "target": "home"}
+    _lm_confirm_invalidate()
+    payload = {"op": "lmguide_move", "target": "home", "move_id": _next_lm_move_id()}
     payload.update(_lm_move_exec_fields(tune, for_cut=False))
     if with_set_data:
         flat = _motion_data_flat(_MOTION_DATA)
@@ -8015,11 +8658,15 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
 
     # Step 5. LM Guide a corte; CAPTURA B con la misma referencia del FeedStage.
     if step_id == "5":
-        plan = _active_cut_plan()
+        if not _piece_has_cut_progress():
+            _CUT_PIECE["cut_r"] = ""
+            _CUT_PIECE["cut_l"] = ""
+        plan, plan_err = _capture_piece_cut_plan()
         if plan is None:
-            _cycle_fail("E007")
+            _cycle_fail("E007", mensaje=plan_err or None)
             return False
         cut_mm = float(plan["first_mm"])
+        cut_puu = int(plan["first_puu"])
         if plan.get("sequential"):
             _push_event(
                 f"LM Guide a corte 1/{plan['first_label']}: {cut_mm:.2f} mm "
@@ -8027,16 +8674,50 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             )
         else:
             _push_event(f"LM Guide a corte: {cut_mm:.2f} mm.")
-        move_sent = _cycle_move_lm_send(cut_mm, for_cut=True)
-        if not _motion_cmd_serial_ok(move_sent, "E043"):
+        ok_paths, path_err = _ensure_cut_paths()
+        if not ok_paths:
+            _cycle_fail("E037", mensaje=path_err or None)
             return False
-        mv = _motion_reply_op(move_sent, "lmguide_move") or {}
+        move_sent = _cycle_move_lm_send(
+            cut_mm, for_cut=True, puu=cut_puu, cut_side=str(plan["first_side"])
+        )
+        if not _motion_cmd_serial_ok(move_sent, "E043"):
+            _lm_confirm_invalidate()
+            return False
+        confirmed, mv = _lm_cut_reply_confirmed(
+            move_sent, cut_puu, float(plan["steps_per_mm"])
+        )
+        if not confirmed:
+            _lm_confirm_invalidate()
+            _prod_log_cut_side(
+                str(plan["first_side"]),
+                plan,
+                target_mm=cut_mm,
+                target_puu=cut_puu,
+                actual_puu=mv.get("actual_puu"),
+                move_id=mv.get("move_id"),
+                position_ok=False,
+                cut_ok=False,
+            )
+            _cycle_fail("E037")
+            return False
         if "modbus_writes" in mv:
             _prod_write(
                 f"{_prod_qty_tag()} | {_prod_rl_tag(preview=True)} | "
                 f"STEP 05 | LM cut | MODBUS_WRITES={int(mv.get('modbus_writes') or 0)}"
             )
+        _prod_log_cut_side(
+            str(plan["first_side"]),
+            plan,
+            target_mm=cut_mm,
+            target_puu=cut_puu,
+            actual_puu=mv.get("actual_puu"),
+            move_id=mv.get("move_id"),
+            position_ok=True,
+            cut_ok=None,
+        )
         if not _cycle_sleep_ms(int(params["ms_lm_at_cut"])):
+            _lm_confirm_invalidate()
             return False
         return True
 
@@ -8045,9 +8726,9 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
     # Si hay compensación dual aplicable, mover a la segunda posición y cortar
     # el otro lado. Lados no listos pueden omitir el corte.
     if step_id == "6":
-        plan = _active_cut_plan()
+        plan, plan_err = _capture_piece_cut_plan()
         if plan is None:
-            _cycle_fail("E007")
+            _cycle_fail("E007", mensaje=plan_err or None)
             return False
 
         if not _cycle_apply_before_cut(params):
@@ -8097,13 +8778,104 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 time.sleep(0.02)
             return not _cycle_should_abort()
 
-        first_valve = _valve_allowed_for_ready_sides(str(plan["first_valve"]))
-        if first_valve:
-            if not pulse_cutter(first_valve, str(plan["first_label"])):
+        def ensure_cut_position(mm: float, puu: int, side: str, label: str) -> bool:
+            if _lm_cut_position_ready(int(puu)):
+                return True
+            _push_event(
+                f"LM Guide a corte/{label}: {float(mm):.2f} mm "
+                f"(comp R {plan['comp_r_mm']:+.2f} / L {plan['comp_l_mm']:+.2f})."
+            )
+            ok_paths, path_err = _ensure_cut_paths()
+            if not ok_paths:
+                _cycle_fail("E037", mensaje=path_err or None)
                 return False
+            sent_pos = _cycle_move_lm_send(
+                float(mm), for_cut=True, puu=int(puu), cut_side=side
+            )
+            if not _motion_cmd_serial_ok(sent_pos, "E043"):
+                _lm_confirm_invalidate()
+                return False
+            ok_pos, mv_pos = _lm_cut_reply_confirmed(
+                sent_pos, int(puu), float(plan["steps_per_mm"])
+            )
+            _prod_log_cut_side(
+                side,
+                plan,
+                target_mm=float(mm),
+                target_puu=int(puu),
+                actual_puu=mv_pos.get("actual_puu"),
+                move_id=mv_pos.get("move_id"),
+                position_ok=ok_pos,
+                cut_ok=None if ok_pos else False,
+            )
+            if not ok_pos:
+                _lm_confirm_invalidate()
+                _cycle_fail("E037")
+                return False
+            if "modbus_writes" in mv_pos:
+                _prod_write(
+                    f"{_prod_qty_tag()} | {_prod_rl_tag(preview=True)} | "
+                    f"STEP 06 | LM cut | MODBUS_WRITES="
+                    f"{int(mv_pos.get('modbus_writes') or 0)}"
+                )
+            return _cycle_sleep_ms(int(params["ms_lm_at_cut"]))
+
+        def pulse_side(side: str, valve: str, label: str, mm: float, puu: int) -> bool:
+            state = _side_cut_state(side)
+            if state in ("done", "uncertain", "started"):
+                _push_event(
+                    f"Corte {label} ya ejecutado o incierto; no se repite.",
+                    "warn",
+                )
+                return True
+            if not ensure_cut_position(mm, puu, side, label):
+                return False
+            if not _lm_cut_position_ready(int(puu)):
+                _cycle_fail("E037")
+                return False
+            _side_cut_mark(side, "started")
+            if not pulse_cutter(valve, label):
+                _side_cut_mark(side, "uncertain")
+                _prod_log_cut_side(
+                    side,
+                    plan,
+                    target_mm=float(mm),
+                    target_puu=int(puu),
+                    actual_puu=_LM_CUT_CONFIRM.get("actual_puu"),
+                    move_id=_LM_CUT_CONFIRM.get("move_id"),
+                    position_ok=True,
+                    cut_ok=False,
+                )
+                return False
+            _side_cut_mark(side, "done")
+            _prod_log_cut_side(
+                side,
+                plan,
+                target_mm=float(mm),
+                target_puu=int(puu),
+                actual_puu=_LM_CUT_CONFIRM.get("actual_puu"),
+                move_id=_LM_CUT_CONFIRM.get("move_id"),
+                position_ok=True,
+                cut_ok=True,
+            )
+            return True
+
+        first_side = str(plan["first_side"])
+        first_valve = _valve_allowed_for_ready_sides(str(plan["first_valve"]))
+        first_done = False
+        if first_valve:
+            if not pulse_side(
+                first_side,
+                first_valve,
+                str(plan["first_label"]),
+                float(plan["first_mm"]),
+                int(plan["first_puu"]),
+            ):
+                return False
+            first_done = _side_cut_state(first_side) == "done"
             if not plan.get("sequential"):
-                return finish_after_cutters_off(pulsed=True)
-            if not _cycle_sleep_ms(int(params["ms_after_cutter"])):
+                return finish_after_cutters_off(pulsed=first_done)
+            if first_done and not _cycle_sleep_ms(int(params["ms_after_cutter"])):
                 return False
         else:
             _push_event(
@@ -8111,57 +8883,53 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 "warn",
             )
             if not plan.get("sequential"):
-                # Sin ningún lado listo no se cierra la pieza como OK.
                 _cycle_fail("E038", detail="cut_no_ready_side")
                 return False
 
-        # Segundo lado: su compensación es obligatoria. Puede omitirse el corte
-        # si el lado no está listo; el movimiento a su posición no se “salta”.
+        second_side = str(plan["second_side"])
         second_valve = _valve_allowed_for_ready_sides(str(plan["second_valve"]))
-        second_mm = float(plan["second_mm"])
-        first_mm = float(plan["first_mm"])
-        # Misma resolución / tol. de llegada LM Guide (0.10 mm).
-        need_move = abs(second_mm - first_mm) >= LMGUIDE_MM_RES
+        second_puu = int(plan["second_puu"])
+        first_puu = int(plan["first_puu"])
+        need_move = second_puu != first_puu
         if need_move:
-            _push_event(
-                f"LM Guide a corte 2/{plan['second_label']}: {second_mm:.2f} mm "
-                f"(comp R {plan['comp_r_mm']:+.2f} / L {plan['comp_l_mm']:+.2f})."
-            )
-            t_comp = time.perf_counter()
-            sent_comp = _cycle_move_lm_send(second_mm, for_cut=True)
-            if not _motion_cmd_serial_ok(sent_comp, "E043"):
-                return False
-            _prod_log_op(
-                "6",
-                time.perf_counter() - t_comp,
-                detail="second_cut_move",
-            )
-            mv2 = _motion_reply_op(sent_comp, "lmguide_move") or {}
-            if "modbus_writes" in mv2:
-                _prod_write(
-                    f"{_prod_qty_tag()} | {_prod_rl_tag(preview=True)} | "
-                    f"STEP 06 | LM cut2 | MODBUS_WRITES="
-                    f"{int(mv2.get('modbus_writes') or 0)}"
-                )
-            if not _cycle_sleep_ms(int(params["ms_lm_at_cut"])):
+            if not ensure_cut_position(
+                float(plan["second_mm"]),
+                second_puu,
+                second_side,
+                str(plan["second_label"]),
+            ):
                 return False
         elif second_valve:
             _push_event(
-                f"Corte 2/{plan['second_label']} en {second_mm:.2f} mm "
+                f"Corte 2/{plan['second_label']} en {float(plan['second_mm']):.2f} mm "
                 f"(misma posición; comp R {plan['comp_r_mm']:+.2f} / "
                 f"L {plan['comp_l_mm']:+.2f})."
             )
+            if not _lm_cut_position_ready(second_puu):
+                if not ensure_cut_position(
+                    float(plan["second_mm"]),
+                    second_puu,
+                    second_side,
+                    str(plan["second_label"]),
+                ):
+                    return False
 
         if not second_valve:
             _push_event(
                 f"Segundo corte omitido (lado no listo): {plan['second_label']}.",
                 "warn",
             )
-            if not first_valve:
+            if not first_valve and not first_done:
                 _cycle_fail("E038", detail="cut_no_ready_side")
                 return False
-            return finish_after_cutters_off(pulsed=bool(first_valve))
-        if not pulse_cutter(second_valve, str(plan["second_label"])):
+            return finish_after_cutters_off(pulsed=bool(first_done))
+        if not pulse_side(
+            second_side,
+            second_valve,
+            str(plan["second_label"]),
+            float(plan["second_mm"]),
+            second_puu,
+        ):
             return False
         return finish_after_cutters_off(pulsed=True)
 
@@ -9078,6 +9846,7 @@ def _finish_piece_idle(mensaje: str) -> None:
         int(_LOT.get("qty_total") or 0) > 0
         and _lot_pieces_done_total() >= int(_LOT.get("qty_total") or 0)
     )
+    _release_cut_paths()
     _LOT["active"] = False
     _LOT["tray_wait"] = False
     _LOT["home_before"] = False
@@ -9113,6 +9882,7 @@ def _finish_piece_idle(mensaje: str) -> None:
         _andon_publish_from_state()
     _overlap_reset()
     _cycle_latch_reset()
+    _lm_confirm_invalidate()
     _prefeeder_lock_after_cycle_async()
 
 
@@ -9137,6 +9907,7 @@ def _enter_tray_wait(deposits: int) -> None:
     _push_event(f"Charola llena — {deposits} ciclos.", "warn")
     _overlap_reset()
     _cycle_latch_reset()
+    _lm_confirm_invalidate()
 
 
 def _home_after_tray() -> bool:
@@ -9150,6 +9921,7 @@ def _home_after_tray() -> bool:
     home = {
         "op": "lmguide_move",
         "target": "home",
+        "move_id": _next_lm_move_id(),
         **_lm_move_exec_fields(_load_motion_tune(), for_cut=False),
     }
     sent = _cycle_motion_send(home, timeout_s=_MOTION_LM_MOVE_TIMEOUT_S)
@@ -9392,6 +10164,8 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                 return
             if not _cycle_worker_is_current(gen) or _cycle_should_abort() or not _LOT["active"]:
                 return
+            _apply_deferred_cut_comp()
+            _cut_piece_reset()
             _LOT["cycles_done"] += 1
             done = _LOT["cycles_done"]
             total = _LOT["cycles_total"]
@@ -9462,6 +10236,7 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                 _enter_tray_wait(deposits)
                 return
             _cycle_latch_reset()
+            _lm_confirm_invalidate()
             if not _overlap_wait_feed_done():
                 return
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
@@ -9571,6 +10346,7 @@ def _cycle_start(
     *, step_mode: bool = False, confirm_single_side: str = "",
     stop_epoch: int | None = None, expected_cantidad: int | None = None,
 ) -> tuple[bool, str]:
+    global _CUT_PENDING
     with _CYCLE_SPAWN_LOCK:
         stop_epoch = _CYCLE_CTRL.get("stop_epoch", 0) if stop_epoch is None else stop_epoch
         if error := _cycle_fence_error(stop_epoch):
@@ -9584,6 +10360,12 @@ def _cycle_start(
     if rec_block.get("active") and rec_block.get("kind") == "material":
         if str(rec_block.get("step") or "") not in ("listo", ""):
             return False, "Termina la recuperación de material antes de Iniciar."
+    if _WORK_ORDER_FETCHING:
+        return False, "Espera a que termine la consulta de la orden."
+    if _lote_terminado_active():
+        return False, "Espera a que termine el aviso de lote terminado."
+    if not _is_develop() and str(_WORK_ORDER.get("status") or "") != "cargada":
+        return False, "Carga una orden válida antes de Iniciar."
     modelo_id = str(_MOTION_DATA.get("modelo_id") or _MACHINE_STATE.get("numero_modelo") or "").strip()
     length = _target_length_mm()
     if not modelo_id or length <= 0:
@@ -9732,13 +10514,20 @@ def _cycle_start(
         _LOT["deposits_per_tray"] = plan["deposits"]
         _LOT["batch_size"] = plan["batch_size"]
         _LOT["cut_mm"] = plan["cut_mm"]
-        cut_comps = _cut_comp_params_of(params)
         _LOT["cut_offset_mm"] = 0.0
-        _LOT["cut_comp_mode"] = True
-        _LOT["cut_comp_dual_mm"] = cut_comps["cut_comp_dual_mm"]
-        _LOT["cut_comp_r_mm"] = cut_comps["cut_comp_r_mm"]
-        _LOT["cut_comp_l_mm"] = cut_comps["cut_comp_l_mm"]
         _LOT["length_mm"] = plan["length_mm"]
+        ok_cfg, err_cfg = _freeze_lot_cut_cfg(params, float(plan["length_mm"]))
+        if not ok_cfg:
+            _LOT["active"] = False
+            return _abort_after_holgura_wait(err_cfg or "Plan de corte inválido.")
+        ok_paths, path_err = _ensure_cut_paths(_LOT.get("cut_cfg"))
+        if not ok_paths:
+            _release_cut_paths()
+            _LOT["active"] = False
+            return _abort_after_holgura_wait(path_err or "No se configuraron las rutas de corte.")
+        _CUT_PENDING = None
+        _cut_piece_reset()
+        _CUT_PIECE["kind"] = "inicial"
         _LOT["gap_mm"] = plan["gap_mm"]
         _LOT["clearance_mm"] = plan["clearance_mm"]
         _CYCLE_CTRL["stop"].clear()
@@ -9749,6 +10538,7 @@ def _cycle_start(
             _CYCLE_CTRL["pause_after_step"].clear()
         _overlap_reset()
         _cycle_latch_reset()
+        _lm_confirm_invalidate()
         _PREV_PIECE_END_T = None
         _LOT_T0 = time.time()
         _PIECE_TICK0 = _LOT_T0
@@ -9812,6 +10602,7 @@ def _cycle_pause() -> None:
         _push_event("No hay ciclo en marcha para pausar.", "warn")
         return
     _CYCLE_CTRL["pause_after_step"].set()
+    _lm_confirm_invalidate()
     _set_machine_ui(
         estado="running",
         estado_label="Paso a paso" if _CYCLE_CTRL.get("step_mode") else "Ciclo en marcha",
@@ -9900,8 +10691,18 @@ def _cycle_resume(
     if idx < 0:
         idx = 0
     # Re-aplica perfiles a drives sin reiniciar servos ni progreso del lote.
+    ok_comp, err_comp = _apply_pending_cut_comp_on_resume()
+    if not ok_comp:
+        return False, err_comp
+    _CUT_PIECE["kind"] = "reanudado"
+    _lm_confirm_invalidate()
     if not _cycle_sync_motion_config(reason="resume"):
         return False, "No se pudo sincronizar la configuración Motion al reanudar."
+    _cut_paths_invalidate()
+    if _LOT.get("active"):
+        ok_paths, path_err = _ensure_cut_paths(_lot_cut_cfg())
+        if not ok_paths:
+            return False, path_err or "No se configuraron las rutas de corte."
     wait_sides = str(_LOT.get("cycle_sides") or _sides_ready_mask() or mat_on or "")
     ok_h, err_h = _prefeeder_unlock_and_wait_holgura(wait_sides, stop_epoch=stop_epoch)
     if not ok_h:
@@ -10024,6 +10825,7 @@ def _charola_vacia(_data=None) -> tuple[bool, str]:
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
         _cycle_latch_reset()
+        _lm_confirm_invalidate()
         _set_machine_ui(
             estado="running",
             estado_label="Ciclo en marcha",
@@ -10046,6 +10848,7 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     _STEP4_CLOSES = False
     # Cerrar GrossTime antes de borrar contadores del lote.
     _gross_time_close()
+    _release_cut_paths()
     _LOT["active"] = False
     _LOT["tray_wait"] = False
     _LOT["home_before"] = False
@@ -10068,6 +10871,7 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     _CADENCE_RECORDED = False
     _overlap_reset()
     _cycle_latch_reset()
+    _lm_confirm_invalidate()
     _feed_prime_clear()
     # Stop cancela lote y limpia recuperación pendiente.
     with _STATE_LOCK:
@@ -10627,6 +11431,7 @@ def _rearm_piece(mensaje: str) -> None:
     global _PIECE_FEED, _PIECE_BLOWER_MM, _PIECE_TICK0
     _overlap_reset()
     _cycle_latch_reset()
+    _lm_confirm_invalidate()
     _PIECE_FEED = {"R": None, "L": None}
     _PIECE_BLOWER_MM = None
     _PIECE_TICK0 = None
@@ -10713,8 +11518,20 @@ def _motion_cmd_ok(sent: dict, op: str) -> bool:
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") == op:
-            return bool(msg.get("ok", True))
+        if msg.get("op") != op:
+            continue
+        if op == "lmguide_move":
+            payload = sent.get("last_payload") or {}
+            if payload.get("move_id") is not None:
+                try:
+                    want_puu = (
+                        int(payload.get("puu")) if payload.get("puu") is not None else None
+                    )
+                except (TypeError, ValueError):
+                    want_puu = None
+                if not _lm_reply_matches(msg, int(payload.get("move_id")), want_puu):
+                    continue
+        return bool(msg.get("ok", True))
     return False
 
 
@@ -11117,7 +11934,8 @@ def _routine_move_lm_mm(mm: float, *, for_cut: bool = False) -> bool:
     tune = _load_motion_tune()
     if _ROUTINE["stop"].is_set():
         return False
-    payload = {"op": "lmguide_move", "puu": _mm_to_puu(mm)}
+    _lm_confirm_invalidate()
+    payload = {"op": "lmguide_move", "puu": _mm_to_puu(mm), "move_id": _next_lm_move_id()}
     payload.update(_lm_cmd_fields(tune, for_cut=for_cut))
     move = _cycle_motion_send(payload, timeout_s=40.0)
     return _motion_cmd_ok(move, "lmguide_move")
@@ -11761,6 +12579,7 @@ def _posicion_inicial_run() -> None:
         {
             "op": "lmguide_move",
             "target": "home",
+            "move_id": _next_lm_move_id(),
             **_lm_cmd_fields(_load_motion_tune(), for_cut=False),
         },
         timeout_s=40.0,
@@ -12608,7 +13427,11 @@ def _checklist_recorrido_run() -> None:
         _cut_mm, disc = pos
         tune = _load_motion_tune()
         puu = _mm_to_puu(disc)
-        payload = {"op": "lmguide_move", "puu": puu}
+        payload = {
+            "op": "lmguide_move",
+            "puu": puu,
+            "move_id": _next_lm_move_id(),
+        }
         payload.update(_lm_cmd_fields(tune, for_cut=False))
         move = _cycle_motion_send(payload, timeout_s=40.0)
         if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(move, "lmguide_move"):
@@ -12622,6 +13445,7 @@ def _checklist_recorrido_run() -> None:
     home = {
         "op": "lmguide_move",
         "target": "home",
+        "move_id": _next_lm_move_id(),
         **_lm_cmd_fields(_load_motion_tune(), for_cut=False),
     }
     home = _cycle_motion_send(home, timeout_s=40.0)
@@ -12731,6 +13555,7 @@ def _checklist_piezas_run() -> None:
             )
             return
         _cycle_latch_reset()
+        _lm_confirm_invalidate()
         _overlap_reset()
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
@@ -12765,6 +13590,7 @@ def _checklist_piezas_run() -> None:
         if _MACHINE_STATE.get("ciclo_error") or _ROUTINE["stop"].is_set():
             failed = bool(_MACHINE_STATE.get("ciclo_error"))
             _cycle_latch_reset()
+            _lm_confirm_invalidate()
             _set_machine_ui(en_curso=False, step_id="", step_index=0, progreso_pct=0)
             _set_routine_ui(
                 rutina="",
@@ -13781,12 +14607,18 @@ def api_orden_actualizar():
     ok, err = _refresh_work_order()
     state = _public_machine_state()
     if not ok:
+        busy = "en curso" in str(err or "").lower()
+        blocked = any(
+            token in str(err or "")
+            for token in ("lote en curso", "lote terminado", "invalidada", "Develop")
+        )
+        code = 409 if busy or blocked else (408 if "timeout" in str(err or "").lower() else 502)
         return jsonify({
             "ok": False,
             "error": err or "No se pudo actualizar la orden.",
             "state": state,
             "orden": state.get("orden"),
-        }), 408 if "timeout" in str(err or "").lower() else 502
+        }), code
     return jsonify({"ok": True, "state": state, "orden": state.get("orden")})
 
 
@@ -14032,10 +14864,31 @@ def cycle_config():
     params["holder_before_cut"] = _parse_bool(params.get("holder_before_cut"), True)
     params["encoder_before_cut"] = _parse_bool(params.get("encoder_before_cut"), False)
     params["feed_sides"] = _feed_sides_of(params)
-    for key in ("cut_comp_dual_mm", "cut_comp_r_mm", "cut_comp_l_mm"):
+    comp_keys = ("cut_comp_dual_mm", "cut_comp_r_mm", "cut_comp_l_mm")
+    comp_in_patch = any(key in patch for key in comp_keys)
+    running_prod = bool(
+        _cycle_thread_alive()
+        and str(_MACHINE_STATE.get("estado") or "") == "running"
+    )
+    if comp_in_patch and running_prod:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Pausa la producción antes de modificar las compensaciones.",
+                }
+            ),
+            409,
+        )
+    for key in comp_keys:
         if key in patch and patch[key] is not None:
-            params[key] = _num(patch.get(key), 0.0)
-    comps = _cut_comp_params_of(params)
+            number, num_err = _parse_cut_number(patch.get(key), key)
+            if num_err:
+                return jsonify({"ok": False, "error": num_err}), 400
+            params[key] = number
+    comps, comp_err = _validate_cut_comp_values(params)
+    if comp_err or comps is None:
+        return jsonify({"ok": False, "error": comp_err or "Compensación inválida."}), 400
     params["cut_comp_mode"] = True
     params["cut_comp_dual_mm"] = comps["cut_comp_dual_mm"]
     params["cut_comp_r_mm"] = comps["cut_comp_r_mm"]
@@ -14044,11 +14897,11 @@ def cycle_config():
     for key in (
         "deposit_stack_gap_mm",
         "gripper_clearance_mm",
-        "cut_comp_dual_mm",
-        "cut_comp_r_mm",
-        "cut_comp_l_mm",
     ):
         params[key] = _num(params.get(key), _DEFAULT_CYCLE_PARAMS[key])
+    params["cut_comp_dual_mm"] = comps["cut_comp_dual_mm"]
+    params["cut_comp_r_mm"] = comps["cut_comp_r_mm"]
+    params["cut_comp_l_mm"] = comps["cut_comp_l_mm"]
     # Legado: duración por longitud / retardo HMI ya no aplican (ON al arrancar home).
     # Tolerancia ±3 mm es solo referencia visual; no se configura en ciclo.
     params.pop("blower_ms_per_mm", None)
@@ -14094,14 +14947,24 @@ def cycle_config():
         or "cut_comp_r_mm" in patch
         or "cut_comp_l_mm" in patch
     ) and _LOT.get("active"):
+        paused_lot = str(_MACHINE_STATE.get("estado") or "") in ("paused", "error")
+        if not paused_lot and _cycle_thread_alive():
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Pausa la producción antes de modificar las compensaciones.",
+                    }
+                ),
+                409,
+            )
         lot_comp_changed = _sync_active_lot_cut_comp(params)
         if lot_comp_changed:
             _push_event(
-                f"Compensación aplicada al lote: "
+                f"Compensación guardada para Reanudar: "
                 f"dual {float(params['cut_comp_dual_mm']):+.2f} / "
                 f"R {float(params['cut_comp_r_mm']):+.2f} / "
-                f"L {float(params['cut_comp_l_mm']):+.2f} mm "
-                f"(siguiente corte)."
+                f"L {float(params['cut_comp_l_mm']):+.2f} mm."
             )
     if tray_warn:
         _push_event(tray_warn, "warn" if not tray_error else "error")

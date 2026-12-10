@@ -454,5 +454,25 @@
     "ciclos_mant_l": 2624,
     "mm_l": 200.0,
     "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-10 07:59:33",
+    "resultado": "ok",
+    "ciclos_mant": 3553,
+    "ciclos_mant_r": 2442,
+    "ciclos_mant_l": 2629,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-10 08:20:21",
+    "resultado": "ok",
+    "ciclos_mant": 3564,
+    "ciclos_mant_r": 2452,
+    "ciclos_mant_l": 2639,
+    "mm_l": 200.0,
+    "mm_r": 200.0
   }
 ]

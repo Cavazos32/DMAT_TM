@@ -176,6 +176,7 @@
     SILVER: "#b0bec5",
   };
   let ordenRefreshing = false;
+  let ordenRefreshSeq = 0;
   let modeSwitching = false;
   let lengthSaving = false;
   let lengthUnconfirmed = false;
@@ -384,14 +385,20 @@
     const mode = currentAppMode(state);
     // Solo bloquear con ciclo/lote vivo. Charola llena no debe impedir cambiar modo.
     const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo));
+    const loteTerminado = !!(state && state.lote_terminado);
+    const modeBlocked = modeSwitching || busyLot || ordenRefreshing || loteTerminado;
     [els.btnModeProduccion, els.btnModeDevelop].forEach(function (btn) {
       if (!btn) return;
       const active = btn.dataset.mode === mode;
       btn.classList.toggle("is-active", active);
-      btn.disabled = modeSwitching || busyLot;
+      btn.disabled = modeBlocked;
       btn.title = busyLot
         ? "No se cambia el modo con un lote en curso"
-        : "";
+        : ordenRefreshing
+          ? "Espera a que termine la consulta de la orden"
+          : loteTerminado
+            ? "Espera a que termine el aviso de lote terminado"
+            : "";
     });
   }
 
@@ -424,7 +431,6 @@
     const label = String(orden.label || "Sin orden");
     if (
       status === "sin_orden" ||
-      status === "terminada" ||
       !String(orden.item || "").trim()
     ) {
       try {
@@ -434,13 +440,19 @@
       }
     }
     if (els.ordenStatus) {
-      els.ordenStatus.dataset.status = status;
-      els.ordenStatus.textContent = label;
-      els.ordenStatus.title = status === "error"
-        ? String(orden.error || "Error")
-        : status === "develop"
-          ? "Modo develop: cantidad y longitud editables"
-          : (orden.updated_at ? ("Actualizada " + orden.updated_at) : "");
+      if (ordenRefreshing || orden.consultando) {
+        els.ordenStatus.dataset.status = "consultando";
+        els.ordenStatus.textContent = "Consultando…";
+        els.ordenStatus.title = "";
+      } else {
+        els.ordenStatus.dataset.status = status;
+        els.ordenStatus.textContent = label;
+        els.ordenStatus.title = status === "error"
+          ? String(orden.error || "Error")
+          : status === "develop"
+            ? "Modo develop: cantidad y longitud editables"
+            : (orden.updated_at ? ("Actualizada " + orden.updated_at) : "");
+      }
     }
     const develop = currentAppMode(state) === "develop";
     // Modelo siempre es salida: viene de la orden (producción) o del trial (develop).
@@ -454,17 +466,21 @@
     }
     if (els.btnActualizarOrden) {
       const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo || state.charola_llena));
-      els.btnActualizarOrden.disabled = ordenRefreshing || busyLot || develop;
+      const loteTerminado = !!(state && state.lote_terminado);
+      els.btnActualizarOrden.disabled =
+        ordenRefreshing || busyLot || develop || loteTerminado || !!orden.consultando;
       els.btnActualizarOrden.title = develop
         ? "Disponible solo en modo Producción"
-        : "";
+        : loteTerminado
+          ? "Espera a que termine el aviso de lote terminado"
+          : "";
     }
     syncModeButtons(state);
     syncLengthInput(state);
   }
 
   async function setAppMode(mode) {
-    if (modeSwitching) return;
+    if (modeSwitching || ordenRefreshing) return;
     const want = mode === "develop" ? "develop" : "produccion";
     if (currentAppMode() === want) {
       // Ya estamos en ese modo: solo alinear botones (evita “no cambia” por UI desfasada).
@@ -549,16 +565,23 @@
   }
 
   async function refreshWorkOrder() {
-    if (ordenRefreshing) return;
+    if (ordenRefreshing || modeSwitching) return;
+    if (latestProcessState && latestProcessState.lote_terminado) return;
+    const seq = ++ordenRefreshSeq;
     ordenRefreshing = true;
     if (els.btnActualizarOrden) els.btnActualizarOrden.disabled = true;
     if (els.ordenStatus) {
+      els.ordenStatus.dataset.status = "consultando";
       els.ordenStatus.textContent = "Consultando…";
       els.ordenStatus.title = "";
     }
+    if (latestProcessState) {
+      syncModeButtons(latestProcessState);
+      syncProcessControls(latestProcessState);
+    }
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const abortTimer = controller
-      ? setTimeout(function () { controller.abort(); }, 4500)
+      ? setTimeout(function () { controller.abort(); }, 15000)
       : null;
     try {
       const res = await fetch("/api/orden/actualizar", {
@@ -566,8 +589,13 @@
         signal: controller ? controller.signal : undefined,
       });
       const data = await res.json().catch(function () { return {}; });
+      if (seq !== ordenRefreshSeq) return;
       if (data.state) applyState(data.state, "orden");
-      else if (latestProcessState) syncOrdenStatus(latestProcessState);
+      else {
+        const fresh = await fetchState();
+        if (seq !== ordenRefreshSeq) return;
+        if (!fresh && latestProcessState) syncOrdenStatus(latestProcessState);
+      }
       if (!data.ok) {
         pushLocalEvent(data.error || "No se pudo actualizar la orden.", "error");
       } else {
@@ -577,6 +605,7 @@
         pushLocalEvent(label + ".");
       }
     } catch (err) {
+      if (seq !== ordenRefreshSeq) return;
       const aborted = !!(err && (err.name === "AbortError" || err.code === 20));
       if (els.ordenStatus) {
         els.ordenStatus.dataset.status = "error";
@@ -589,11 +618,18 @@
           : "Error al consultar la orden de trabajo.",
         "error"
       );
+      try { await fetchState(); } catch (e) { /* ignore */ }
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
-      ordenRefreshing = false;
-      if (latestProcessState) syncOrdenStatus(latestProcessState);
-      else if (els.btnActualizarOrden) els.btnActualizarOrden.disabled = false;
+      if (seq === ordenRefreshSeq) {
+        ordenRefreshing = false;
+        if (latestProcessState) {
+          syncOrdenStatus(latestProcessState);
+          syncProcessControls(latestProcessState);
+        } else if (els.btnActualizarOrden) {
+          els.btnActualizarOrden.disabled = false;
+        }
+      }
     }
   }
 
@@ -719,7 +755,7 @@
     if (!state) return;
     const modelo = state.numero_modelo || "";
     const ordenStatus = String((state.orden && state.orden.status) || "sin_orden");
-    if (modelo && ordenStatus !== "sin_orden") {
+    if (modelo && ordenStatus !== "sin_orden" && ordenStatus !== "error") {
       try {
         localStorage.setItem(STORAGE_MODEL, modelo);
       } catch (e) {
@@ -2533,11 +2569,17 @@
 
     const loteActivo = !!state.lote_activo || (!!enCurso && (running || paused || enError));
     const modeloOk = hasModeloSeleccionado(state);
+    const orden = state.orden || {};
+    const ordenBloquea =
+      currentAppMode(state) !== "develop" &&
+      (ordenRefreshing || !!orden.consultando || !!state.lote_terminado ||
+        String(orden.status || "sin_orden") !== "cargada");
     if (start) {
       start.disabled =
         processStopInFlight || !!processActionInFlight || kanbanStartBlocked() ||
         !checklistReady ||
         !modeloOk ||
+        ordenBloquea ||
         purga ||
         running ||
         (paused && enCurso) ||
@@ -2553,6 +2595,12 @@
         start.title = "Completa la revisión de arranque.";
       } else if (!modeloOk) {
         start.title = "Selecciona un modelo antes de Iniciar.";
+      } else if (ordenBloquea) {
+        start.title = ordenRefreshing || orden.consultando
+          ? "Espera a que termine la consulta de la orden."
+          : state.lote_terminado
+            ? "Espera a que termine el aviso de lote terminado."
+            : "Carga una orden válida antes de Iniciar.";
       } else if (purga) {
         start.title = "Hay una purga en curso.";
       } else if (enError) {
@@ -3552,10 +3600,16 @@
 
     if (els.cycleStepStart) {
       const modeloOk = hasModeloSeleccionado(state);
+      const ordenStep = state.orden || {};
+      const ordenStepBloquea =
+        currentAppMode(state) !== "develop" &&
+        (ordenRefreshing || !!ordenStep.consultando || !!state.lote_terminado ||
+          String(ordenStep.status || "sin_orden") !== "cargada");
       els.cycleStepStart.disabled =
         processStopInFlight || !!processActionInFlight ||
         !checklistReady ||
         !modeloOk ||
+        ordenStepBloquea ||
         rutina ||
         running ||
         (paused && enCurso) ||
