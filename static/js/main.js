@@ -5143,18 +5143,6 @@
     }
   }
 
-  function clearPlcOutputs() {
-    PLC_OUTPUTS.forEach(function (pair) {
-      setPlcPressed(plcButton(pair[1]), false);
-    });
-    const blowerBtn = els.plcManualForm
-      ? els.plcManualForm.querySelector('[data-plc-op="blower"]')
-      : null;
-    setPlcPressed(blowerBtn, false);
-    setPlcPressed(plcHolderEncoderButton(), false);
-    setPlcPressed(motionCuttersButton(), false);
-  }
-
   async function sendPlcOp(op, extra) {
     const body = Object.assign({ op: op }, extra || {});
     try {
@@ -6623,63 +6611,6 @@
     }
   }
 
-  function checklistActIdealTol(meta) {
-    const ideal =
-      meta && meta.act_ideal_mm != null ? Number(meta.act_ideal_mm) : 55;
-    const tol = meta && meta.act_tol_mm != null ? Number(meta.act_tol_mm) : 0.5;
-    return {
-      ideal: Number.isFinite(ideal) ? ideal : 55,
-      tol: Number.isFinite(tol) ? tol : 0.5,
-    };
-  }
-
-  function checklistActMmOk(raw, meta) {
-    const mm = Number(String(raw || "").trim());
-    if (!Number.isFinite(mm)) return false;
-    const cfg = checklistActIdealTol(meta);
-    return Math.abs(mm - cfg.ideal) <= cfg.tol + 1e-9;
-  }
-
-  function renderChecklistActuadoresPanel(ch, meta) {
-    const wrap = document.createElement("div");
-    wrap.className = "checklist-actuadores";
-    wrap.id = "checklistActuadoresIndicators";
-    const cfg = checklistActIdealTol(meta);
-    const note = document.createElement("p");
-    note.className = "modal__hint";
-    note.textContent =
-      "Ideal " +
-      cfg.ideal.toFixed(1) +
-      " ± " +
-      cfg.tol.toFixed(1) +
-      " mm por lado.";
-    wrap.appendChild(note);
-    if (ch && ch.actuadores_deposit_ok) {
-      const fields = document.createElement("div");
-      fields.className = "checklist-actuadores__measures";
-      [
-        { id: "checkActMmL", label: "Medida L (mm)", key: "actuadores_mm_l" },
-        { id: "checkActMmR", label: "Medida R (mm)", key: "actuadores_mm_r" },
-      ].forEach(function (spec) {
-        const field = document.createElement("label");
-        field.className = "modal-field";
-        field.textContent = spec.label;
-        const input = document.createElement("input");
-        input.id = spec.id;
-        input.inputMode = "decimal";
-        input.placeholder = cfg.ideal.toFixed(1) + " ± " + cfg.tol.toFixed(1);
-        const cur = ch[spec.key];
-        if (cur != null && Number.isFinite(Number(cur))) {
-          input.value = Number(cur).toFixed(1);
-        }
-        field.appendChild(input);
-        fields.appendChild(field);
-      });
-      wrap.appendChild(fields);
-    }
-    return wrap;
-  }
-
   function syncChecklistActuadoresIndicators(_ch) {
     /* Paso 5: medidas L/R; sin LEDs. */
   }
@@ -6739,18 +6670,6 @@
     btn.classList.toggle("is-ready", ready);
   }
 
-  function renderChecklistLmPanel(ch) {
-    const wrap = document.createElement("div");
-    wrap.className = "checklist-sensors";
-    wrap.id = "checklistLmIndicators";
-    wrap.appendChild(renderChecklistSensorRow("Home", "checkLmHome"));
-    wrap.appendChild(renderChecklistSensorRow("Referencia", "checkLmRef"));
-    wrap.appendChild(renderChecklistSensorRow("Recorrido", "checkLmTravel"));
-    wrap.dataset.ejeOk = ch && ch.eje_ok ? "1" : "0";
-    wrap.dataset.recorridoOk = ch && ch.recorrido_ok ? "1" : "0";
-    return wrap;
-  }
-
   function syncChecklistLmIndicators(snap, ch) {
     const homed = !!(snap && snap.lm_homed === true);
     const ejeOk = !!(ch && ch.eje_ok);
@@ -6773,15 +6692,6 @@
       "Listo",
       "Pendiente"
     );
-  }
-
-  function renderChecklistLaserPanel() {
-    const wrap = document.createElement("div");
-    wrap.className = "checklist-sensors";
-    wrap.id = "checklistLaserIndicators";
-    wrap.appendChild(renderChecklistSensorRow("Láser R", "checkLaserR"));
-    wrap.appendChild(renderChecklistSensorRow("Láser L", "checkLaserL"));
-    return wrap;
   }
 
   function syncChecklistLaserIndicators(encoder) {
@@ -7586,13 +7496,6 @@
         if (input) input.focus();
       });
     }
-  }
-
-  function resetMantForm() {
-    // Cancelar no ejecuta reset ni modifica el contador.
-    mantResetSide = "";
-    mantViewKey = "";
-    if (latestProcessState) renderMantenimiento(latestProcessState);
   }
 
   function askEmpleado(done) {

@@ -83,11 +83,6 @@ static const uint16_t SERVO_OD_VELOCITY_ACTUAL   = 0x606Cu;
 static const int8_t SERVO_MODE_PP = 1;
 static const int8_t SERVO_MODE_PV = 3;
 
-static const float    SERVO_FEED_NOMINAL_MM     = 55.0f;
-static const uint32_t SERVO_FEED_NOMINAL_STEPS  = 3600u;
-static const float    SERVO_FEED_STEPS_PER_MM_S =
-    (float)SERVO_FEED_NOMINAL_STEPS / SERVO_FEED_NOMINAL_MM;
-
 static const uint32_t FEEDER_SDO_CONFIRM_MS = 600;
 
 static bool gCanBusReady = false;
@@ -102,10 +97,6 @@ static bool gFeederPvConfigured[MOTION_SIDE_COUNT] = {false, false};
 static void feederYield(uint32_t ms) {
   if (gFeederYield) gFeederYield(ms);
   else delay(ms);
-}
-
-static void feederPoll() {
-  if (gFeederPoll) gFeederPoll();
 }
 
 static void feederBind(MotionTune* tune, bool ready[MOTION_SIDE_COUNT],
@@ -344,67 +335,6 @@ static bool canSdoAwaitPending(CanSdoPending* slots, uint8_t n, uint32_t timeout
   return ok;
 }
 
-/*
- * Descarga U32 a uno o dos nodos del mismo índice/sub.
- * Con ambos activos: TX consecutivos sin esperar entre ellos; luego confirma ambos.
- * No reenvía un nodo ya confirmado en el reintento.
- */
-static bool canSdoDownloadU32Pair(uint8_t nodeA, uint32_t valueA, bool useA, uint8_t nodeB,
-                                  uint32_t valueB, bool useB, uint16_t index, uint8_t sub,
-                                  uint32_t* tTxA, uint32_t* tTxB, uint32_t* tAckA,
-                                  uint32_t* tAckB) {
-  if (!useA && !useB) return true;
-  if (useA && !useB) {
-    if (tTxA) *tTxA = millis();
-    bool ok = canSdoDownloadU32(nodeA, index, sub, valueA);
-    if (tAckA) *tAckA = millis();
-    return ok;
-  }
-  if (!useA && useB) {
-    if (tTxB) *tTxB = millis();
-    bool ok = canSdoDownloadU32(nodeB, index, sub, valueB);
-    if (tAckB) *tAckB = millis();
-    return ok;
-  }
-
-  CanSdoPending slots[2] = {};
-  slots[0] = {nodeA, index, sub, true, false, false};
-  slots[1] = {nodeB, index, sub, true, false, false};
-  uint8_t dA[8], dB[8];
-  canSdoPackU32(dA, index, sub, valueA);
-  canSdoPackU32(dB, index, sub, valueB);
-
-  for (uint8_t attempt = 0; attempt < 2; attempt++) {
-    canFlushRxQuiet();
-    bool anyPending = false;
-    if (!slots[0].ok) {
-      slots[0].done = false;
-      if (canSendRaw(SERVO_CAN_COB_TX(nodeA), dA, 8)) {
-        if (tTxA) *tTxA = millis();
-        anyPending = true;
-      } else {
-        slots[0].done = true;
-        slots[0].ok = false;
-      }
-    }
-    if (!slots[1].ok) {
-      slots[1].done = false;
-      if (canSendRaw(SERVO_CAN_COB_TX(nodeB), dB, 8)) {
-        if (tTxB) *tTxB = millis();
-        anyPending = true;
-      } else {
-        slots[1].done = true;
-        slots[1].ok = false;
-      }
-    }
-    if (anyPending) (void)canSdoAwaitPending(slots, 2, FEEDER_SDO_CONFIRM_MS);
-    if (slots[0].ok && tAckA) *tAckA = millis();
-    if (slots[1].ok && tAckB) *tAckB = millis();
-    if (slots[0].ok && slots[1].ok) return true;
-  }
-  return false;
-}
-
 static bool canSdoDownloadU16(uint8_t node, uint16_t index, uint8_t sub, uint16_t value) {
   uint8_t d[8] = {0x2B,
                   (uint8_t)(index & 0xFF),
@@ -508,15 +438,6 @@ static bool feederWriteProfile(MotionSide side) {
 
 static void feederInvalidatePvConfig(MotionSide side) {
   if (side < MOTION_SIDE_COUNT) gFeederPvConfigured[side] = false;
-}
-
-static void feederInvalidatePvConfigAll() {
-  gFeederPvConfigured[MOTION_SIDE_R] = false;
-  gFeederPvConfigured[MOTION_SIDE_L] = false;
-}
-
-static bool feederPvConfigured(MotionSide side) {
-  return side < MOTION_SIDE_COUNT && gFeederPvConfigured[side];
 }
 
 /* Configuración PV completa: modo + perfil + consigna 0 + Halt. */
@@ -759,15 +680,6 @@ static bool feederSetPvVelocity(MotionSide side, int32_t velocitySigned) {
   return canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, (uint32_t)velocitySigned);
 }
 
-/* Consigna 0x60FF en R y/o L. Dual: TX seguido sin esperar SDO entre nodos. */
-static bool feederSetPvVelocityPair(bool useR, int32_t velR, bool useL, int32_t velL,
-                                    uint32_t* tTxR, uint32_t* tTxL, uint32_t* tAckR,
-                                    uint32_t* tAckL) {
-  return canSdoDownloadU32Pair(feederNode(MOTION_SIDE_R), (uint32_t)velR, useR,
-                               feederNode(MOTION_SIDE_L), (uint32_t)velL, useL,
-                               SERVO_OD_TARGET_VELOCITY, 0, tTxR, tTxL, tAckR, tAckL);
-}
-
 /* TX 0x60FF sin esperar confirmación (no hace flush RX). */
 static bool feederSetPvVelocityTx(MotionSide side, int32_t velocitySigned, uint32_t* tTx) {
   uint8_t d[8];
@@ -790,11 +702,6 @@ static bool feederReleasePv(MotionSide side) {
   return canSdoDownloadU16(feederNode(side), SERVO_OD_CONTROL_WORD, 0, 0x000F);
 }
 
-/* Lee velocidad real (0x606C). Tras ReleasePv debe ser ≠0 si 60FFh tiene consigna. */
-static bool feederReadVelActual(MotionSide side, int32_t* out, uint32_t timeoutMs) {
-  return canReadSdoI32(feederNode(side), SERVO_OD_VELOCITY_ACTUAL, 0, out, timeoutMs);
-}
-
 /* SetVel + clear Halt. Usado al arrancar y al reintentar si el eje no se movió. */
 static bool feederStartPv(MotionSide side, int32_t velocitySigned) {
   return feederSetPvVelocity(side, velocitySigned) && feederReleasePv(side);
@@ -813,7 +720,3 @@ static int32_t feederSignedVelocityPps(MotionSide side, uint32_t ppsAbs) {
   return v * (int32_t)feederCmdSign(side);
 }
 
-static int32_t feederFeedVelocity(MotionSide side) {
-  if (!gFeederTune) return 0;
-  return feederSignedVelocityPps(side, gFeederTune->feeder[side].profileVelocityPps);
-}

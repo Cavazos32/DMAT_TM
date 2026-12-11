@@ -507,14 +507,6 @@ static SemaphoreHandle_t statusMux = nullptr;
 static bool wifiUp = false;
 static uint32_t wifiRetryAt = 0;
 
-static void markStatusDirty() {
-  if (!statusMux) return;
-  if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
-    statusDirty = true;
-    xSemaphoreGive(statusMux);
-  }
-}
-
 static void publishStatus() {
   StatusPod n;
   n.fault = (uint8_t)fault;

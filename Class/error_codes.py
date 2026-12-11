@@ -326,10 +326,6 @@ def plc_fault_codes(status: dict | None) -> list[str]:
     return out
 
 
-def plc_fault_messages(status: dict | None) -> list[str]:
-    return [format_message(c) for c in plc_fault_codes(status)]
-
-
 def prefeeder_fault_codes(status: dict | None) -> list[str]:
     """Fallas de campo vigentes. Solo lados online (evita fault enclavado/stale offline)."""
     if not status:
@@ -354,10 +350,6 @@ def prefeeder_fault_codes(status: dict | None) -> list[str]:
             seen.add(code)
             out.append(code)
     return out
-
-
-def prefeeder_fault_messages(status: dict | None) -> list[str]:
-    return [format_message(c) for c in prefeeder_fault_codes(status)]
 
 
 def catalog_for_api() -> dict[str, dict[str, str]]:

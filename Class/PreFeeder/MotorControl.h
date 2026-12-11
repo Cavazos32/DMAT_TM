@@ -84,14 +84,12 @@ struct MotorCtrl {
 // Utilidades
 float motorUiToDriveRpm(float uiSignedShaftRpm);
 float motorClampGearRatio(float ratio);
-void motorSetGearRatio(MotorCtrl* mc, float ratio);
 float motorGearRatio(const MotorCtrl* mc);
 float motorOutputToShaftRpm(const MotorCtrl* mc, float outputSigned);
 float motorShaftToOutputRpm(const MotorCtrl* mc, float shaftSigned);
 float motorClampOutputRpm(const MotorCtrl* mc, float outputSigned);
 float motorClampSignedRpm(float signedShaftRpm);  // clamp directo de eje
 float motorCurrentOutputRpm(const MotorCtrl* mc);
-const char* motorDirName(float commandedOutputRpm);
 
 // MotorA — dueño: loop
 bool motorABegin(MotorCtrl* mc);

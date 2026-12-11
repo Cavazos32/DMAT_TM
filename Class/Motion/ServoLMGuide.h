@@ -350,14 +350,6 @@ static bool lmguideIssueCutPath(int32_t targetPuu, uint8_t path) {
   return true;
 }
 
-static bool lmguideCutConfirmValid() {
-  return gLmCutConfirmValid;
-}
-
-static int32_t lmguideCutConfirmPuu() {
-  return gLmCutConfirmPuu;
-}
-
 static bool modbusReadReg32(uint16_t addr, int32_t* out) {
   uint8_t tx[8];
   tx[0] = MODBUS_ASDA_SLAVE_ID;
@@ -668,11 +660,6 @@ static bool lmguideMove(int32_t targetPuu, LmMoveProfile profile) {
     }
   }
   return false;
-}
-
-/* Compat: movimiento con perfil de viaje (home / descarga / jog). */
-static bool lmguideMovePr1(int32_t targetPuu) {
-  return lmguideMove(targetPuu, LM_PROFILE_TRAVEL);
 }
 
 static bool lmguideServoOn() {

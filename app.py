@@ -11,8 +11,6 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
-
 from flask import Flask, jsonify, render_template, request
 from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler
 
@@ -133,7 +131,6 @@ def _clamp_speed_switch_ms(value, default: int = FEED_SPEED_SWITCH_MS_DEFAULT) -
 # marcado con este tag en app.py, static/js/main.js y el párrafo en rutinas-operador.md.
 # -----------------------------------------------------------------------------
 
-_ANDON_SKIPPED_ENV = os.environ.get("HMI_ANDON_SKIP", "0").strip() == "1"
 _ANDON_NONE_TOKEN = "__none__"
 # --- fin constantes ANDON_SKIP_OPCIONAL ---
 _serial_lock = threading.Lock()
@@ -227,7 +224,6 @@ _SIDE_READY = {
     "purge_ok_L": False,
     "both_empty_lock": False,
 }
-_SIDE_REENABLE_AT = 0.0
 # Latch de proceso: material ausente (GPIO 39/36). Diferir UI si el sano puede terminar.
 _MATERIAL_REC = {
     "defer_finish": False,
@@ -640,11 +636,6 @@ def _prod_rl_tag(*, preview: bool = True) -> str:
     """Contador R/L de piezas buenas (preview=True suma el ciclo en curso)."""
     r, l = _lot_display_pieces(preview=preview)
     return f"R{r:03d}/L{l:03d}"
-
-
-def _prod_piece_tag(piece: int | None = None, total: int | None = None) -> str:
-    """Compat: QTY + R/L (ya no PIEZA ciclos/total)."""
-    return f"{_prod_qty_tag()} | {_prod_rl_tag(preview=True)}"
 
 
 def _prod_actor(step_id: str) -> str:
@@ -1238,12 +1229,6 @@ def _motion_tune_fingerprint(tune: dict | None = None) -> str:
     return _compact(_motion_tune_flat(t))
 
 
-def _motion_cfg_invalidate(reason: str = "") -> None:
-    _MOTION_CFG["ok"] = False
-    if reason:
-        _push_event(f"Config Motion inválida: {reason}.", "warn")
-
-
 def _lm_profile_name(*, for_cut: bool = False) -> str:
     return "cut" if for_cut else "travel"
 
@@ -1342,15 +1327,6 @@ def _snap_lm_mm(mm) -> float:
         return 0.0
     # round(..., 1) evita ruido binario (1.2000000000000002) en JSON/UI.
     return round(round(x / LMGUIDE_MM_RES) * LMGUIDE_MM_RES, 1)
-
-
-def _puu_to_mm(puu, tune=None) -> float:
-    """PUU → mm absolutos a 0.10 mm (misma escala que la HMI / tol. llegada)."""
-    try:
-        counts = abs(int(puu))
-    except (TypeError, ValueError):
-        return 0.0
-    return _snap_lm_mm(counts / _lm_steps_per_mm(tune))
 
 
 def _mm_to_puu(mm, tune=None) -> int:
@@ -1880,12 +1856,6 @@ def _cut_base_mm(length: float) -> float:
     return abs(length) - LMGUIDE_PIECE_OFFSET_MM
 
 
-def _cut_comp_side_mm(params: dict, side: str) -> float:
-    if side == "R":
-        return _num(params.get("cut_comp_r_mm"), 0.0)
-    return _num(params.get("cut_comp_l_mm"), 0.0)
-
-
 def _cut_comp_params_of(params: dict | None = None) -> dict:
     """Compensaciones de corte: dual sobre nominal, luego R/L independientes.
 
@@ -1986,14 +1956,6 @@ def _cut_mm_of(length: float, params: dict | None = None) -> float:
     sides = "LR" if _MACHINE_STATE.get("rutina") == "checklist" else _feed_sides_of(src)
     plan = _build_cut_plan(length, src, sides)
     return float(plan["last_mm"])
-
-
-def _active_cut_plan() -> dict | None:
-    """Plan de corte del ciclo en curso. None si no hay longitud o plan inválido."""
-    plan, err = _capture_piece_cut_plan()
-    if err:
-        return None
-    return plan
 
 
 def _sync_active_lot_cut_comp(params: dict | None = None) -> bool:
@@ -4328,10 +4290,6 @@ def _recovery_clear() -> None:
     _material_rec_reset()
 
 
-def rec_kind() -> str:
-    return str(_recovery_get().get("kind") or "")
-
-
 def _material_code_for_side(side: str) -> str:
     if side == "RL":
         return "E055"
@@ -4567,13 +4525,6 @@ def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     if catchup:
         _push_event(_lot_catchup_notice(catchup), "warn")
     return True, f"Lados: {want}."
-
-
-def _side_reenable_after_purga(affected: str) -> None:
-    """Tras purga: solo marca Purga_OK. Reincorporar es manual (Habilitar lado)."""
-    for s in ("R", "L"):
-        if affected in (s, "RL"):
-            _side_mark_purge_ok(s)
 
 
 def _sides_block_next_piece() -> bool:
@@ -5148,37 +5099,6 @@ def _material_after_overlap_piece() -> None:
     _material_enter_ui(step="seleccionar", healthy_completed=True)
 
 
-def _feed_clean_side(side: str | None):
-    """FeedStage clean 3 s; side R/L o ambos si None/RL."""
-    payload = _feed_stage_payload(
-        side if side in ("R", "L") else None,
-        with_tune=not bool(_MOTION_CFG.get("ok")),
-    )
-    payload["mode"] = "clean"
-    payload["timeout_ms"] = PURGE_CLEAN_MS
-    sent = _cycle_motion_send(payload, timeout_s=8.0)
-    found, ok, error_name, feed, warn_name = _read_feed_stage(sent)
-    _set_machine_ui(feed=feed)
-    if not sent.get("sent"):
-        return False, sent.get("code") or "E043", feed
-    if not found or not ok:
-        err = error_name or "unknown"
-        return False, error_codes.feed_stage_code(err), feed
-    return True, "", feed
-
-
-def _recovery_cutters_clear_now() -> bool:
-    """True si ambos cortadores estan apagados (válvula y sensor de falla)."""
-    st = _plc_status_get()
-    if st is None:
-        return False
-    if st.get("cutter_r") is True or st.get("cutter_l") is True:
-        return False
-    if st.get("fault_cutter") is True or st.get("sens_cutter") is True:
-        return False
-    return True
-
-
 def _recovery_lasers_clear_now() -> bool:
     """True si ambos láseres están apagados (sin detección)."""
     mst = _motion_status_get()
@@ -5517,22 +5437,6 @@ def _prefeeder_unlock_and_wait_holgura(
     _prefeeder_set_feed_lock(True)
     ok, msg = _prefeeder_holgura_on_sides(_PF_CACHED_STATUS, sides)
     return False, msg or "Holgura no confirmada a tiempo."
-
-
-def _prefeeder_lock_after_cycle() -> None:
-    if not _prefeeder_required():
-        return
-    ok, msg = _prefeeder_stabilize_and_lock()
-    if not ok:
-        st = _PF_CACHED_STATUS
-        codes = _prefeeder_not_ready_codes(st)
-        if codes:
-            primary, detail = _machine_fault_message(tuple(codes))
-            _enter_machine_error(primary, detail, en_curso=False)
-            _set_machine_ui(mensaje=detail)
-        else:
-            _push_event(msg)
-            _set_machine_ui(mensaje=msg)
 
 
 def _prefeeder_lock_after_cycle_async() -> None:
@@ -6149,21 +6053,6 @@ def _plc_verify_logical(st: dict, expected: dict) -> tuple[bool, str | None]:
 def _plc_fault_codes_ops(status: dict | None) -> list[str]:
     """Fallos PLC que bloquean operación."""
     return error_codes.plc_fault_codes(status)
-
-
-def _plc_confirm(expected: dict, timeout_s: float = _PLC_CONFIRM_TIMEOUT_S) -> tuple[bool, str | None]:
-    """Confirma salidas lógicas. Sin COM no se da por bueno."""
-    if not _plc_serial_configured():
-        return False, "E017"
-    st = _plc_wait_ready(timeout_s)
-    if st is None:
-        if _cycle_should_stop() and _cycle_thread_alive():
-            return False, ""
-        return False, "E010"
-    faults = _plc_fault_codes_ops(st)
-    if faults:
-        return False, faults[0]
-    return _plc_verify_logical(st, expected)
 
 
 def _plc_active_errors(status: dict | None) -> list[dict]:
@@ -7914,25 +7803,6 @@ def _motion_ready_for_cycle() -> tuple[bool, str]:
     return True, ""
 
 
-def _plc_cmd_ok(sent: dict, fallback: str) -> bool:
-    op = str((sent.get("last_payload") or {}).get("op") or "")
-    if not op:
-        for raw in reversed(sent.get("replies") or []):
-            try:
-                msg = json.loads(raw)
-            except (TypeError, json.JSONDecodeError):
-                continue
-            if isinstance(msg, dict) and msg.get("op"):
-                op = str(msg.get("op"))
-                break
-    if not op:
-        if sent.get("sent"):
-            return True
-        _cycle_fail(sent.get("code") or fallback)
-        return False
-    return _serial_reply_ok(sent, op, fallback)
-
-
 def _motion_cmd_serial_ok(sent: dict, fallback: str) -> bool:
     op = str((sent.get("last_payload") or {}).get("op") or "")
     if not op:
@@ -8399,15 +8269,6 @@ def _lm_cut_position_ready(target_puu: int) -> bool:
     return bool(
         _LM_CUT_CONFIRM.get("valid")
         and _LM_CUT_CONFIRM.get("target_puu") == int(target_puu)
-    )
-
-
-def _cycle_move_lm_mm(
-    mm: float, inject=None, on_line=None, *, for_cut: bool = False
-) -> bool:
-    return _motion_cmd_serial_ok(
-        _cycle_move_lm_send(mm, inject=inject, on_line=on_line, for_cut=for_cut),
-        "E043",
     )
 
 
@@ -9295,19 +9156,6 @@ def _feed_prime_consume() -> bool:
     return True
 
 
-def _plc_accepted(sent: dict, op: str) -> bool:
-    if not sent.get("sent"):
-        return False
-    for raw in reversed(sent.get("replies") or []):
-        try:
-            msg = json.loads(raw)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if msg.get("op") == op:
-            return bool(msg.get("ok", True))
-    return False
-
-
 def _overlap_fail_holder(code: str) -> None:
     """Falla del holder en solape: aborta el ciclo al instante (no espera al paso 8)."""
     if not code or code == "stop":
@@ -9665,17 +9513,6 @@ def _overlap_poll_feed(budget_s: float = 0.35) -> None:
     if lines:
         _note_laser_logs(lines)
         _overlap_accept_feed(lines)
-
-
-def _overlap_ensure_feed_collected(replies, budget_s: float = 3.0) -> None:
-    """Recolecta feed_stage si la respuesta llegó tras lmguide_move/home."""
-    if not _OVERLAP["on"] or _OVERLAP["feed_done"]:
-        return
-    _overlap_try_accept_from_replies(replies)
-    if _OVERLAP["feed_done"]:
-        return
-    if _OVERLAP["feed_sent"]:
-        _overlap_poll_feed(budget_s)
 
 
 def _overlap_send_feed_blocking() -> bool:
@@ -11702,37 +11539,6 @@ def _feed_stage_payload(side: str | None = None, *, with_tune: bool = False, edg
     return payload
 
 
-def _push_saved_motion_tune() -> dict:
-    """Publica Motion.json y aplica perfiles a drives (set_tune.applied)."""
-    tune = _load_motion_tune()
-    sent = _cycle_motion_send(_motion_tune_flat(tune), timeout_s=4.0)
-    msg = _motion_reply_op(sent, "set_tune") if sent.get("sent") else None
-    applied = bool(msg and msg.get("applied") is True) or bool(
-        msg and msg.get("ok") is True and "applied" not in (msg or {})
-    )
-    if msg and "applied" in msg:
-        applied = bool(msg.get("applied"))
-    _MOTION_CFG["ok"] = applied
-    if applied:
-        _MOTION_CFG["tune_fp"] = _motion_tune_fingerprint(tune)
-    else:
-        _MOTION_CFG["ok"] = False
-    return sent
-
-
-def _feed_once(side: str | None):
-    payload = _feed_stage_payload(side, with_tune=not bool(_MOTION_CFG.get("ok")))
-    sent = _cycle_motion_send(payload, timeout_s=_MOTION_FEED_TIMEOUT_S)
-    found, ok, error_name, feed, warn_name = _read_feed_stage(sent)
-    _set_machine_ui(feed=feed)
-    if not sent.get("sent"):
-        return False, sent.get("code") or "E043", feed
-    if not found or not ok:
-        err = error_name or "unknown"
-        return False, error_codes.feed_stage_code(err), feed
-    return True, "", feed
-
-
 def _feeder_test(side: str, tune: dict) -> dict:
     """Cierra holder/encoder, resetea el contador del lado y alimenta hasta el láser."""
     busy = _motion_owner_busy()
@@ -12287,10 +12093,6 @@ def _purge_cut(side: str | None = None) -> bool:
         estado_label=label,
         mensaje=aviso,
     )
-
-    def sent_ok(sent) -> bool:
-        op = str((sent.get("last_payload") or {}).get("op") or "")
-        return bool(op and _motion_cmd_ok(sent, op)) and not _ROUTINE["stop"].is_set()
 
     if not _routine_move_lm_mm(0.0) or _ROUTINE["stop"].is_set():
         return False

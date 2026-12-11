@@ -15,12 +15,6 @@ float motorClampGearRatio(float ratio)
   return ratio;
 }
 
-void motorSetGearRatio(MotorCtrl* mc, float ratio)
-{
-  if (!mc) return;
-  mc->gearRatio = motorClampGearRatio(ratio);
-}
-
 float motorGearRatio(const MotorCtrl* mc)
 {
   if (!mc) return 1.0f;
@@ -58,12 +52,6 @@ float motorCurrentOutputRpm(const MotorCtrl* mc)
 {
   if (!mc || !mc->driver) return 0.0f;
   return motorShaftToOutputRpm(mc, mc->driver->currentRPM());
-}
-
-const char* motorDirName(float commandedOutputRpm)
-{
-  if (fabsf(commandedOutputRpm) < 0.01f) return "stop";
-  return commandedOutputRpm > 0.0f ? "cw" : "ccw";
 }
 
 static bool waitStoppedLoop(StepperRMT* m, uint16_t timeoutMs = 200)

@@ -96,18 +96,9 @@ public:
             _mutex = nullptr;
         }
     }
-    bool isReady() const {
-        return _started && right().ready && left().ready;
-    }
     esp_err_t lastError() const {
         portENTER_CRITICAL(&_errMux);
         const esp_err_t err = _lastError;
-        portEXIT_CRITICAL(&_errMux);
-        return err;
-    }
-    esp_err_t lastRecoveryError() const {
-        portENTER_CRITICAL(&_errMux);
-        const esp_err_t err = _recoveryError;
         portEXIT_CRITICAL(&_errMux);
         return err;
     }
@@ -123,27 +114,6 @@ public:
     }
     Reading left() const {
         return makeReading(_left);
-    }
-    void setZeroRight() {
-        setZeroSide(_right);
-    }
-    void setZeroLeft() {
-        setZeroSide(_left);
-    }
-    void setZeroAll() {
-        setZeroRight();
-        setZeroLeft();
-    }
-    bool resetRight() {
-        return resetSide(_right);
-    }
-    bool resetLeft() {
-        return resetSide(_left);
-    }
-    bool resetAll() {
-        const bool rightOk = resetRight();
-        const bool leftOk  = resetLeft();
-        return rightOk && leftOk;
     }
 private:
     struct SideState {
@@ -471,102 +441,4 @@ private:
         return result;
     }
 
-    void setZeroSide(SideState& side) {
-        portENTER_CRITICAL(&side.dataMux);
-        if (side.ready) {
-            side.zeroOffset = side.totalCount;
-        }
-        portEXIT_CRITICAL(&side.dataMux);
-    }
-
-    /*
-     * Secuencia: stop -> clear_count -> start, serializada con update().
-     *
-     * - Si stop falla: no se modifica nada; se registra el error.
-     * - Si clear_count falla: se registra ese error como lastError() y se
-     *   intenta reiniciar el conteo (pcnt_unit_start). Los acumuladores
-     *   software NO se tocan, porque el contador hardware conserva su valor.
-     *   El resultado del reinicio queda en lastRecoveryError(). Los pulsos
-     *   ocurridos mientras la unidad estuvo detenida se pierden, por lo que
-     *   el conteo puede quedar ligeramente atrasado respecto a la posición
-     *   real; reset*() devuelve false para que el llamador lo sepa.
-     * - Si start falla tras un clear correcto: se registra el error y
-     *   unitStarted=false; otro reset*() puede intentar recuperarlo.
-     */
-    bool resetSide(SideState& side) {
-        if (!_started || _mutex == nullptr || !side.ready) return false;
-
-        if (xSemaphoreTake(_mutex, portMAX_DELAY) != pdTRUE) return false;
-
-        setRecoveryError(ESP_OK);
-
-        bool ok = false;
-
-        // Si un reset anterior falló al arrancar, la unidad ya está detenida.
-        // En ese estado no se debe llamar stop() nuevamente: se intenta
-        // directamente clear_count() y después start() para permitir recuperar.
-        bool wasStarted;
-        portENTER_CRITICAL(&side.dataMux);
-        wasStarted = side.unitStarted;
-        portEXIT_CRITICAL(&side.dataMux);
-
-        esp_err_t stopErr = ESP_OK;
-        if (wasStarted) {
-            stopErr = pcnt_unit_stop(side.unit);
-        }
-
-        if (stopErr != ESP_OK) {
-            setError(stopErr);
-        } else {
-            // Después de stop exitoso (o si ya estaba detenido), se marca
-            // detenido antes de proceder, para que el estado sea consistente
-            // si clear/start falla.
-            portENTER_CRITICAL(&side.dataMux);
-            side.unitStarted = false;
-            portEXIT_CRITICAL(&side.dataMux);
-
-            const esp_err_t clearErr = pcnt_unit_clear_count(side.unit);
-
-            if (clearErr != ESP_OK) {
-                // Se conserva el error original y se intenta recuperar.
-                setError(clearErr);
-
-                const esp_err_t recoveryErr = pcnt_unit_start(side.unit);
-                setRecoveryError(recoveryErr);
-
-                portENTER_CRITICAL(&side.dataMux);
-                side.unitStarted = (recoveryErr == ESP_OK);
-                portEXIT_CRITICAL(&side.dataMux);
-            } else {
-                const esp_err_t startErr = pcnt_unit_start(side.unit);
-                const uint32_t now = micros();
-
-                portENTER_CRITICAL(&side.dataMux);
-                side.totalCount = 0;
-                side.zeroOffset = 0;
-                side.lastDriverCount = 0;
-                side.lastSpeedCount = 0;
-                side.lastUpdateUs = now;
-                side.lastMoveUs = now;
-                side.speedCps = 0.0f;
-                side.direction = Direction::STOPPED;
-                side.firstUpdate = true;
-                side.unitStarted = (startErr == ESP_OK);
-                portEXIT_CRITICAL(&side.dataMux);
-
-                portENTER_CRITICAL(&side.indexMux);
-                side.indexCount = 0;
-                portEXIT_CRITICAL(&side.indexMux);
-
-                if (startErr != ESP_OK) {
-                    setError(startErr);
-                } else {
-                    ok = true;
-                }
-            }
-        }
-
-        xSemaphoreGive(_mutex);
-        return ok;
-    }
 };
