@@ -103,6 +103,8 @@ static uint8_t gLmCutPathReq = 0;
 static uint8_t gLmLastCutPath = 0;
 static bool gLmCutPathsWrote = false;
 static bool gLmCutPathFault = false;
+static uint16_t gLmLastAlarm = 0;
+static bool gLmLastAlarmValid = false;
 
 static void lmPoll() {
   if (gLmPoll) gLmPoll();
@@ -287,6 +289,27 @@ static uint8_t lmguideLastCutPath() {
 
 static bool lmguideCutPathFault() {
   return gLmCutPathFault;
+}
+
+/* P0.001: código de alarma ASDA. Solo al fallar / tras ARST (sin sondeo de ciclo). */
+static bool lmguideReadAlarmCode(uint16_t* out) {
+  uint16_t code = 0;
+  if (!modbusReadReg16(ASDA_REG_P0_001, &code)) {
+    gLmLastAlarmValid = false;
+    return false;
+  }
+  gLmLastAlarm = code;
+  gLmLastAlarmValid = true;
+  if (out) *out = code;
+  return true;
+}
+
+static uint16_t lmguideLastAlarm() {
+  return gLmLastAlarm;
+}
+
+static bool lmguideLastAlarmValid() {
+  return gLmLastAlarmValid;
 }
 
 static bool lmguideCutPathsWrote() {
@@ -689,6 +712,7 @@ static bool lmguideAlarmReset() {
   gLmRt->lmguideServoOn = false;
   gLmRt->lmguideHomed = false;
   lmguideInvalidateProfiles();
+  (void)lmguideReadAlarmCode(nullptr);  // alarm restante en gLmLastAlarm
   return true;
 }
 

@@ -157,7 +157,7 @@ static bool safetyIsActive();
 
 static void initLasersHw() {
   pinMode(LASER_PIN_R, INPUT_PULLUP);
-  pinMode(LASER_PIN_L, INPUT);  // GPIO34: solo entrada, sin pull-up interno
+  pinMode(LASER_PIN_L, INPUT_PULLUP);
   pinMode(JOINT_PIN_R, INPUT_PULLUP);
   pinMode(JOINT_PIN_L, INPUT_PULLUP);
   pinMode(MATERIAL_PIN_R, INPUT_PULLUP);
@@ -364,6 +364,9 @@ static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};  // independient
 static uint32_t gFeedVel1Pps[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel2Pps[MOTION_SIDE_COUNT] = {0, 0};
 static bool gFeedSpeed2Sent[MOTION_SIDE_COUNT] = {false, false};
+/* Re-StartPv si V1 no genera movimiento (solape/CAN); una vez por lado. */
+static bool gFeedMotionKickDone[MOTION_SIDE_COUNT] = {false, false};
+static const uint32_t FEED_MOTION_KICK_MS = 250u;
 /* Diagnóstico compacto por lado (una línea al cerrar). */
 struct FeedSideDiag {
   uint32_t tRecv;
@@ -373,6 +376,12 @@ struct FeedSideDiag {
   uint32_t tV1Tx;
   uint32_t tV1Ack;
   int64_t encRef;
+  int64_t encStop;
+  bool encStopOk;
+  int32_t servoRef;
+  int32_t servoStop;
+  bool servoRefOk;
+  bool servoStopOk;
   uint32_t tMotion;
   uint32_t tV2Tx;
   uint32_t tLaserOff;
@@ -422,6 +431,11 @@ static int64_t feedEncoderRaw(MotionSide side) {
   return (side == MOTION_SIDE_R) ? gEncoders.right().rawCount : gEncoders.left().rawCount;
 }
 
+/* 0x6064 posición actual del servo CAN. Timeout corto: no alargar el paro por láser. */
+static bool feedReadServoPos(MotionSide side, int32_t* out) {
+  return canReadSdoI32(feederNode(side), SERVO_OD_POSITION_ACTUAL, 0, out, 80);
+}
+
 static const uint8_t FEED_LASER_LOG_MAX = 12;
 
 struct FeedLaserLog {
@@ -432,6 +446,13 @@ struct FeedLaserLog {
   int rawAfter;
   bool onAfter;
   bool stopped;
+  bool encOk;
+  int64_t encRef;
+  int64_t encStop;
+  bool servoOk;
+  int32_t servoRef;
+  int32_t servoStop;
+  uint32_t stopMs;
   uint8_t n;
   uint8_t dropped;
   uint16_t dt[FEED_LASER_LOG_MAX];
@@ -497,6 +518,23 @@ static void feedLaserLogStop(MotionSide side) {
   lg.rawStop = laserRawLevel(side);
   lg.onStop = laserLevelOn(lg.rawStop);
   lg.stopped = true;
+  lg.stopMs = millis() - gFeedBeginMs;
+  gEncoders.update();
+  lg.encRef = gFeedMotionRefRaw[i];
+  lg.encStop = feedEncoderRaw(side);
+  lg.encOk = true;
+  gFeedDiag[i].encStop = lg.encStop;
+  gFeedDiag[i].encStopOk = true;
+  int32_t servoPos = 0;
+  if (feedReadServoPos(side, &servoPos)) {
+    gFeedDiag[i].servoStop = servoPos;
+    gFeedDiag[i].servoStopOk = true;
+    if (gFeedDiag[i].servoRefOk) {
+      lg.servoRef = gFeedDiag[i].servoRef;
+      lg.servoStop = servoPos;
+      lg.servoOk = true;
+    }
+  }
 }
 
 static void feedLaserLogAfter(MotionSide side) {
@@ -533,6 +571,34 @@ static void feedLaserLogPrintSide(MotionSide side, int rawEnd) {
   Serial.print(onEnd ? "true" : "false");
   Serial.print(F(",\"mark\":"));
   Serial.print(gFeedOut.side[i].laserOn ? "true" : "false");
+  Serial.print(F(",\"stop_ms\":"));
+  Serial.print(lg.stopped ? lg.stopMs : 0u);
+  Serial.print(F(",\"enc_ref\":"));
+  Serial.print((long)(lg.encOk ? lg.encRef : gFeedDiag[i].encRef));
+  Serial.print(F(",\"enc_stop\":"));
+  if (lg.encOk) Serial.print((long)lg.encStop);
+  else Serial.print(F("null"));
+  Serial.print(F(",\"enc_delta\":"));
+  if (lg.encOk) Serial.print((long)(lg.encStop - lg.encRef));
+  else Serial.print(F("null"));
+  Serial.print(F(",\"servo_ref\":"));
+  if (lg.servoOk || gFeedDiag[i].servoRefOk) {
+    Serial.print((long)(lg.servoOk ? lg.servoRef : gFeedDiag[i].servoRef));
+  } else {
+    Serial.print(F("null"));
+  }
+  Serial.print(F(",\"servo_stop\":"));
+  if (lg.servoOk || gFeedDiag[i].servoStopOk) {
+    Serial.print((long)(lg.servoOk ? lg.servoStop : gFeedDiag[i].servoStop));
+  } else {
+    Serial.print(F("null"));
+  }
+  Serial.print(F(",\"servo_delta\":"));
+  if (lg.servoOk) Serial.print((long)(lg.servoStop - lg.servoRef));
+  else if (gFeedDiag[i].servoRefOk && gFeedDiag[i].servoStopOk)
+    Serial.print((long)(gFeedDiag[i].servoStop - gFeedDiag[i].servoRef));
+  else
+    Serial.print(F("null"));
   Serial.print(F(",\"chg\":["));
   for (uint8_t k = 0; k < lg.n; k++) {
     if (k) Serial.print(',');
@@ -566,6 +632,21 @@ static void feedDiagPrintSide(MotionSide side) {
   Serial.print(d.tV1Ack);
   Serial.print(F(",\"enc_ref\":"));
   Serial.print((long)d.encRef);
+  Serial.print(F(",\"enc_stop\":"));
+  if (d.encStopOk) Serial.print((long)d.encStop);
+  else Serial.print(F("null"));
+  Serial.print(F(",\"enc_delta\":"));
+  if (d.encStopOk) Serial.print((long)(d.encStop - d.encRef));
+  else Serial.print(F("null"));
+  Serial.print(F(",\"servo_ref\":"));
+  if (d.servoRefOk) Serial.print((long)d.servoRef);
+  else Serial.print(F("null"));
+  Serial.print(F(",\"servo_stop\":"));
+  if (d.servoStopOk) Serial.print((long)d.servoStop);
+  else Serial.print(F("null"));
+  Serial.print(F(",\"servo_delta\":"));
+  if (d.servoRefOk && d.servoStopOk) Serial.print((long)(d.servoStop - d.servoRef));
+  else Serial.print(F("null"));
   Serial.print(F(",\"t_motion\":"));
   Serial.print(d.tMotion);
   Serial.print(F(",\"v1_hold_ms\":"));
@@ -748,19 +829,12 @@ static void feedStageFinish() {
   feedVelSdoClear(MOTION_SIDE_R);
   feedVelSdoClear(MOTION_SIDE_L);
   if (!feederStopAll() && gFeedFail == FEED_STAGE_OK) gFeedFail = FEED_STAGE_ERR_FEEDER;
-  // Mismo muestreo para la respuesta y el log, tras parar ambos y antes de imprimir.
+  // Muestreo solo para log; no invalidar un lado ya validado si el láser cae
+  // mientras espera al otro.
   const int rawEnd[] = {laserRawLevel(MOTION_SIDE_R), laserRawLevel(MOTION_SIDE_L)};
   if (gFeedFail == FEED_STAGE_OK && (gLmAbortRequested || gFeedAbortRequested))
     gFeedFail = FEED_STAGE_ERR_STOP;
   if (gFeedFail == FEED_STAGE_OK && safetyIsActive()) gFeedFail = FEED_STAGE_ERR_SAFETY;
-  if (!gFeedReq.ignoreLaser) {
-    for (int i = 0; i < MOTION_SIDE_COUNT; ++i) {
-      if (!(i == MOTION_SIDE_R ? gFeedReq.useR : gFeedReq.useL)) continue;
-      if (!laserLevelOn(rawEnd[i])) gFeedOut.side[i].laserOn = false;
-      if (gFeedFail == FEED_STAGE_OK && !feedStageHealthyDone((MotionSide)i))
-        gFeedFail = i == MOTION_SIDE_R ? FEED_STAGE_ERR_LOST_R : FEED_STAGE_ERR_LOST_L;
-    }
-  }
   if (gFeedFail != FEED_STAGE_OK) gFeedOut.error = gFeedFail;
   gLastFeedStage = gFeedOut;
   gFeedStageBusy = false;
@@ -821,6 +895,8 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedDiag[MOTION_SIDE_L].tRecv = gFeedBeginMs;
   feedVelSdoClear(MOTION_SIDE_R);
   feedVelSdoClear(MOTION_SIDE_L);
+  gFeedMotionKickDone[MOTION_SIDE_R] = false;
+  gFeedMotionKickDone[MOTION_SIDE_L] = false;
   gFeedDualSpeed = gTune.dualSpeedEnable;
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
     gFeedSpeedSwitchMs[i] = gTune.feeder[i].speedSwitchMs;
@@ -877,6 +953,26 @@ static bool feedStageBegin(FeedStageRequest req) {
     if (!positioned[i]) continue;
     gFeedOut.side[i].laserOn = true;
     gFeedSideValidated[i] = true;
+    // Sin movimiento: deltas en cero para el log (mismo formato que paro por láser).
+    MotionSide side = (MotionSide)i;
+    gEncoders.update();
+    int64_t raw = feedEncoderRaw(side);
+    gFeedLaserLog[i].encRef = raw;
+    gFeedLaserLog[i].encStop = raw;
+    gFeedLaserLog[i].encOk = true;
+    gFeedDiag[i].encRef = raw;
+    gFeedDiag[i].encStop = raw;
+    gFeedDiag[i].encStopOk = true;
+    int32_t servoPos = 0;
+    if (feedReadServoPos(side, &servoPos)) {
+      gFeedLaserLog[i].servoRef = servoPos;
+      gFeedLaserLog[i].servoStop = servoPos;
+      gFeedLaserLog[i].servoOk = true;
+      gFeedDiag[i].servoRef = servoPos;
+      gFeedDiag[i].servoStop = servoPos;
+      gFeedDiag[i].servoRefOk = true;
+      gFeedDiag[i].servoStopOk = true;
+    }
   }
   if (gFeedFail == FEED_STAGE_OK && gFeedRunR) {
     gFeedDiag[MOTION_SIDE_R].servoWasOn = feederServoIsOn(MOTION_SIDE_R);
@@ -962,6 +1058,13 @@ static bool feedStageStartSideNow(MotionSide side) {
   gEncoders.update();
   gFeedMotionRefRaw[i] = feedEncoderRaw(side);
   gFeedDiag[i].encRef = gFeedMotionRefRaw[i];
+  {
+    int32_t servoPos = 0;
+    if (feedReadServoPos(side, &servoPos)) {
+      gFeedDiag[i].servoRef = servoPos;
+      gFeedDiag[i].servoRefOk = true;
+    }
+  }
   gFeedV1Confirmed[i] = false;
   gFeedSideT0[i] = 0;
   gFeedSpeed2Sent[i] = false;
@@ -981,6 +1084,35 @@ static bool feedStageStartSideNow(MotionSide side) {
   gFeedDiag[i].tV1Tx = tTx;
   if (!gFeedT0) gFeedT0 = tTx;
   if (side == MOTION_SIDE_L) gFeedStartLPending = false;
+  return true;
+}
+
+/* Reafirma V1 + nueva ref encoder. Solape edge: al ver OFF, o si V1 no movió el eje. */
+static bool feedStageKickPv(MotionSide side, bool markRetry) {
+  int i = (int)side;
+  if (gFeedSideStopped[i]) return true;
+  gEncoders.update();
+  gFeedMotionRefRaw[i] = feedEncoderRaw(side);
+  gFeedDiag[i].encRef = gFeedMotionRefRaw[i];
+  {
+    int32_t servoPos = 0;
+    if (feedReadServoPos(side, &servoPos)) {
+      gFeedDiag[i].servoRef = servoPos;
+      gFeedDiag[i].servoRefOk = true;
+    }
+  }
+  gFeedSideT0[i] = 0;
+  gFeedDiag[i].tMotion = 0;
+  gFeedSpeed2Sent[i] = false;
+  int32_t cmd = feederSignedVelocityPps(side, gFeedVel1Pps[i]);
+  if (!feederStartPv(side, cmd)) return false;
+  uint32_t now = millis();
+  gFeedV1Confirmed[i] = true;
+  gFeedSideStarted[i] = true;
+  gFeedDiag[i].tV1Tx = now;
+  gFeedDiag[i].tV1Ack = now;
+  // No reinicia sideTx: el timeout láser sigue desde el primer TX.
+  if (markRetry) gFeedDiag[i].retried = true;
   return true;
 }
 
@@ -1067,6 +1199,24 @@ static bool feedStageTick() {
     // T0 V1→V2 independiente por lado (ref raw previa a V1 + confirm SDO).
     feedStageArmMotionT0(nowMs);
 
+    // Solape/async: si V1 ack pero el encoder no arranca, rearmar PV una vez.
+    if (gFeedFail == FEED_STAGE_OK) {
+      for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
+        if (gFeedMotionKickDone[i] || !gFeedSideStarted[i] || gFeedSideStopped[i] ||
+            gFeedSideT0[i] || !gFeedV1Confirmed[i])
+          continue;
+        uint32_t sideTx = gFeedSideTxMs[i] ? gFeedSideTxMs[i] : gFeedT0;
+        if (!sideTx || (nowMs - sideTx < FEED_MOTION_KICK_MS)) continue;
+        MotionSide side = (MotionSide)i;
+        gFeedMotionKickDone[i] = true;
+        if (!feedStageKickPv(side, true)) {
+          gFeedFail = FEED_STAGE_ERR_FEEDER;
+          feederStopAll();
+          break;
+        }
+      }
+    }
+
     // Prioridad: láser/parada → cambio V2 → continuar.
     // clean/expulsar: sin láser; cierra por timeout y marca lados usados.
     if (gFeedFail == FEED_STAGE_OK && gFeedReq.ignoreLaser) {
@@ -1097,6 +1247,16 @@ static bool feedStageTick() {
           if (!laserOn) {
             gFeedLaserEdgeArmed[i] = true;
             if (!gFeedDiag[i].tLaserOff) gFeedDiag[i].tLaserOff = nowMs;
+            // Rules: cuenta del tramo desde OFF. Rearma V1 por si el eje
+            // quedó en Halt/sin movimiento empujando el ON heredado.
+            if (gFeedSideStarted[i] && !gFeedSideStopped[i]) {
+              if (!feedStageKickPv(side, true)) {
+                gFeedFail = FEED_STAGE_ERR_FEEDER;
+                feederStopAll();
+                break;
+              }
+              gFeedMotionKickDone[i] = true;
+            }
           }
           // Timeout también mientras se espera OFF (material atascado).
           uint32_t sideTx = gFeedSideTxMs[i] ? gFeedSideTxMs[i] : gFeedT0;
@@ -1124,13 +1284,14 @@ static bool feedStageTick() {
       }
     }
 
-    // V2 por lado: T0 de movimiento + switch_ms de ese lado (igual normal/paralelo).
+    // V2 por lado: T0 de movimiento (encoder) + switch_ms de ese lado.
     if (gFeedFail == FEED_STAGE_OK && gFeedDualSpeed) {
       for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
-        if (gFeedSideStopped[i] || !gFeedSideStarted[i] || gFeedSpeed2Sent[i]) continue;
-        // Sin las 8 cuentas, pasar a V2 por tiempo desde V1. No sustituye al láser.
-        const uint32_t ref = gFeedSideT0[i] ? gFeedSideT0[i] : gFeedSideTxMs[i];
-        if (!gFeedSpeedSwitchMs[i] || nowMs - ref < gFeedSpeedSwitchMs[i]) continue;
+        if (gFeedSideStopped[i] || !gFeedSideStarted[i] || gFeedSpeed2Sent[i] ||
+            !gFeedSideT0[i])
+          continue;
+        if (gFeedSpeedSwitchMs[i] == 0 || (nowMs - gFeedSideT0[i] < gFeedSpeedSwitchMs[i]))
+          continue;
         MotionSide side = (MotionSide)i;
         if (gFeedVel2Pps[i] == gFeedVel1Pps[i]) {
           gFeedSpeed2Sent[i] = true;
@@ -1140,10 +1301,7 @@ static bool feedStageTick() {
         uint32_t tTx = 0;
         bool ok = feedVelFire(side, cmd, 2, &tTx);
         gFeedSpeed2Sent[i] = ok;
-        if (ok) {
-          gFeedDiag[i].tV2Tx = tTx;
-          gFeedDiag[i].v2ByTime = !gFeedSideT0[i];
-        }
+        if (ok) gFeedDiag[i].tV2Tx = tTx;
         if (!ok) {
           gFeedFail = FEED_STAGE_ERR_FEEDER;
           feederStopAll();
@@ -1236,11 +1394,44 @@ static void printFeedStageResultJson(const FeedStageResult& r) {
   Serial.print(r.side[MOTION_SIDE_R].laserOn ? "true" : "false");
   Serial.print(F(",\"warn\":\""));
   Serial.print(feedWarnName(wR));
-  Serial.print(F("\"},\"L\":{\"laser\":"));
+  Serial.print(F("\",\"enc_delta\":"));
+  if (gFeedDiag[MOTION_SIDE_R].encStopOk)
+    Serial.print((long)(gFeedDiag[MOTION_SIDE_R].encStop - gFeedDiag[MOTION_SIDE_R].encRef));
+  else
+    Serial.print(F("null"));
+  Serial.print(F(",\"servo_delta\":"));
+  if (gFeedDiag[MOTION_SIDE_R].servoRefOk && gFeedDiag[MOTION_SIDE_R].servoStopOk)
+    Serial.print((long)(gFeedDiag[MOTION_SIDE_R].servoStop - gFeedDiag[MOTION_SIDE_R].servoRef));
+  else
+    Serial.print(F("null"));
+  Serial.print(F("},\"L\":{\"laser\":"));
   Serial.print(r.side[MOTION_SIDE_L].laserOn ? "true" : "false");
   Serial.print(F(",\"warn\":\""));
   Serial.print(feedWarnName(wL));
-  Serial.println(F("\"}}"));
+  Serial.print(F("\",\"enc_delta\":"));
+  if (gFeedDiag[MOTION_SIDE_L].encStopOk)
+    Serial.print((long)(gFeedDiag[MOTION_SIDE_L].encStop - gFeedDiag[MOTION_SIDE_L].encRef));
+  else
+    Serial.print(F("null"));
+  Serial.print(F(",\"servo_delta\":"));
+  if (gFeedDiag[MOTION_SIDE_L].servoRefOk && gFeedDiag[MOTION_SIDE_L].servoStopOk)
+    Serial.print((long)(gFeedDiag[MOTION_SIDE_L].servoStop - gFeedDiag[MOTION_SIDE_L].servoRef));
+  else
+    Serial.print(F("null"));
+  Serial.println(F("}}"));
+}
+
+// Solo en fallo: 1 lectura P0.001. Alarma pisa cut_paths si el drive está en fault.
+static void printLmAlarmErrorFields() {
+  uint16_t alarm = 0;
+  if (lmguideReadAlarmCode(&alarm) && alarm != 0) {
+    Serial.print(F(",\"error\":\"lmguide_alarm\",\"alarm\":"));
+    Serial.print((unsigned)alarm);
+    return;
+  }
+  if (lmguideCutPathFault()) {
+    Serial.print(F(",\"error\":\"cut_paths\""));
+  }
 }
 
 // Ack de movimiento con estado útil (evita status aparte tras lmguide_move).
@@ -1265,9 +1456,7 @@ static void printLmguideMoveResult(bool ok, bool setDataApplied, long moveId,
   Serial.print(ok ? "true" : "false");
   Serial.print(F(",\"cut_path\":"));
   Serial.print((unsigned)lmguideLastCutPath());
-  if (!ok && lmguideCutPathFault()) {
-    Serial.print(F(",\"error\":\"cut_paths\""));
-  }
+  if (!ok) printLmAlarmErrorFields();
   if (setDataApplied) {
     Serial.print(F(",\"set_data\":true"));
   }
@@ -1390,100 +1579,6 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   return false;
 }
 
-/* PV inverso por tiempo: misma ruta que feed, signo contrario, paro por ms. */
-static int32_t feederReverseVelocityFromRpm(MotionSide side, float rpm) {
-  if (rpm < 1.0f) rpm = 1.0f;
-  if (rpm > (float)PARAM_FEED_MAX_RPM) rpm = (float)PARAM_FEED_MAX_RPM;
-  uint32_t pps =
-      (uint32_t)((rpm * (float)PARAM_FEED_SHAFT_INC_PER_REV / 60.0f) + 0.5f);
-  if (pps > PARAM_FEED_MAX_PPS) pps = PARAM_FEED_MAX_PPS;
-  if (pps < 1u) pps = 1u;
-  return -((int32_t)pps) * (int32_t)feederCmdSign(side);
-}
-
-static bool feederReverseStopSide(MotionSide side) {
-  bool ok = feederStop(side);
-  ok = canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, 0) && ok;
-  return ok;
-}
-
-static void feederReverseStopRun(bool runR, bool runL) {
-  if (runR) feederReverseStopSide(MOTION_SIDE_R);
-  if (runL) feederReverseStopSide(MOTION_SIDE_L);
-}
-
-static bool feederReverseRun(bool useR, bool useL, float rpm, uint32_t ms) {
-  gFeedAbortRequested = false;
-  const bool runR = useR && gRt.feederReady[MOTION_SIDE_R];
-  const bool runL = useL && gRt.feederReady[MOTION_SIDE_L];
-  if (!runR && !runL) return false;
-
-  if (runR && !feederPreparePv(MOTION_SIDE_R)) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-  if (runL && !feederPreparePv(MOTION_SIDE_L)) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-  motionYieldMs(SERVO_CAN_CIA402_SHORT_MS);
-  if (gLmAbortRequested || gFeedAbortRequested || safetyIsActive()) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-
-  if (runR &&
-      !feederSetPvVelocity(MOTION_SIDE_R,
-                           feederReverseVelocityFromRpm(MOTION_SIDE_R, rpm))) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-  if (runL &&
-      !feederSetPvVelocity(MOTION_SIDE_L,
-                           feederReverseVelocityFromRpm(MOTION_SIDE_L, rpm))) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-  if (runR && !feederReleasePv(MOTION_SIDE_R)) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-  if (runL && !feederReleasePv(MOTION_SIDE_L)) {
-    feederReverseStopRun(runR, runL);
-    return false;
-  }
-
-  const uint32_t t0 = millis();
-  while ((uint32_t)(millis() - t0) < ms) {
-    pollSerial();
-    if (gLmAbortRequested || gFeedAbortRequested || safetyIsActive()) {
-      feederReverseStopRun(runR, runL);
-      return false;
-    }
-    delay(1);
-  }
-
-  bool ok = true;
-  if (runR) ok = feederReverseStopSide(MOTION_SIDE_R) && ok;
-  if (runL) ok = feederReverseStopSide(MOTION_SIDE_L) && ok;
-  return ok;
-}
-
-static void printFeederReverseResult(bool ok, bool useR, bool useL, float rpm,
-                                     uint32_t ms) {
-  Serial.print(F("{\"op\":\"feeder_reverse\",\"ok\":"));
-  Serial.print(ok ? "true" : "false");
-  Serial.print(F(",\"side\":\""));
-  if (useR && useL) Serial.print(F("both"));
-  else if (useR) Serial.print(F("R"));
-  else Serial.print(F("L"));
-  Serial.print(F("\",\"rpm\":"));
-  Serial.print(rpm, 1);
-  Serial.print(F(",\"ms\":"));
-  Serial.print(ms);
-  Serial.println(F("}"));
-}
-
 /* Hold manual: PV adelante a RPM fijo hasta feeder_run off / feeder_stop. */
 static int32_t feederHoldVelocityFromRpm(MotionSide side, float rpm) {
   if (rpm < 1.0f) rpm = 1.0f;
@@ -1534,6 +1629,13 @@ static void printReleasePartResult(bool ok) {
   Serial.print(gRt.lmguideHomed ? "true" : "false");
   Serial.print(F(",\"blower\":"));
   Serial.print(gBlowerOn ? "true" : "false");
+  if (!ok) {
+    uint16_t alarm = 0;
+    if (lmguideReadAlarmCode(&alarm) && alarm != 0) {
+      Serial.print(F(",\"error\":\"lmguide_alarm\",\"alarm\":"));
+      Serial.print((unsigned)alarm);
+    }
+  }
   Serial.println(F("}"));
 }
 
@@ -1990,6 +2092,10 @@ static void handleSerialLine(char* line) {
     bool ok = lmguideAlarmReset();
     Serial.print(F("{\"op\":\"lmguide_alarm_reset\",\"ok\":"));
     Serial.print(ok ? "true" : "false");
+    if (lmguideLastAlarmValid()) {
+      Serial.print(F(",\"alarm\":"));
+      Serial.print((unsigned)lmguideLastAlarm());
+    }
     Serial.println(F("}"));
     return;
   }
@@ -2001,6 +2107,13 @@ static void handleSerialLine(char* line) {
     bool ok = lmguideHome();
     Serial.print(F("{\"op\":\"lmguide_home\",\"ok\":"));
     Serial.print(ok ? "true" : "false");
+    if (!ok) {
+      uint16_t alarm = 0;
+      if (lmguideReadAlarmCode(&alarm) && alarm != 0) {
+        Serial.print(F(",\"error\":\"lmguide_alarm\",\"alarm\":"));
+        Serial.print((unsigned)alarm);
+      }
+    }
     Serial.println(F("}"));
     return;
   }
@@ -2081,26 +2194,6 @@ static void handleSerialLine(char* line) {
       requestedPuu = lmguideLastTargetPuu();
     }
     printLmguideMoveResult(ok, setDataApplied, moveId, requestedPuu);
-    return;
-  }
-  if (strstr(line, "\"op\":\"feeder_reverse\"")) {
-    if (safetyIsActive()) {
-      Serial.println(F("{\"op\":\"feeder_reverse\",\"ok\":false,\"error\":\"safety\"}"));
-      return;
-    }
-    bool useR = true;
-    bool useL = true;
-    if (strstr(line, "\"side\":\"L\"")) useR = false;
-    else if (strstr(line, "\"side\":\"R\"")) useL = false;
-    float rpm = jsonReadFloat(line, "rpm", PARAM_FEED_REVERSE_RPM_DEFAULT);
-    if (rpm < 1.0f) rpm = 1.0f;
-    if (rpm > (float)PARAM_FEED_MAX_RPM) rpm = (float)PARAM_FEED_MAX_RPM;
-    long msRaw = jsonReadLong(line, "ms", (long)PARAM_FEED_REVERSE_MS_DEFAULT);
-    uint32_t ms = (uint32_t)msRaw;
-    if (ms < PARAM_FEED_REVERSE_MS_MIN) ms = PARAM_FEED_REVERSE_MS_MIN;
-    if (ms > PARAM_FEED_REVERSE_MS_MAX) ms = PARAM_FEED_REVERSE_MS_MAX;
-    bool ok = feederReverseRun(useR, useL, rpm, ms);
-    printFeederReverseResult(ok, useR, useL, rpm, ms);
     return;
   }
   if (strstr(line, "\"op\":\"release_part\"")) {

@@ -62,7 +62,7 @@ static const int PARAM_PIN_ENC_A_L = 22;
 static const int PARAM_PIN_ENC_B_L = 23;
 static const int PARAM_PIN_ENC_Z_L = 25;
 static const int   PARAM_PIN_LASER_R        = 32;
-static const int   PARAM_PIN_LASER_L        = 34;
+static const int   PARAM_PIN_LASER_L        = 14;
 static const bool  PARAM_LASER_ACTIVE_HIGH  = false;
 static const int   PARAM_PIN_JOINT_R        = 27;
 static const int   PARAM_PIN_JOINT_L        = 13;
@@ -122,12 +122,6 @@ static const uint8_t  PARAM_FEED_HALT_OPTION_CODE        = 2;
 static const uint32_t PARAM_FEED_HALT_DECEL_PP           = 8000000u;
 static const uint32_t PARAM_FEED_MAX_PPS =
     (uint32_t)((uint64_t)PARAM_FEED_MAX_RPM * PARAM_FEED_SHAFT_INC_PER_REV / 60u);
-
-/* PV inverso por tiempo (feeder_reverse; manual / diagnóstico). */
-static const float    PARAM_FEED_REVERSE_RPM_DEFAULT = 30.0f;
-static const uint32_t PARAM_FEED_REVERSE_MS_DEFAULT  = 200u;
-static const uint32_t PARAM_FEED_REVERSE_MS_MIN      = 50u;
-static const uint32_t PARAM_FEED_REVERSE_MS_MAX      = 30000u;
 
 /* PV hold manual (Helpers Alimentar L/R): velocidad constante mientras se pulsa. */
 static const float    PARAM_FEED_HOLD_RPM_DEFAULT = 60.0f;

@@ -150,7 +150,7 @@
   };
 
   let eventsEnabled = false;
-  let pendingEventos = [];
+  let pendingProdLog = [];
   let eventsRev = -1;
   let clearingLog = false;
   let parametrosCalibOnly = false;
@@ -204,6 +204,10 @@
   let processActionInFlight = null;
   let processStopInFlight = false;
   let processStopGeneration = 0;
+  /** Evita doble POST mientras /api/action aún no responde. */
+  const uiActionBusy = Object.create(null);
+  let purgeActionBusy = false;
+  let empleadoConfirmBusy = false;
   let bannerSideReading = null;
   let bannerSideTimer = null;
   let bannerSidePollBusy = false;
@@ -302,6 +306,11 @@
     }
     const n = Number(total);
     const s = Math.floor(n);
+    if (s >= 3600) {
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return h + " h " + String(m).padStart(2, "0") + " min";
+    }
     const m = Math.floor(s / 60);
     const r = s % 60;
     if (m > 0) {
@@ -885,8 +894,8 @@
     } catch (e) {
       /* ignore */
     }
-    if (visible && pendingEventos.length) {
-      renderEvents(pendingEventos);
+    if (visible) {
+      renderProdLog(pendingProdLog);
     }
   }
 
@@ -2673,6 +2682,7 @@
   }
 
   function flashButton(btn) {
+    if (!btn) return;
     btn.classList.remove("btn--flash");
     void btn.offsetWidth;
     btn.classList.add("btn--flash");
@@ -2703,58 +2713,99 @@
     );
   }
 
+  function setButtonBusy(btn, busy) {
+    if (!btn) return;
+    if (busy) {
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+      btn.classList.add("is-busy");
+    } else {
+      btn.removeAttribute("aria-busy");
+      btn.classList.remove("is-busy");
+    }
+  }
+
+  function actionBusyKey(block, action) {
+    return String(block || "") + ":" + String(action || "");
+  }
+
+  function isActionBusy(key) {
+    return !!uiActionBusy[key];
+  }
+
+  function beginActionBusy(key) {
+    if (!key || uiActionBusy[key]) return false;
+    uiActionBusy[key] = true;
+    return true;
+  }
+
+  function endActionBusy(key) {
+    if (!key) return;
+    delete uiActionBusy[key];
+  }
+
+  /** Feedback inmediato en el botón; el candado de red lo pone sendAction. */
+  async function runBusyClick(btn, key, work) {
+    if (key && isActionBusy(key)) return { ok: false, busy: true };
+    if (btn && btn.getAttribute("aria-busy") === "true") return { ok: false, busy: true };
+    flashButton(btn);
+    setButtonBusy(btn, true);
+    try {
+      return await work();
+    } finally {
+      setButtonBusy(btn, false);
+      if (latestProcessState) {
+        syncRoutine(latestProcessState);
+        refreshProcessGate();
+      }
+    }
+  }
+
   function applyServerEvents(state, estado) {
-    if (!Array.isArray(state.eventos) || clearingLog) return;
-    const rev = Number(state.eventos_rev);
+    if (clearingLog) return;
+    if (!Array.isArray(state.prod_log)) return;
+    const rev = Number(state.prod_log_rev);
     const known = Number.isFinite(rev);
     if (known && rev < eventsRev) return;
-    if (known && rev === eventsRev && !state.eventos.length) return;
-    if (!known && !state.eventos.length) return;
+    if (known && rev === eventsRev && !state.prod_log.length && pendingProdLog.length) {
+      // Misma rev con vista vacía tras Borrar: no reinyectar buffer viejo.
+      return;
+    }
     if (known) eventsRev = rev;
-    pendingEventos = state.eventos;
-    if (eventsEnabled) renderEvents(pendingEventos);
+    pendingProdLog = state.prod_log.slice();
+    if (eventsEnabled) renderProdLog(pendingProdLog);
   }
 
   async function clearEventsLog() {
     if (!els.btnClearEvents || clearingLog) return;
     clearingLog = true;
     els.btnClearEvents.disabled = true;
-    pendingEventos = [];
+    pendingProdLog = [];
     if (els.eventsLog) els.eventsLog.value = "";
     try {
       const res = await fetch("/api/events/clear", { method: "POST" });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "No se pudo borrar el registro.");
+        throw new Error(data.error || "No se pudo limpiar la vista.");
       }
-      if (Number.isFinite(Number(data.eventos_rev))) eventsRev = Number(data.eventos_rev);
-      pendingEventos = [];
+      const rev = Number(data.prod_log_rev);
+      if (Number.isFinite(rev)) eventsRev = rev;
+      pendingProdLog = [];
       if (els.eventsLog) els.eventsLog.value = "";
     } catch (err) {
       clearingLog = false;
-      pushLocalEvent(err.message || "No se pudo borrar el registro.", "error");
+      if (els.eventsLog) {
+        els.eventsLog.value = String(err.message || "No se pudo limpiar la vista.");
+      }
     } finally {
       clearingLog = false;
       if (els.btnClearEvents) els.btnClearEvents.disabled = false;
     }
   }
 
-  function formatEventLine(ev) {
-    const mark =
-      ev.tipo === "error"
-        ? "ERROR  "
-        : ev.tipo === "warn"
-          ? "AVISO  "
-          : ev.tipo === "prod"
-            ? "PROD   "
-            : "";
-    const text = mark + (ev.texto || "");
-    return ev.hora ? ev.hora + "  " + text : text;
-  }
-
-  function renderEvents(eventos) {
+  function renderProdLog(lines) {
     if (!eventsEnabled || !els.eventsLog) return;
-    const next = (eventos || []).slice().reverse().map(formatEventLine).join("\n");
+    const next = (lines || []).join("\n");
     const box = els.eventsLog;
     if (box.value === next) return;
     const prev = box.value;
@@ -2776,10 +2827,8 @@
   }
 
   function pushLocalEvent(texto, tipo) {
-    const entry = { texto: texto, tipo: tipo || "info", hora: formatTime(new Date()) };
-    pendingEventos.unshift(entry);
-    pendingEventos = pendingEventos.slice(0, 300);
-    renderEvents(pendingEventos);
+    // Desactivado: sin panel de avisos internos. Reactivar si se pide.
+    return;
   }
 
   let modelComboFilter = "";
@@ -3564,27 +3613,6 @@
     });
   }
 
-  // TEMP: cut clamping test — deshabilita switches con ciclo/lote/rutina activos.
-  function syncCutClampSwitches(state) {
-    const locked =
-      !!state.ciclo_en_curso ||
-      !!state.lote_activo ||
-      !!state.charola_llena ||
-      !!state.rutina ||
-      state.estado === "running" ||
-      state.estado === "paused";
-    document
-      .querySelectorAll(
-        '[data-cycle-param="holder_before_cut"], [data-cycle-param="encoder_before_cut"]'
-      )
-      .forEach(function (input) {
-        input.disabled = locked;
-        input.title = locked
-          ? "Solo se cambian con el ciclo detenido y sin rutinas."
-          : "";
-      });
-  }
-
   function syncCycleStepTestControls(state) {
     const stepMode = !!state.ciclo_paso_a_paso;
     const estado = state.estado || "idle";
@@ -3596,7 +3624,6 @@
     const rutina = !!state.rutina;
     const ch = state.checklist || {};
     const checklistReady = !!ch.ok;
-    syncCutClampSwitches(state);
 
     if (els.cycleStepStart) {
       const modeloOk = hasModeloSeleccionado(state);
@@ -3679,13 +3706,16 @@
     const isStop = process && action === "stop";
     const canMove = process && ["start", "resume", "step_start", "step_next"].includes(action);
     const isProcessGate = canMove || (process && action === "reset");
+    const busyKey = actionBusyKey(block, action);
     if (isStop) {
-      if (processStopInFlight) return;
+      if (processStopInFlight) return { ok: false, busy: true };
       processStopInFlight = true;
       processStopGeneration += 1;
       processActionInFlight = null;
     } else if (isProcessGate && (processStopInFlight || processActionInFlight)) {
-      return;
+      return { ok: false, busy: true };
+    } else if (!isProcessGate && isActionBusy(busyKey)) {
+      return { ok: false, busy: true };
     }
     if (process && action === "start" && kanbanStartBlocked()) {
       return {ok: false, error: "Confirma el Kanban antes de iniciar."};
@@ -3693,6 +3723,7 @@
     const generation = processStopGeneration;
     const token = isProcessGate ? { action: action } : null;
     if (token) processActionInFlight = token;
+    if (!isStop && !isProcessGate) beginActionBusy(busyKey);
     if (isStop || token) refreshProcessGate();
     const payload = Object.assign({ block: block, action: action }, extra || {});
     if (canMove && payload.stop_epoch == null && serverStopEpoch != null) {
@@ -3727,6 +3758,7 @@
           );
           if (okSide) {
             if (processActionInFlight === token) processActionInFlight = null;
+            if (!isProcessGate) endActionBusy(busyKey);
             return await sendAction(
               block,
               action,
@@ -3763,6 +3795,7 @@
     } finally {
       if (token && processActionInFlight === token) processActionInFlight = null;
       if (isStop) processStopInFlight = false;
+      if (!isStop && !isProcessGate) endActionBusy(busyKey);
       if (isStop || token) refreshProcessGate();
     }
   }
@@ -4221,9 +4254,12 @@
     els.settingsModalClose.focus();
   }
 
-  function closeSettings() {
+  function closeSettings(opts) {
     els.settingsModal.hidden = true;
-    els.btnAppSettings.focus();
+    // Si se abre otro modal encima, no devolver el foco a Configuración
+    // (rompe el overlay nuevo y puede cerrarlo al instante).
+    if (opts && opts.skipFocus) return;
+    if (els.btnAppSettings) els.btnAppSettings.focus();
   }
 
   if (els.selectMotionPort) els.selectMotionPort.addEventListener("change", saveSerialPorts);
@@ -4360,8 +4396,6 @@
       testModuleCom("prefeeder");
     });
   }
-  /* --- fin ANDON_SKIP_OPCIONAL (serial / conexión Andon en JS) — TODO_BORRAR --- */
-
   if (els.btnStopPrefeeder) {
     els.btnStopPrefeeder.addEventListener("click", stopPrefeederOnly);
   }
@@ -4484,6 +4518,12 @@
       await runPlcButton(btn);
       return;
     }
+    const markBusy = function () {
+      setButtonBusy(btn, true);
+    };
+    const clearBusy = function () {
+      if (btn && btn.isConnected) setButtonBusy(btn, false);
+    };
     if (op === "reset") {
       const needHolgura =
         btn && btn.getAttribute("data-recovery-need") === "holgura";
@@ -4492,7 +4532,7 @@
         pushLocalEvent("Holgura sin detección en R/L.", "error");
         return;
       }
-      if (btn) btn.disabled = true;
+      markBusy();
       recoveryWantOpen = true;
       try {
         await sendAction("proceso", "reset");
@@ -4501,11 +4541,12 @@
         openRecoveryModal();
         await fetchState();
         if (needHolgura) syncRecoveryHolguraConfirm();
+        clearBusy();
       }
       return;
     }
     if (op === "liberar") {
-      if (btn) btn.disabled = true;
+      markBusy();
       recoveryWantOpen = true;
       try {
         await sendAction("operacion_manual", "recovery_material_liberar");
@@ -4513,12 +4554,12 @@
         recoveryViewKey = "";
         openRecoveryModal();
         await fetchState();
-        if (btn && btn.isConnected) btn.disabled = false;
+        clearBusy();
       }
       return;
     }
     if (op === "liberar_continue") {
-      if (btn) btn.disabled = true;
+      markBusy();
       recoveryWantOpen = true;
       try {
         await sendAction(
@@ -4529,6 +4570,7 @@
         recoveryViewKey = "";
         openRecoveryModal();
         await fetchState();
+        clearBusy();
       }
       return;
     }
@@ -4542,18 +4584,20 @@
       const sides = String(selector.value || "").toUpperCase();
       recoveryMaterialChoice = sides;
       recoveryMaterialSubmitting = true;
+      markBusy();
       syncRecoveryMaterialReading();
       try {
         await sendAction("operacion_manual", "recovery_material_continue", { sides: sides });
       } finally {
         recoveryMaterialSubmitting = false;
+        clearBusy();
       }
       recoveryMaterialReadingSince = Date.now();
       recoveryMotionReading = null;
       syncRecoveryMaterialReading();
       recoveryWantOpen = true;
       openRecoveryModal();
-      fetchState();
+      await fetchState();
       pollRecoverySensors();
       return;
     }
@@ -4563,68 +4607,93 @@
         syncRecoveryLaserReading();
         return;
       }
-      await sendAction("operacion_manual", "recovery_confirm_piezas");
-      recoveryWantOpen = true;
-      openRecoveryModal();
+      markBusy();
+      try {
+        await sendAction("operacion_manual", "recovery_confirm_piezas");
+        recoveryWantOpen = true;
+        openRecoveryModal();
+        await fetchState();
+      } finally {
+        clearBusy();
+      }
       return;
     }
     if (op === "manguera") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_confirm_manguera");
-      recoveryWantOpen = true;
-      recoveryViewKey = "";
-      openRecoveryModal();
-      await fetchState();
+      markBusy();
+      try {
+        await sendAction("operacion_manual", "recovery_confirm_manguera");
+        recoveryWantOpen = true;
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+      } finally {
+        clearBusy();
+      }
       return;
     }
     if (op === "purga_start") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_purga_start");
-      recoveryWantOpen = true;
-      recoveryViewKey = "";
-      openRecoveryModal();
-      await fetchState();
+      markBusy();
+      try {
+        await sendAction("operacion_manual", "recovery_purga_start");
+        recoveryWantOpen = true;
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+      } finally {
+        clearBusy();
+      }
       return;
     }
     if (op === "purga_retry") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_retry_purga");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
+      markBusy();
+      try {
+        await sendAction("operacion_manual", "recovery_retry_purga");
+        recoveryWantOpen = true;
+        openRecoveryModal();
+        await fetchState();
+      } finally {
+        clearBusy();
+      }
       return;
     }
     if (op === "purga_cancel") {
-      if (btn) btn.disabled = true;
-      await sendAction("operacion_manual", "recovery_cancel_purga");
-      recoveryWantOpen = true;
-      openRecoveryModal();
-      fetchState();
+      markBusy();
+      try {
+        await sendAction("operacion_manual", "recovery_cancel_purga");
+        recoveryWantOpen = true;
+        openRecoveryModal();
+        await fetchState();
+      } finally {
+        clearBusy();
+      }
       return;
     }
     if (op === "skip") {
       askEmpleado(function (empleado) {
-        sendAction("operacion_manual", "recovery_skip", { empleado: empleado }).then(
-          function () {
-            closeRecoveryModal();
-            fetchState();
-          }
-        );
+        return sendAction("operacion_manual", "recovery_skip", {
+          empleado: empleado,
+        }).then(function () {
+          closeRecoveryModal();
+          return fetchState();
+        });
       });
       return;
     }
     if (op === "listo") {
-      if (btn) btn.disabled = true;
-      const data = await sendAction("operacion_manual", "recovery_done");
-      if (data && data.ok === false) {
-        if (btn && btn.isConnected) btn.disabled = false;
-        recoveryWantOpen = true;
-        openRecoveryModal();
+      markBusy();
+      try {
+        const data = await sendAction("operacion_manual", "recovery_done");
+        if (data && data.ok === false) {
+          recoveryWantOpen = true;
+          openRecoveryModal();
+          await fetchState();
+          return;
+        }
+        closeRecoveryModal();
         await fetchState();
-        return;
+      } finally {
+        clearBusy();
       }
-      closeRecoveryModal();
-      await fetchState();
       return;
     }
   }
@@ -4638,8 +4707,9 @@
   if (els.recoveryActions) {
     els.recoveryActions.addEventListener("click", function (e) {
       const btn = e.target.closest("[data-recovery]");
-      if (!btn || btn.disabled) return;
+      if (!btn || btn.disabled || btn.getAttribute("aria-busy") === "true") return;
       const op = btn.getAttribute("data-recovery");
+      flashButton(btn);
       onRecoveryAction(op, btn);
     });
   }
@@ -4650,9 +4720,11 @@
       if (e.target === els.checklistModal) closeChecklist();
     });
   }
+  let grossOverlayGuardUntil = 0;
   if (els.grossModalClose) els.grossModalClose.addEventListener("click", closeGrossModal);
   if (els.grossModal) {
     els.grossModal.addEventListener("click", function (e) {
+      if (Date.now() < grossOverlayGuardUntil) return;
       if (e.target === els.grossModal) closeGrossModal();
     });
   }
@@ -4866,7 +4938,6 @@
         cycleParamsDirty = true;
       }
     });
-    // TEMP: cut clamping test — checkbox dispara change.
     form.addEventListener("change", function (ev) {
       const t = ev.target;
       if (t && t.hasAttribute && t.hasAttribute("data-cycle-param")) {
@@ -5765,14 +5836,19 @@
     const btn = actionButton("purga_continuar");
     if (!btn || btn.hidden) return;
     const ready = purgeLasersReady(purgeLaserSides);
-    btn.disabled = !ready;
-    btn.title = ready
-      ? ""
-      : purgeLaserSides === "R"
-        ? "Alimenta o confirma material en el láser derecho."
-        : purgeLaserSides === "L"
-          ? "Alimenta o confirma material en el láser izquierdo."
-          : "Alimenta o confirma material en ambos láseres.";
+    const busy =
+      purgeActionBusy ||
+      isActionBusy(actionBusyKey("operacion_manual", "purga_continuar"));
+    btn.disabled = !ready || busy;
+    btn.title = busy
+      ? "Procesando…"
+      : ready
+        ? ""
+        : purgeLaserSides === "R"
+          ? "Alimenta o confirma material en el láser derecho."
+          : purgeLaserSides === "L"
+            ? "Alimenta o confirma material en el láser izquierdo."
+            : "Alimenta o confirma material en ambos láseres.";
   }
 
   async function pollPurgeLasers() {
@@ -5930,10 +6006,17 @@
             btn.disabled = false;
           } else if (continuarBtn) {
             // Idle + láseres ON de los lados activos (syncPurgeContinuarButton).
-            btn.disabled = !purgeIdle || !purgeLasersReady(purgeLaserSides);
+            const contBusy =
+              purgeActionBusy ||
+              isActionBusy(actionBusyKey("operacion_manual", "purga_continuar"));
+            btn.disabled =
+              !purgeIdle || !purgeLasersReady(purgeLaserSides) || contBusy;
             if (purgeIdle) syncPurgeContinuarButton();
           } else {
-            btn.disabled = !purgeIdle;
+            const actBusy = isActionBusy(
+              actionBusyKey("operacion_manual", action)
+            );
+            btn.disabled = !purgeIdle || actBusy;
           }
         });
       // Liberar/Bloquear tubo sigue al espejo PLC (banner + helper de recuperación).
@@ -6847,7 +6930,6 @@
     const actStage = (view.actuators && view.actuators.stage) || "";
     const key = [
       ch.ok,
-      view.checklist_bypass,
       ch.paso,
       ch.empleado,
       ch.com_ok,
@@ -7285,42 +7367,70 @@
     els.grossLogView.appendChild(row);
   }
 
+  let grossRowsCache = null;
+  let grossLoadSeq = 0;
+
+  function renderGrossRows(rows) {
+    clearGrossTableBody();
+    if (!rows || !rows.length) {
+      appendGrossRow(["Sin registros todavía."], { empty: true });
+      return;
+    }
+    rows.forEach(function (row) {
+      appendGrossRow([
+        row.fecha,
+        row.item,
+        row.longitud,
+        row.qty,
+        row.status,
+        row.tiempo || row.minutos,
+      ]);
+    });
+  }
+
   async function loadGrossLog() {
     if (!els.grossLogView) return;
-    clearGrossTableBody();
-    appendGrossRow(["Cargando…"], { empty: true });
-    try {
-      const res = await fetch("/api/gross-time?limit=20");
-      const data = await res.json().catch(function () { return {}; });
+    const seq = ++grossLoadSeq;
+    // Si ya hay datos, no vaciar a «Cargando…» (se siente lento).
+    if (!grossRowsCache || !grossRowsCache.length) {
       clearGrossTableBody();
+      appendGrossRow(["Cargando…"], { empty: true });
+    }
+    try {
+      const res = await fetch("/api/gross-time?limit=20", { cache: "no-store" });
+      const data = await res.json().catch(function () { return {}; });
+      if (seq !== grossLoadSeq) return;
       if (!data.ok) {
-        appendGrossRow([data.error || "No se pudo leer GrossTime.log"], { empty: true });
+        if (!grossRowsCache || !grossRowsCache.length) {
+          clearGrossTableBody();
+          appendGrossRow([data.error || "No se pudo leer gross.log"], { empty: true });
+        }
         return;
       }
       const rows = Array.isArray(data.rows) ? data.rows : [];
-      if (!rows.length) {
-        appendGrossRow(["Sin registros todavía."], { empty: true });
-      } else {
-        rows.forEach(function (row) {
-          appendGrossRow([
-            row.fecha,
-            row.item,
-            row.longitud,
-            row.qty,
-            row.status,
-            row.minutos,
-          ]);
-        });
-      }
+      grossRowsCache = rows;
+      renderGrossRows(rows);
     } catch (err) {
-      clearGrossTableBody();
-      appendGrossRow(["Error al consultar Gross Time."], { empty: true });
+      if (seq !== grossLoadSeq) return;
+      if (!grossRowsCache || !grossRowsCache.length) {
+        clearGrossTableBody();
+        appendGrossRow(["Error al consultar Gross Time."], { empty: true });
+      }
     }
   }
 
   function openGrossModal() {
+    // Evita que el mismo click que abrió el modal lo cierre en el overlay.
+    grossOverlayGuardUntil = Date.now() + 400;
     if (els.grossModal) els.grossModal.hidden = false;
+    // Pintar caché al instante; luego refrescar en segundo plano.
+    if (grossRowsCache && grossRowsCache.length) {
+      renderGrossRows(grossRowsCache);
+    }
     loadGrossLog();
+    if (els.grossModalClose) {
+      try { els.grossModalClose.focus(); } catch (err) { /* ignore */ }
+    }
   }
 
   function closeGrossModal() {
@@ -7500,8 +7610,13 @@
 
   function askEmpleado(done) {
     empleadoWait = done;
+    empleadoConfirmBusy = false;
     if (!els.empleadoModal) return;
     if (els.empleadoInput) els.empleadoInput.value = "";
+    if (els.empleadoConfirm) {
+      els.empleadoConfirm.disabled = false;
+      setButtonBusy(els.empleadoConfirm, false);
+    }
     els.empleadoModal.hidden = false;
     // Tras Skip: quedar encima de Recuperación y enfocar el campo.
     requestAnimationFrame(function () {
@@ -7517,10 +7632,13 @@
   function closeEmpleado() {
     // Cerrar con X cancela el pedido de empleado; no ejecuta Skip.
     empleadoWait = null;
+    empleadoConfirmBusy = false;
+    if (els.empleadoConfirm) setButtonBusy(els.empleadoConfirm, false);
     if (els.empleadoModal) els.empleadoModal.hidden = true;
   }
 
   function confirmEmpleado() {
+    if (empleadoConfirmBusy) return;
     const empleado = els.empleadoInput ? els.empleadoInput.value.trim() : "";
     if (!/^\d{5}$/.test(empleado)) {
       pushLocalEvent("El número de empleado son cinco dígitos.", "error");
@@ -7528,8 +7646,14 @@
     }
     const done = empleadoWait;
     empleadoWait = null;
+    empleadoConfirmBusy = true;
+    flashButton(els.empleadoConfirm);
+    setButtonBusy(els.empleadoConfirm, true);
     if (els.empleadoModal) els.empleadoModal.hidden = true;
-    if (done) done(empleado);
+    Promise.resolve(done ? done(empleado) : null).finally(function () {
+      empleadoConfirmBusy = false;
+      if (els.empleadoConfirm) setButtonBusy(els.empleadoConfirm, false);
+    });
   }
 
   function bannerSideControls() {
@@ -7633,9 +7757,9 @@
     els.statusBannerActions.addEventListener("click", function (e) {
       const btn = e.target.closest("[data-action]");
       if (!btn || btn.disabled) return;
-      flashButton(btn);
       const action = btn.dataset.action || "";
       if (action === "habilitar_lado_open") {
+        flashButton(btn);
         const ui = bannerSideControls();
         if (!ui.group) return;
         bannerSideReading = null;
@@ -7648,21 +7772,36 @@
         return;
       }
       if (action === "habilitar_lado_apply") {
+        flashButton(btn);
         applyBannerSideSelection();
         return;
       }
       const extra = {};
       const side = String(btn.dataset.side || "").toUpperCase();
       if (side === "R" || side === "L") extra.side = side;
-      sendAction("operacion_manual", action, extra);
+      const key = actionBusyKey("operacion_manual", action);
+      if (isActionBusy(key)) return;
+      runBusyClick(btn, key, async function () {
+        if (action === "purga_continuar") purgeActionBusy = true;
+        try {
+          await sendAction("operacion_manual", action, extra);
+          await fetchState();
+        } finally {
+          if (action === "purga_continuar") purgeActionBusy = false;
+        }
+      });
     });
   }
 
   if (els.statusBannerClose) {
     els.statusBannerClose.addEventListener("click", function () {
       if (els.statusBannerClose.disabled || els.statusBannerClose.hidden) return;
-      flashButton(els.statusBannerClose);
-      sendAction("operacion_manual", "purga_terminar");
+      const key = actionBusyKey("operacion_manual", "purga_terminar");
+      if (isActionBusy(key)) return;
+      runBusyClick(els.statusBannerClose, key, async function () {
+        await sendAction("operacion_manual", "purga_terminar");
+        await fetchState();
+      });
     });
   }
 
@@ -7722,30 +7861,47 @@
       if (btn.closest("[data-block]") !== container) return;
       btn.addEventListener("click", function () {
         if (btn.disabled || btn.hasAttribute("data-pf-hold")) return;
+        if (btn.getAttribute("aria-busy") === "true") return;
         const action = btn.dataset.action;
-        flashButton(btn);
 
         if (block === "configuracion" && action === "parametros") {
+          flashButton(btn);
           sendAction(block, action);
           openParametros();
           return;
         }
         if (block === "configuracion" && action === "calibracion_parametros") {
+          flashButton(btn);
           sendAction(block, action);
           openParametrosCalibracion();
           return;
         }
         if (block === "configuracion" && action === "checklist") {
+          flashButton(btn);
+          closeSettings({ skipFocus: true });
           openChecklist();
-          closeSettings();
           return;
         }
         if (block === "configuracion" && action === "gross") {
+          flashButton(btn);
+          closeSettings({ skipFocus: true });
           openGrossModal();
-          closeSettings();
           return;
         }
-        sendAction(block, action);
+        const key = actionBusyKey(block, action);
+        if (block === "proceso") {
+          if (action === "stop") {
+            if (processStopInFlight) return;
+          } else if (processStopInFlight || processActionInFlight) {
+            return;
+          }
+        } else if (isActionBusy(key)) {
+          return;
+        }
+        runBusyClick(btn, key, async function () {
+          await sendAction(block, action);
+          if (block === "proceso") await fetchState();
+        });
 
         if (block === "configuracion") {
           closeSettings();

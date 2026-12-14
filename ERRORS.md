@@ -14,7 +14,7 @@ Catálogo normativo propuesto para aprobación del propietario. Una vez aprobado
 - Si coinciden varios códigos, conservar cada código distinto, aunque coincidan las descripciones; no alterar la prioridad ni el enclavamiento actuales. No duplicar el mismo código.
 - No mostrar identificadores internos ni valores de `detail` sin traducir. Conservarlos en diagnóstico técnico. Si no se conoce la causa, usar el fallback autorizado sin inventar una causa. E046 solo cuando no se pueda identificar el motivo concreto del Reset bloqueado; usar el código específico cuando ya esté confirmado. E000 queda reservado como fallback; no eliminar su soporte.
 
-## 3. Catálogo completo (53 códigos)
+## 3. Catálogo completo (54 códigos)
 
 Las siguientes descripciones e instrucciones son literales. Las instrucciones de comunicación pertenecen al apartado Conexión, no a una ventana de recuperación convencional. Error = recuperación actual convencional; Comunicación = acceso especial. No inferir acciones físicas a partir de una descripción.
 
@@ -58,6 +58,7 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E044 | Motion | Error | No se confirmó la posición de destino del LM Guide. | Verifica la posición indicada y el estado del drive; no retires material ni ordenes movimiento hasta validar una posición segura. |
 | E045 | Motion | Error | Alimentación interrumpida. | Verifica por qué se detuvo la alimentación y que no exista una orden de paro activa. |
 | E046 | Main | Error | No se confirmó el restablecimiento del sistema. | Consulta si existe un código específico activo; si no se identifica la causa, solicita revisión técnica. |
+| E047 | Motion | Error | Alarma del drive LM Guide. | Pulsa Reset para restablecer la alarma del drive; verifica la posición del LM Guide antes de continuar. |
 | E053 | Motion | Error | Material terminado en lado R. | Verifica el suministro derecho. Pulsa Reset y sigue la recuperación. |
 | E054 | Motion | Error | Material terminado en lado L. | Verifica el suministro izquierdo. Pulsa Reset y sigue la recuperación. |
 | E055 | Motion | Error | Material terminado en ambos lados. | Verifica el suministro de ambos lados. Pulsa Reset y sigue la recuperación. |

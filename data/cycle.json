@@ -18,12 +18,10 @@
   "deposit_max_travel_mm": 1460.0,
   "gripper_clearance_mm": 0.0,
   "feed_sides": "LR",
-  "holder_before_cut": true,
-  "encoder_before_cut": false,
   "cantidad": 600,
-  "numero_modelo": "TRIAL-TUBE",
-  "longitud_modelo_mm": 230.0,
-  "modelo_desc": "Modelo trial (develop)",
-  "modelo_color": "GREEN",
-  "app_mode": "develop"
+  "numero_modelo": "105101-TUBE1-8-M",
+  "longitud_modelo_mm": 447.0,
+  "modelo_desc": "WIP, 7113-500009 (0.447)",
+  "modelo_color": "BLACK",
+  "app_mode": "produccion"
 }

@@ -1,21 +1,19 @@
 {
-  "motion": "COM15",
+  "motion": "COM24",
   "plc": "COM16",
   "andon": "COM9",
   "prefeeder": "COM18",
-  "andon_disabled": false,
-  "checklist_bypass": true,
   "usb_serial": {
-    "motion": "e6f66cce6e2def119e7163c1eb7b7d6d",
-    "plc": "e2cb023ad89bef118015b79061ce3355",
-    "andon": "2c715dd21ebdf01184d2177148e9de0f",
-    "prefeeder": "a2d404adfabcf011821d0a7148e9de0f"
+    "motion": "921CEDAE95BEF0118E6CC67948E9DE0F",
+    "plc": "E2CB023AD89BEF118015B79061CE3355",
+    "andon": "2C715DD21EBDF01184D2177148E9DE0F",
+    "prefeeder": "A2D404ADFABCF011821D0A7148E9DE0F"
   },
   "online": {
     "motion": {
-      "port": "COM15",
+      "port": "COM24",
       "ok": false,
-      "message": "COM15 ausente."
+      "message": "COM24 ausente."
     },
     "plc": {
       "port": "COM16",
