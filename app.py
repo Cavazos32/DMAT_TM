@@ -1830,8 +1830,8 @@ def _feed_stage_empty_error(feed: dict | None, sides: str | None = None) -> str:
     """
     for side in _active_feed_sides(sides):
         block = (feed or {}).get(side)
-        if not isinstance(block, dict):
-            return f"encoder_tolerance_{side.lower()}"
+        if not isinstance(block, dict) or block.get("laser") is not True:
+            return f"laser_lost_{side.lower()}"
     return ""
 
 
@@ -8024,7 +8024,7 @@ _LASER_LOG_PENDING: list[str] = []
 def _note_laser_logs(replies) -> None:
     for raw in replies or []:
         text = str(raw or "")
-        if '"op":"laser_log"' not in text:
+        if '"op":"laser_log"' not in text and '"op":"feed_diag"' not in text:
             continue
         if text not in _LASER_LOG_PENDING:
             _LASER_LOG_PENDING.append(text)
@@ -8055,10 +8055,11 @@ def _read_feed_stage(sent: dict):
             msg = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
             continue
-        if msg.get("op") != "feed_stage":
+        if not isinstance(msg, dict) or msg.get("op") != "feed_stage":
             continue
         found = True
-        ok = bool(msg.get("ok"))
+        feed = {"R": None, "L": None}  # Nunca mezclar lados de dos respuestas.
+        ok = msg.get("ok") is True
         error_name = str(msg.get("error") or "")
         warn_name = str(msg.get("warn") or "")
         for side in ("R", "L"):
@@ -8081,6 +8082,9 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
     err = (error_name or "").strip() or "feed_no_reply"
     if err == "ok":
         err = "unknown"
+    if err in ("laser_lost_r", "laser_lost_l"):
+        _cycle_fail("E038", mensaje=f"E038 Motion: Láser {err[-1].upper()} sin confirmar al cerrar alimentación.")
+        return
     warn_key = (warn or "").strip().lower()
     mat_side = (
         _material_side_from_feed_error(warn_key)
@@ -8515,22 +8519,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 _LOT["cycle_sides"] = healthy
             sides = healthy
         empty = _feed_stage_empty_error(feed, sides)
-        if sides == "LR":
-            missing = [
-                s
-                for s in ("R", "L")
-                if (
-                    not isinstance((feed or {}).get(s), dict)
-                    or (feed or {}).get(s, {}).get("laser") is not True
-                )
-            ]
-            if missing:
-                _push_event(
-                    "Para trabajar R y L el láser de ambos lados tiene que estar ON.",
-                    "error",
-                )
-                _cycle_fail("E038", detail="laser_both_sides")
-                return False
         if empty:
             _fail_feed_stage(empty, warn=warn_name, feed=feed)
             return False
@@ -8543,6 +8531,23 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
 
     # Step 4. Pinzas ON + holder/encoder OFF (antes de jalar).
     if step_id == "4":
+        # Normal, prime y solape convergen aquí. El láser pudo caer esperando home.
+        sides = _run_sides()
+        status = _motion_status_get()
+        if _cycle_should_abort():
+            return False
+        if status is None:
+            _cycle_fail("E043")
+            return False
+        if status.get("safety") is True:
+            _cycle_fail("E039")
+            return False
+        live = {s: status.get("enc_" + s) for s in ("R", "L")}
+        lost = _feed_stage_empty_error(live, sides) if sides else "sin_lados"
+        if lost:
+            side = lost[-1].upper() if sides else "sin lados activos"
+            _cycle_fail("E038", mensaje=f"E038 Motion: Revisar láser ({side}) antes de cerrar pinzas.")
+            return False
         if not _cycle_grip_apply_before_pull(params):
             return False
         # Desde el cierre: si falla el resto del ciclo, retener (no abrir).
@@ -9260,6 +9265,9 @@ def _overlap_feed_hook():
 
 
 def _overlap_on_feed_line(msg: dict) -> None:
+    if msg.get("op") in ("laser_log", "feed_diag"):
+        _note_laser_logs([_compact(msg)])
+        return
     if msg.get("op") != "feed_stage" or _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
     if not _overlap_accept_feed([_compact(msg)]):
@@ -9419,6 +9427,8 @@ def _replies_have_op(replies, op: str) -> bool:
 
 
 def _overlap_accept_feed(replies) -> bool:
+    if _OVERLAP.get("feed_error"):
+        return False
     if _OVERLAP["feed_done"]:
         return True
     found, ok, error_name, feed, warn_name = _read_feed_stage({"replies": replies})
@@ -9445,7 +9455,7 @@ def _overlap_accept_feed(replies) -> bool:
         _OVERLAP["feed_error_name"] = empty or (error_name or "feed_no_reply")
         if empty:
             _push_event(
-                "Alimentación solapada sin avance de encoder. "
+                f"Alimentación solapada sin confirmar láser {empty[-1].upper()}. "
                 "Se pausa al cerrar esta pieza.",
                 "warn",
             )
@@ -9498,7 +9508,7 @@ def _motion_drain_replies(
 
 
 def _overlap_try_accept_from_replies(replies) -> None:
-    if _OVERLAP["feed_done"]:
+    if _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
     if replies:
         _note_laser_logs(replies)

@@ -45,6 +45,8 @@ enum FeedStageError {
   FEED_STAGE_ERR_FEEDER,
   FEED_STAGE_ERR_LASER_R,
   FEED_STAGE_ERR_LASER_L,
+  FEED_STAGE_ERR_LOST_R,
+  FEED_STAGE_ERR_LOST_L,
   FEED_STAGE_ERR_SAFETY,
   FEED_STAGE_ERR_STOP,
   FEED_STAGE_ERR_MATERIAL_R,
@@ -305,6 +307,10 @@ static const char* feedStageErrorName(FeedStageError err) {
       return "laser_timeout_r";
     case FEED_STAGE_ERR_LASER_L:
       return "laser_timeout_l";
+    case FEED_STAGE_ERR_LOST_R:
+      return "laser_lost_r";
+    case FEED_STAGE_ERR_LOST_L:
+      return "laser_lost_l";
     case FEED_STAGE_ERR_SAFETY:
       return "safety";
     case FEED_STAGE_ERR_STOP:
@@ -372,6 +378,8 @@ struct FeedSideDiag {
   uint32_t tLaserOff;
   uint32_t tLaserOn;
   uint32_t tickGapMax;
+  bool retried;
+  bool v2ByTime;
 };
 static FeedSideDiag gFeedDiag[MOTION_SIDE_COUNT] = {};
 static uint32_t gFeedLastTickMs = 0;
@@ -499,10 +507,9 @@ static void feedLaserLogAfter(MotionSide side) {
   lg.onAfter = laserLevelOn(lg.rawAfter);
 }
 
-static void feedLaserLogPrintSide(MotionSide side) {
+static void feedLaserLogPrintSide(MotionSide side, int rawEnd) {
   int i = (int)side;
   const FeedLaserLog& lg = gFeedLaserLog[i];
-  int rawEnd = laserRawLevel(side);
   bool onEnd = laserLevelOn(rawEnd);
   Serial.print(F("{\"op\":\"laser_log\",\"side\":\""));
   Serial.print(side == MOTION_SIDE_R ? 'R' : 'L');
@@ -562,9 +569,15 @@ static void feedDiagPrintSide(MotionSide side) {
   Serial.print(F(",\"t_motion\":"));
   Serial.print(d.tMotion);
   Serial.print(F(",\"v1_hold_ms\":"));
-  Serial.print(d.tMotion && d.tV2Tx ? (d.tV2Tx - d.tMotion) : 0u);
+  Serial.print(d.tMotion && d.tV2Tx && !d.v2ByTime && (int32_t)(d.tV2Tx - d.tMotion) >= 0 ? (d.tV2Tx - d.tMotion) : 0u);
   Serial.print(F(",\"v2_tx\":"));
   Serial.print(d.tV2Tx);
+  Serial.print(F(",\"retry\":"));
+  Serial.print(d.retried ? "true" : "false");
+  Serial.print(F(",\"v2_by_time\":"));
+  Serial.print(d.v2ByTime ? "true" : "false");
+  Serial.print(F(",\"v2_pps\":"));
+  Serial.print(gFeedVel2Pps[i]);
   Serial.print(F(",\"laser_off\":"));
   Serial.print(d.tLaserOff);
   Serial.print(F(",\"laser_on\":"));
@@ -662,12 +675,15 @@ static FeedStageRequest feedStageDefaultRequest() {
 
 static void printFeedStageResultJson(const FeedStageResult& r);
 
-/* Tras una parada sin láser sostenido, reanuda ese lado a la velocidad vigente. */
+/* Un solo reintento inmediato, sin reiniciar el timeout ni volver a V1. */
 static bool feedStageResumeSide(MotionSide side) {
   int i = (int)side;
-  uint32_t pps = gFeedSpeed2Sent[i] ? gFeedVel2Pps[i] : gFeedVel1Pps[i];
-  int32_t cmd = feederSignedVelocityPps(side, pps);
+  int32_t cmd = feederSignedVelocityPps(side, gFeedVel2Pps[i]);
+  uint32_t tx = millis();
   if (!feederStartPv(side, cmd)) return false;
+  gFeedDiag[i].retried = true;
+  if (!gFeedSpeed2Sent[i]) gFeedDiag[i].tV2Tx = tx;
+  gFeedSpeed2Sent[i] = true;
   gFeedSideStopped[i] = false;
   if (side == MOTION_SIDE_R) gFeedRunR = true;
   else gFeedRunL = true;
@@ -694,6 +710,15 @@ static bool feedStageStopForLaser(MotionSide side) {
   feedLaserLogAfter(side);
   // La marca solo vale si el láser de ese lado sigue ON al terminar la parada.
   if (!laserIsOn(side)) {
+    if (gLmAbortRequested || gFeedAbortRequested || safetyIsActive()) {
+      gFeedFail = safetyIsActive() ? FEED_STAGE_ERR_SAFETY : FEED_STAGE_ERR_STOP;
+      return false;
+    }
+    if (gFeedDiag[i].retried || !gFeedVel2Pps[i] || gFeedVel2Pps[i] >= gFeedVel1Pps[i] ||
+        millis() - gFeedT0 >= gFeedReq.laserTimeoutMs) {
+      gFeedFail = side == MOTION_SIDE_R ? FEED_STAGE_ERR_LOST_R : FEED_STAGE_ERR_LOST_L;
+      return false;
+    }
     if (side == MOTION_SIDE_R) gFeedRunR = false;
     else gFeedRunL = false;
     if (!feedStageResumeSide(side)) {
@@ -723,12 +748,25 @@ static void feedStageFinish() {
   feedVelSdoClear(MOTION_SIDE_R);
   feedVelSdoClear(MOTION_SIDE_L);
   if (!feederStopAll() && gFeedFail == FEED_STAGE_OK) gFeedFail = FEED_STAGE_ERR_FEEDER;
+  // Mismo muestreo para la respuesta y el log, tras parar ambos y antes de imprimir.
+  const int rawEnd[] = {laserRawLevel(MOTION_SIDE_R), laserRawLevel(MOTION_SIDE_L)};
+  if (gFeedFail == FEED_STAGE_OK && (gLmAbortRequested || gFeedAbortRequested))
+    gFeedFail = FEED_STAGE_ERR_STOP;
+  if (gFeedFail == FEED_STAGE_OK && safetyIsActive()) gFeedFail = FEED_STAGE_ERR_SAFETY;
+  if (!gFeedReq.ignoreLaser) {
+    for (int i = 0; i < MOTION_SIDE_COUNT; ++i) {
+      if (!(i == MOTION_SIDE_R ? gFeedReq.useR : gFeedReq.useL)) continue;
+      if (!laserLevelOn(rawEnd[i])) gFeedOut.side[i].laserOn = false;
+      if (gFeedFail == FEED_STAGE_OK && !feedStageHealthyDone((MotionSide)i))
+        gFeedFail = i == MOTION_SIDE_R ? FEED_STAGE_ERR_LOST_R : FEED_STAGE_ERR_LOST_L;
+    }
+  }
   if (gFeedFail != FEED_STAGE_OK) gFeedOut.error = gFeedFail;
   gLastFeedStage = gFeedOut;
   gFeedStageBusy = false;
   if (gFeedLaserLogActive) {
-    if (gFeedReq.useR) feedLaserLogPrintSide(MOTION_SIDE_R);
-    if (gFeedReq.useL) feedLaserLogPrintSide(MOTION_SIDE_L);
+    if (gFeedReq.useR) feedLaserLogPrintSide(MOTION_SIDE_R, rawEnd[MOTION_SIDE_R]);
+    if (gFeedReq.useL) feedLaserLogPrintSide(MOTION_SIDE_L, rawEnd[MOTION_SIDE_L]);
     gFeedLaserLogActive = false;
   }
   if (gFeedReq.useR) feedDiagPrintSide(MOTION_SIDE_R);
@@ -1024,6 +1062,8 @@ static bool feedStageTick() {
       }
     }
 
+    // El arranque de L puede bloquear en CAN. No restar un TX posterior a nowMs.
+    nowMs = millis();
     // T0 V1→V2 independiente por lado (ref raw previa a V1 + confirm SDO).
     feedStageArmMotionT0(nowMs);
 
@@ -1087,10 +1127,10 @@ static bool feedStageTick() {
     // V2 por lado: T0 de movimiento + switch_ms de ese lado (igual normal/paralelo).
     if (gFeedFail == FEED_STAGE_OK && gFeedDualSpeed) {
       for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
-        if (gFeedSideStopped[i] || !gFeedSideStarted[i] || gFeedSpeed2Sent[i] || !gFeedSideT0[i])
-          continue;
-        if (gFeedSpeedSwitchMs[i] == 0 || (nowMs - gFeedSideT0[i] < gFeedSpeedSwitchMs[i]))
-          continue;
+        if (gFeedSideStopped[i] || !gFeedSideStarted[i] || gFeedSpeed2Sent[i]) continue;
+        // Sin las 8 cuentas, pasar a V2 por tiempo desde V1. No sustituye al láser.
+        const uint32_t ref = gFeedSideT0[i] ? gFeedSideT0[i] : gFeedSideTxMs[i];
+        if (!gFeedSpeedSwitchMs[i] || nowMs - ref < gFeedSpeedSwitchMs[i]) continue;
         MotionSide side = (MotionSide)i;
         if (gFeedVel2Pps[i] == gFeedVel1Pps[i]) {
           gFeedSpeed2Sent[i] = true;
@@ -1100,7 +1140,10 @@ static bool feedStageTick() {
         uint32_t tTx = 0;
         bool ok = feedVelFire(side, cmd, 2, &tTx);
         gFeedSpeed2Sent[i] = ok;
-        if (ok) gFeedDiag[i].tV2Tx = tTx;
+        if (ok) {
+          gFeedDiag[i].tV2Tx = tTx;
+          gFeedDiag[i].v2ByTime = !gFeedSideT0[i];
+        }
         if (!ok) {
           gFeedFail = FEED_STAGE_ERR_FEEDER;
           feederStopAll();
