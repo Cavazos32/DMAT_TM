@@ -239,6 +239,7 @@ static bool modbusWriteReg32(uint16_t addr, int32_t value) {
 
 static void lmguideInvalidateCutPaths();
 static bool lmguideApplyProfiles();
+static bool modbusReadReg16(uint16_t addr, uint16_t* out);
 static bool modbusReadReg32(uint16_t addr, int32_t* out);
 
 static void lmguideInvalidateProfiles() {

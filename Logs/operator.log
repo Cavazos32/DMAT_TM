@@ -1,0 +1,40 @@
+14/12/26 15:27:17.515 | ======== LOTE 1 | Cantidad: 6 | Lados: LR ========
+14/12/26 15:27:17.530 | R001 / L001 | Iniciar lote
+14/12/26 15:27:33.198 | ======== LOTE 1 | Completado ========
+14/12/26 15:28:28.243 | ======== LOTE 2 | Cantidad: 100 | Lados: LR ========
+14/12/26 15:28:28.282 | R001 / L001 | Iniciar lote
+14/12/26 15:28:50.009 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:29:06.447 | R006 / L006 | Reset
+14/12/26 15:29:18.574 | R006 / L006 | Confirmar sensores apagados
+14/12/26 15:29:37.985 | R006 / L006 | Reanudar
+14/12/26 15:30:05.854 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:30:16.091 | R014 / L014 | Reset
+14/12/26 15:30:18.372 | R014 / L014 | Confirmar sensores apagados
+14/12/26 15:30:23.862 | R014 / L014 | parametros
+14/12/26 15:30:32.285 | R014 / L014 | Parámetro | Despeje pinzas mm 0→15
+14/12/26 15:30:38.218 | R014 / L014 | Reanudar
+14/12/26 15:30:57.222 | R019 / L019 | parametros
+14/12/26 15:31:09.207 | R022 / L022 | Pausa
+14/12/26 15:31:11.977 | R023 / L023 | Reanudar
+14/12/26 15:31:18.486 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:31:40.919 | R025 / L025 | parametros
+14/12/26 15:32:01.354 | R025 / L025 | Reset
+14/12/26 15:32:05.563 | R025 / L025 | Confirmar sensores apagados
+14/12/26 15:32:12.996 | R025 / L025 | Reanudar
+14/12/26 15:32:45.326 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:33:09.195 | R034 / L034 | Reset
+14/12/26 15:33:13.021 | R034 / L034 | Confirmar sensores apagados
+14/12/26 15:33:19.538 | R034 / L034 | parametros
+14/12/26 15:33:37.335 | R034 / L034 | Reanudar
+14/12/26 15:33:39.904 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:33:54.330 | R034 / L034 | Reset
+14/12/26 15:33:56.340 | R034 / L034 | Confirmar sensores apagados
+14/12/26 15:34:06.807 | R034 / L034 | Reanudar
+14/12/26 15:34:09.247 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+14/12/26 15:34:26.652 | R034 / L034 | Reset
+14/12/26 15:34:29.857 | R034 / L034 | Confirmar sensores apagados
+14/12/26 15:34:39.610 | R034 / L034 | Reanudar
+14/12/26 15:35:37.222 | ======== LOTE 2 | Completado ========
+14/12/26 15:38:30.195 | ======== LOTE 3 | Cantidad: 100 | Lados: LR ========
+14/12/26 15:38:30.243 | R001 / L001 | Iniciar lote
+14/12/26 15:41:37.959 | ======== LOTE 3 | Completado ========

@@ -1,7 +1,9 @@
 #pragma once
 
 /*
- * ServoFeeder.h — feeders L/R por CAN (CiA402 / SDO / TWAI).
+ * ServoFeeder.h — feeders L/R por CAN (CiA402 / SDO+PDO / TWAI).
+ * Config (SDO): modo PV, 6081/83/84, mapeo RPDO1→60FF.
+ * Régimen (PDO preferente): una trama por consigna V1/V2/paro.
  * Requiere Parameters.h (MotionSide + alias SERVO_CAN_*).
  * Llamar feederBind() antes de usar.
  */
@@ -79,6 +81,11 @@ static const uint16_t SERVO_OD_QUICK_STOP_DECEL  = 0x6085u;
 static const uint16_t SERVO_OD_HALT_OPTION       = 0x605Du;
 static const uint16_t SERVO_OD_TARGET_VELOCITY   = 0x60FFu;
 static const uint16_t SERVO_OD_VELOCITY_ACTUAL   = 0x606Cu;
+/* RPDO1: régimen PV escribe solo Target Velocity (DSY-C §4.5 / §5.5). */
+static const uint16_t SERVO_OD_RPDO1_COM         = 0x1400u;
+static const uint16_t SERVO_OD_RPDO1_MAP         = 0x1600u;
+static const uint32_t SERVO_RPDO1_COB_BASE       = 0x200u;
+static const uint32_t SERVO_RPDO_MAP_60FF_32     = 0x60FF0020u;  /* idx 60FF, sub 0, 32 bit */
 
 static const int8_t SERVO_MODE_PP = 1;
 static const int8_t SERVO_MODE_PV = 3;
@@ -93,6 +100,8 @@ static MotionYieldFn gFeederYield = nullptr;
 static MotionPollFn gFeederPoll = nullptr;
 /* Perfil PV (modo + 6081/83/84) aplicado al drive; se invalida en OFF/fault/tune. */
 static bool gFeederPvConfigured[MOTION_SIDE_COUNT] = {false, false};
+/* RPDO1→60FF listo: régimen usa 1 frame CAN; si falla el mapeo, SDO. */
+static bool gFeederRpdoMapped[MOTION_SIDE_COUNT] = {false, false};
 
 static void feederYield(uint32_t ms) {
   if (gFeederYield) gFeederYield(ms);
@@ -437,18 +446,63 @@ static bool feederWriteProfile(MotionSide side) {
 }
 
 static void feederInvalidatePvConfig(MotionSide side) {
-  if (side < MOTION_SIDE_COUNT) gFeederPvConfigured[side] = false;
+  if (side < MOTION_SIDE_COUNT) {
+    gFeederPvConfigured[side] = false;
+    gFeederRpdoMapped[side] = false;
+  }
 }
 
-/* Configuración PV completa: modo + perfil + consigna 0 + Halt. */
+static uint32_t feederRpdo1Cob(uint8_t node) {
+  return SERVO_RPDO1_COB_BASE + (uint32_t)node;
+}
+
+static bool feederPvUsesPdo(MotionSide side) {
+  return side < MOTION_SIDE_COUNT && gFeederRpdoMapped[side];
+}
+
+/* Mapea RPDO1 → 60FF (32-bit). Tipo 255 = aplicar al recibir (manual DSY-C). */
+static bool feederMapRpdoTargetVelocity(MotionSide side) {
+  uint8_t node = feederNode(side);
+  gFeederRpdoMapped[side] = false;
+  uint32_t cob = feederRpdo1Cob(node);
+  if (!canSdoDownloadU32(node, SERVO_OD_RPDO1_COM, 1, cob | 0x80000000u)) return false;
+  if (!canSdoDownloadU8(node, SERVO_OD_RPDO1_MAP, 0, 0)) return false;
+  if (!canSdoDownloadU32(node, SERVO_OD_RPDO1_MAP, 1, SERVO_RPDO_MAP_60FF_32)) return false;
+  if (!canSdoDownloadU8(node, SERVO_OD_RPDO1_MAP, 0, 1)) return false;
+  if (!canSdoDownloadU8(node, SERVO_OD_RPDO1_COM, 2, 255)) return false;
+  if (!canSdoDownloadU32(node, SERVO_OD_RPDO1_COM, 1, cob)) return false;
+  gFeederRpdoMapped[side] = true;
+  return true;
+}
+
+/* 1 frame RPDO1 (DLC=4) = consigna 60FF. Sin ack. */
+static bool feederPdoSetVelocity(MotionSide side, int32_t velocitySigned, uint32_t* tTx) {
+  uint32_t v = (uint32_t)velocitySigned;
+  uint8_t d[4] = {(uint8_t)(v & 0xFFu), (uint8_t)((v >> 8) & 0xFFu), (uint8_t)((v >> 16) & 0xFFu),
+                  (uint8_t)((v >> 24) & 0xFFu)};
+  if (!canSendRaw(feederRpdo1Cob(feederNode(side)), d, 4)) return false;
+  if (tTx) *tTx = millis();
+  return true;
+}
+
+/* Config PV: modo + perfil + RPDO; régimen queda en 6040=0x0F sin Halt. */
 static bool feederApplyPvConfig(MotionSide side) {
   uint8_t node = feederNode(side);
   gFeederPvConfigured[side] = false;
-  if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x010F)) return false;
+  gFeederRpdoMapped[side] = false;
+  if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x000F)) return false;
   if (!canSdoDownloadU8(node, SERVO_OD_MODE_OF_OPERATION, 0, (uint8_t)SERVO_MODE_PV)) return false;
   if (!feederWriteProfile(side)) return false;
-  if (!canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0)) return false;
-  if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x010F)) return false;
+  (void)feederMapRpdoTargetVelocity(side);  /* si falla, consignas por SDO */
+  if (feederPvUsesPdo(side)) {
+    if (!feederPdoSetVelocity(side, 0, nullptr)) {
+      gFeederRpdoMapped[side] = false;
+      if (!canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0)) return false;
+    }
+  } else if (!canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0)) {
+    return false;
+  }
+  if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x000F)) return false;
   gFeederPvConfigured[side] = true;
   return true;
 }
@@ -585,14 +639,10 @@ static bool feederInitBus() {
   return okR && okL;
 }
 
+/* Paro PV: solo 60FF=0 (PDO si mapeado). Decel de perfil 6084. */
 static bool feederStop(MotionSide side) {
-  uint8_t node = feederNode(side);
-  bool ok = canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0);
-  if (gFeederServoOn && gFeederServoOn[side]) {
-    ok = canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x010F) && ok;
-    ok = canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0) && ok;
-  }
-  return ok;
+  if (feederPvUsesPdo(side)) return feederPdoSetVelocity(side, 0, nullptr);
+  return canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, 0);
 }
 
 /* Duro/suelto tras init: solo Control Word, sin reconfigurar modo/perfil. */
@@ -623,7 +673,7 @@ static bool feederServoIsOn(MotionSide side) {
 static bool feederServoOff(MotionSide side) {
   if (!ensureCanBus() || !gFeederReady || !gFeederReady[side]) return false;
   uint8_t node = feederNode(side);
-  (void)canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0);
+  (void)feederStop(side);
   if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x0006)) return false;
   feederMarkServoOn(side, false);
   feederInvalidatePvConfig(side);
@@ -658,30 +708,27 @@ static bool feederJogStep(MotionSide side, int dirSign) {
          canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x003F);
 }
 
-/* Preparación de ejecución: si el perfil PV sigue válido, solo Halt + 60FF=0. */
+/* Preparación: PV+RPDO ya aplicados → solo 60FF=0 (1 PDO o 1 SDO). */
 static bool feederPreparePv(MotionSide side) {
-  uint8_t node = feederNode(side);
   bool servoOn = gFeederServoOn && gFeederServoOn[side];
   if (gFeederPvConfigured[side] && servoOn) {
-    if (!canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x010F)) {
+    if (!feederStop(side)) {
       feederInvalidatePvConfig(side);
       return false;
     }
-    if (!canSdoDownloadU32(node, SERVO_OD_TARGET_VELOCITY, 0, 0)) {
-      feederInvalidatePvConfig(side);
-      return false;
-    }
-    return canSdoDownloadU16(node, SERVO_OD_CONTROL_WORD, 0, 0x010F);
+    return true;
   }
   return feederApplyPvConfig(side);
 }
 
 static bool feederSetPvVelocity(MotionSide side, int32_t velocitySigned) {
+  if (feederPvUsesPdo(side)) return feederPdoSetVelocity(side, velocitySigned, nullptr);
   return canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, (uint32_t)velocitySigned);
 }
 
-/* TX 0x60FF sin esperar confirmación (no hace flush RX). */
+/* TX consigna: PDO (1 frame) si mapeado; si no, SDO sin esperar confirm. */
 static bool feederSetPvVelocityTx(MotionSide side, int32_t velocitySigned, uint32_t* tTx) {
+  if (feederPvUsesPdo(side)) return feederPdoSetVelocity(side, velocitySigned, tTx);
   uint8_t d[8];
   canSdoPackU32(d, SERVO_OD_TARGET_VELOCITY, 0, (uint32_t)velocitySigned);
   if (!canSendRaw(SERVO_CAN_COB_TX(feederNode(side)), d, 8)) return false;
@@ -689,7 +736,7 @@ static bool feederSetPvVelocityTx(MotionSide side, int32_t velocitySigned, uint3
   return true;
 }
 
-/* Drena RX sin bloquear y empareja confirms SDO pendientes (0x60FF por nodo). */
+/* Drena RX sin bloquear y empareja confirms SDO pendientes (fallback sin PDO). */
 static void feederVelPendService(CanSdoPending* slots, uint8_t n) {
   if (!slots || n == 0) return;
   twai_message_t rx;
@@ -702,9 +749,9 @@ static bool feederReleasePv(MotionSide side) {
   return canSdoDownloadU16(feederNode(side), SERVO_OD_CONTROL_WORD, 0, 0x000F);
 }
 
-/* SetVel + clear Halt. Usado al arrancar y al reintentar si el eje no se movió. */
+/* Arranque / reintento PV: una consigna 60FF (PDO preferente). Sin Halt. */
 static bool feederStartPv(MotionSide side, int32_t velocitySigned) {
-  return feederSetPvVelocity(side, velocitySigned) && feederReleasePv(side);
+  return feederSetPvVelocity(side, velocitySigned);
 }
 
 static bool feederStopAll() {

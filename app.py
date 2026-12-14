@@ -131,6 +131,8 @@ FEED_SHAFT_INC_PER_REV = 10000.0 # DSY 6091:01=1, 6091:02=10000 → 0x60FF = RPM
 FEED_MAX_RPM = 3000
 FEED_SPEED_SWITCH_MS_DEFAULT = 800
 FEED_SPEED_SWITCH_MS_MAX = 15000
+FEED_LASER_DEBOUNCE_MS_DEFAULT = 5
+FEED_LASER_DEBOUNCE_MS_MAX = 50
 
 
 def _clamp_feed_pps(value, default: int) -> int:
@@ -155,6 +157,18 @@ def _clamp_speed_switch_ms(value, default: int = FEED_SPEED_SWITCH_MS_DEFAULT) -
         x = 0
     if x > FEED_SPEED_SWITCH_MS_MAX:
         x = FEED_SPEED_SWITCH_MS_MAX
+    return x
+
+
+def _clamp_laser_debounce_ms(value, default: int = FEED_LASER_DEBOUNCE_MS_DEFAULT) -> int:
+    try:
+        x = int(round(float(value)))
+    except (TypeError, ValueError):
+        x = int(default)
+    if x < 0:
+        x = 0
+    if x > FEED_LASER_DEBOUNCE_MS_MAX:
+        x = FEED_LASER_DEBOUNCE_MS_MAX
     return x
 
 _serial_lock = threading.Lock()
@@ -1418,6 +1432,10 @@ def _canonical_motion_tune(src):
         },
         "feed_stage": {
             "dual_speed_enable": _as_bool(src, ("feed_stage", "dual_speed_enable"), True),
+            "laser_debounce_ms": _clamp_laser_debounce_ms(
+                _dig(src, ("feed_stage", "laser_debounce_ms"), FEED_LASER_DEBOUNCE_MS_DEFAULT),
+                FEED_LASER_DEBOUNCE_MS_DEFAULT,
+            ),
         },
     }
 
@@ -1575,6 +1593,7 @@ def _motion_tune_flat(tune: dict) -> dict:
         "feed_l_target_counts": feed["L"]["target_position_counts"],
         "lm_pos_puu": lm["pos_puu"],
         "feed_dual_speed_enable": fs["dual_speed_enable"],
+        "feed_laser_debounce_ms": fs["laser_debounce_ms"],
         "feed_r_speed_switch_ms": feed["R"]["speed_switch_ms"],
         "feed_l_speed_switch_ms": feed["L"]["speed_switch_ms"],
         # Corte (PR1) + viaje (PR2) en el mismo set_tune.
@@ -7021,6 +7040,17 @@ def _gross_format_duration(sec: int | float | None) -> str:
     return f"{hours} h {minutes:02d} min"
 
 
+def _gross_format_ct(sec: float | None) -> str:
+    """CT promedio del lote (cadencia), en segundos."""
+    try:
+        val = float(sec)
+    except (TypeError, ValueError):
+        return "—"
+    if val <= 0:
+        return "—"
+    return f"{val:.3f} s"
+
+
 def _gross_load_open() -> dict:
     try:
         data = json.loads(GROSS_TIME_OPEN_PATH.read_text(encoding="utf-8"))
@@ -7093,6 +7123,7 @@ def _gross_parse_line(line: str) -> dict | None:
     length = ""
     qty = ""
     tiempo = ""
+    ct = ""
     for part in parts[2:]:
         token = part.strip()
         upper = token.upper()
@@ -7110,8 +7141,12 @@ def _gross_parse_line(line: str) -> dict | None:
                 tiempo = ""
         elif upper.startswith("TIME "):
             tiempo = token[5:].strip()
+        elif upper.startswith("CT "):
+            ct = token[3:].strip()
     if not tiempo:
         tiempo = "—"
+    if not ct:
+        ct = "—"
     return {
         "fecha": stamp,
         "item": item or "—",
@@ -7121,6 +7156,7 @@ def _gross_parse_line(line: str) -> dict | None:
             "CLOSE" if status.startswith("CLOSE") else status
         ),
         "tiempo": tiempo,
+        "ct": ct,
         "minutos": tiempo,  # compat UI anterior
     }
 
@@ -7159,7 +7195,7 @@ def _gross_time_open() -> None:
 
 
 def _gross_time_close(*, produced: int | None = None) -> None:
-    """CLOSE con piezas producidas y tiempo bruto del lote."""
+    """CLOSE con piezas producidas, tiempo bruto y CT promedio del lote."""
     state = _gross_load_open()
     if not state:
         return
@@ -7174,9 +7210,16 @@ def _gross_time_close(*, produced: int | None = None) -> None:
         sec = max(0, int((when - opened).total_seconds()))
     except (TypeError, ValueError):
         pass
+    # Misma base que SUMMARY del cycle.log: solo cadencias NORMAL.
+    avg_ct = (
+        sum(_PROD_CADENCE_SAMPLES) / len(_PROD_CADENCE_SAMPLES)
+        if _PROD_CADENCE_SAMPLES
+        else None
+    )
+    ct_txt = _gross_format_ct(avg_ct)
     _gross_append(
         f"{_gross_stamp(when)} | CLOSE | ITEM {item} | LEN {length} | "
-        f"QTY {produced} | TIME {_gross_format_duration(sec)}"
+        f"QTY {produced} | TIME {_gross_format_duration(sec)} | CT {ct_txt}"
     )
     _gross_save_open({})
 

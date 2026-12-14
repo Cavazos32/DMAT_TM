@@ -361,6 +361,8 @@ static FeedStageSideWarn gFeedSideWarn[MOTION_SIDE_COUNT] = {
 /* Latch del perfil PV del feed en curso (set_tune no altera el movimiento actual). */
 static bool gFeedDualSpeed = false;
 static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};  // independiente R/L
+static uint32_t gFeedLaserDebounceMs = 0;  // ON continuo antes de paro
+static uint32_t gFeedLaserOnSince[MOTION_SIDE_COUNT] = {0, 0};  // 0 = sin ventana
 static uint32_t gFeedVel1Pps[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel2Pps[MOTION_SIDE_COUNT] = {0, 0};
 static bool gFeedSpeed2Sent[MOTION_SIDE_COUNT] = {false, false};
@@ -678,15 +680,24 @@ static void feedVelSdoArm(MotionSide side, int32_t cmd, uint8_t phase, uint32_t 
   gFeedVelSdoTTx[i] = tTx;
 }
 
-/* Emite 0x60FF y arma confirmación asíncrona. No espera SDO.
+/* Emite 0x60FF (PDO 1-frame o SDO). PDO: confirmado al TX; SDO: ack async.
  * phase 1 (V1): permite arrancar un lado aún marcado stopped (skew L).
  * phase 2 (V2): no escribe si ese lado ya paró. */
 static bool feedVelFire(MotionSide side, int32_t cmd, uint8_t phase, uint32_t* tTxOut) {
-  if (phase == 2 && gFeedSideStopped[(int)side]) return false;
+  int i = (int)side;
+  if (phase == 2 && gFeedSideStopped[i]) return false;
   uint32_t tTx = 0;
   if (!feederSetPvVelocityTx(side, cmd, &tTx)) return false;
-  feedVelSdoArm(side, cmd, phase, tTx);
   if (tTxOut) *tTxOut = tTx;
+  if (feederPvUsesPdo(side)) {
+    feedVelSdoClear(side);
+    if (phase == 1) {
+      gFeedV1Confirmed[i] = true;
+      if (!gFeedDiag[i].tV1Ack) gFeedDiag[i].tV1Ack = tTx;
+    }
+    return true;
+  }
+  feedVelSdoArm(side, cmd, phase, tTx);
   return true;
 }
 
@@ -766,6 +777,7 @@ static bool feedStageResumeSide(MotionSide side) {
   if (!gFeedSpeed2Sent[i]) gFeedDiag[i].tV2Tx = tx;
   gFeedSpeed2Sent[i] = true;
   gFeedSideStopped[i] = false;
+  gFeedLaserOnSince[i] = 0;
   if (side == MOTION_SIDE_R) gFeedRunR = true;
   else gFeedRunL = true;
   gFeedOut.side[i].laserOn = false;
@@ -777,13 +789,13 @@ static bool feedStageResumeSide(MotionSide side) {
 static bool feedStageStopForLaser(MotionSide side) {
   int i = (int)side;
   if (gFeedSideStopped[i]) return true;
+  gFeedLaserOnSince[i] = 0;
   feedLaserLogStop(side);
-  // Recoger confirms pendientes antes del flush de feederStop.
+  // Recoger confirms SDO pendientes (fallback) antes del paro.
   feederVelPendService(gFeedVelSdo, MOTION_SIDE_COUNT);
   feedVelSdoClear(side);
   gFeedSideStopped[i] = true;
-  bool stopOk = feederStop(side);
-  stopOk = canSdoDownloadU32(feederNode(side), SERVO_OD_TARGET_VELOCITY, 0, 0) && stopOk;
+  bool stopOk = feederStop(side);  /* PDO: 1 frame 60FF=0 */
   if (!stopOk) {
     gFeedFail = FEED_STAGE_ERR_FEEDER;
     return false;
@@ -898,8 +910,12 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedMotionKickDone[MOTION_SIDE_R] = false;
   gFeedMotionKickDone[MOTION_SIDE_L] = false;
   gFeedDualSpeed = gTune.dualSpeedEnable;
+  gFeedLaserDebounceMs = gTune.laserDebounceMs;
+  if (gFeedLaserDebounceMs > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
+    gFeedLaserDebounceMs = PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
     gFeedSpeedSwitchMs[i] = gTune.feeder[i].speedSwitchMs;
+    gFeedLaserOnSince[i] = 0;
     gFeedVel1Pps[i] = gTune.feeder[i].profileVelocityPps;
     gFeedVel2Pps[i] = gTune.feeder[i].secondaryVelocityPps;
     if (gFeedVel2Pps[i] > gFeedVel1Pps[i]) gFeedVel2Pps[i] = gFeedVel1Pps[i];
@@ -992,14 +1008,7 @@ static bool feedStageBegin(FeedStageRequest req) {
   }
   gFeedDiag[MOTION_SIDE_R].tPrepDone = millis();
   gFeedDiag[MOTION_SIDE_L].tPrepDone = gFeedDiag[MOTION_SIDE_R].tPrepDone;
-  // Halt sigue puesto; cada lado quita Halt después de cargar su velocidad V1.
-  if (gFeedFail == FEED_STAGE_OK && (gFeedRunR || gFeedRunL)) {
-    motionYieldMs(SERVO_CAN_CIA402_SHORT_MS);
-    if (gLmAbortRequested || gFeedAbortRequested) {
-      gFeedFail = FEED_STAGE_ERR_STOP;
-    }
-  }
-  // Misma lógica normal/paralelo: V1 al arrancar (no creep/V2).
+  // Misma lógica normal/paralelo: V1 al arrancar (PDO/SDO 60FF; sin Halt).
   // Warn de material no impide intentar llegar al láser.
   const bool fireR = gFeedRunR;
   const bool fireL = gFeedRunL;
@@ -1070,15 +1079,20 @@ static bool feedStageStartSideNow(MotionSide side) {
   gFeedSpeed2Sent[i] = false;
 
   int32_t cmd = feederSignedVelocityPps(side, gFeedVel1Pps[i]);
-  uint32_t tTx = millis();
+  uint32_t tTx = 0;
   gFeedSideStopped[i] = false;
-  // Velocidad de este lado primero; Halt se quita después, con esa consigna ya cargada.
-  if (!feederStartPv(side, cmd)) {
+  // Una consigna V1 (PDO preferente).
+  if (!feederSetPvVelocityTx(side, cmd, &tTx)) {
     gFeedSideStopped[i] = true;
     return false;
   }
-  gFeedV1Confirmed[i] = true;
-  gFeedDiag[i].tV1Ack = millis();
+  if (feederPvUsesPdo(side)) {
+    feedVelSdoClear(side);
+  } else {
+    feedVelSdoArm(side, cmd, 1, tTx);
+  }
+  gFeedV1Confirmed[i] = feederPvUsesPdo(side);  /* SDO: confirm en feedVelSdoService */
+  if (gFeedV1Confirmed[i]) gFeedDiag[i].tV1Ack = tTx;
   gFeedSideStarted[i] = true;
   gFeedSideTxMs[i] = tTx;
   gFeedDiag[i].tV1Tx = tTx;
@@ -1248,7 +1262,7 @@ static bool feedStageTick() {
             gFeedLaserEdgeArmed[i] = true;
             if (!gFeedDiag[i].tLaserOff) gFeedDiag[i].tLaserOff = nowMs;
             // Rules: cuenta del tramo desde OFF. Rearma V1 por si el eje
-            // quedó en Halt/sin movimiento empujando el ON heredado.
+            // no generó movimiento con el ON heredado.
             if (gFeedSideStarted[i] && !gFeedSideStopped[i]) {
               if (!feedStageKickPv(side, true)) {
                 gFeedFail = FEED_STAGE_ERR_FEEDER;
@@ -1268,9 +1282,18 @@ static bool feedStageTick() {
           }
           continue;
         }
-        if (!gFeedSideStopped[i] && gFeedLaserEdgeArmed[i] && laserOn) {
-          if (!gFeedDiag[i].tLaserOn) gFeedDiag[i].tLaserOn = nowMs;
-          if (!feedStageStopForLaser(side)) break;
+        // Debounce: ON continuo >= laser_debounce_ms antes de parar (0 = inmediato).
+        if (!gFeedSideStopped[i] && gFeedLaserEdgeArmed[i]) {
+          if (laserOn) {
+            if (!gFeedLaserOnSince[i]) gFeedLaserOnSince[i] = nowMs;
+            if (!gFeedDiag[i].tLaserOn) gFeedDiag[i].tLaserOn = nowMs;
+            if (gFeedLaserDebounceMs == 0 ||
+                (nowMs - gFeedLaserOnSince[i]) >= gFeedLaserDebounceMs) {
+              if (!feedStageStopForLaser(side)) break;
+            }
+          } else {
+            gFeedLaserOnSince[i] = 0;
+          }
         }
 
         if (!gFeedSideStarted[i]) continue;
@@ -1855,6 +1878,11 @@ static void applyTuneFromJson(const char* json) {
   if ((uint32_t)swL > PARAM_FEED_SPEED_SWITCH_MS_MAX) swL = (long)PARAM_FEED_SPEED_SWITCH_MS_MAX;
   gTune.feeder[MOTION_SIDE_R].speedSwitchMs = (uint32_t)swR;
   gTune.feeder[MOTION_SIDE_L].speedSwitchMs = (uint32_t)swL;
+  long debMs = jsonReadLong(json, "feed_laser_debounce_ms", (long)gTune.laserDebounceMs);
+  if (debMs < 0) debMs = 0;
+  if ((uint32_t)debMs > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
+    debMs = (long)PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
+  gTune.laserDebounceMs = (uint32_t)debMs;
 }
 
 static void applyDataFromJson(const char* json) {
@@ -1926,6 +1954,10 @@ static void handleSerialLine(char* line) {
     Serial.print(lmOk ? "true" : "false");
     Serial.print(F(",\"feeder_pv\":"));
     Serial.print(feedOk ? "true" : "false");
+    Serial.print(F(",\"feeder_pdo_r\":"));
+    Serial.print(feederPvUsesPdo(MOTION_SIDE_R) ? "true" : "false");
+    Serial.print(F(",\"feeder_pdo_l\":"));
+    Serial.print(feederPvUsesPdo(MOTION_SIDE_L) ? "true" : "false");
     Serial.println(F("}"));
     return;
   }
@@ -2029,6 +2061,7 @@ static void handleSerialLine(char* line) {
     if (strstr(line, "feed_r_vel_pps") || strstr(line, "feed_l_vel_pps") ||
         strstr(line, "feed_r_vel2_pps") || strstr(line, "feed_l_vel2_pps") ||
         strstr(line, "feed_dual_speed_enable") ||
+        strstr(line, "feed_laser_debounce_ms") ||
         strstr(line, "feed_speed_switch_ms") || strstr(line, "feed_r_speed_switch_ms") ||
         strstr(line, "feed_l_speed_switch_ms") ||
         strstr(line, "feed_r_target_counts") || strstr(line, "feed_l_target_counts") ||

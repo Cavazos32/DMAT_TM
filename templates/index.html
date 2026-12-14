@@ -547,6 +547,12 @@
                       <span class="motion-laser__state">Ausente</span>
                     </p>
                   </div>
+                  <div class="motion-validate__tools">
+                    <label class="motion-field motion-field--compact">
+                      <span class="motion-field__label">Debounce láser (ms)</span>
+                      <input type="number" step="1" min="0" max="50" data-motion-path="feed_stage.laser_debounce_ms" title="ON continuo antes de parar el alimentador. 0 = inmediato.">
+                    </label>
+                  </div>
                 </div>
               </fieldset>
 
@@ -883,6 +889,7 @@
             <span role="columnheader">Qty</span>
             <span role="columnheader">Status</span>
             <span role="columnheader">Tiempo</span>
+            <span role="columnheader">CT promedio</span>
           </div>
         </div>
       </div>

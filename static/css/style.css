@@ -1313,14 +1313,14 @@ output.prod-field__input--readonly {
 
 .gross-table {
   /* Una sola rejilla: encabezado y filas comparten las mismas columnas */
-  --gross-cols: 11.5rem minmax(8rem, 1.3fr) 6rem 4.25rem 5.5rem 9rem;
+  --gross-cols: 11.5rem minmax(8rem, 1.3fr) 6rem 4.25rem 5.5rem 9rem 7.5rem;
   display: grid;
   grid-template-columns: var(--gross-cols);
   column-gap: 0.5rem;
   row-gap: 0;
   align-items: stretch;
   width: 100%;
-  min-width: 44rem;
+  min-width: 50rem;
   max-height: min(60vh, 32rem);
   overflow: auto;
   border: 1px solid var(--border);
@@ -2409,6 +2409,14 @@ output.prod-field__input--readonly {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+}
+
+.motion-validate__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.55rem;
+  max-width: 12rem;
 }
 
 .motion-fieldset--validate .motion-validate__row {

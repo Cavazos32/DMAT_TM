@@ -7354,7 +7354,7 @@
     cells.forEach(function (cell, idx) {
       const span = document.createElement("span");
       span.setAttribute("role", "cell");
-      if (idx === 2 || idx === 3 || idx === 5) span.className = "gross-table__cell--num";
+      if (idx === 2 || idx === 3 || idx === 5 || idx === 6) span.className = "gross-table__cell--num";
       if (idx === 4) {
         span.className = "gross-table__status";
         const st = String(cell || "").toUpperCase();
@@ -7384,6 +7384,7 @@
         row.qty,
         row.status,
         row.tiempo || row.minutos,
+        row.ct,
       ]);
     });
   }
