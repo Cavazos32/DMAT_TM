@@ -109,6 +109,11 @@
     cycleStepTestHint: document.getElementById("cycleStepTestHint"),
     statusBannerActions: document.getElementById("statusBannerActions"),
     statusBannerClose: document.getElementById("statusBannerClose"),
+    charolaModal: document.getElementById("charolaModal"),
+    charolaModalClose: document.getElementById("charolaModalClose"),
+    charolaModalDetail: document.getElementById("charolaModalDetail"),
+    charolaListoInput: document.getElementById("charolaListoInput"),
+    charolaContinuar: document.getElementById("charolaContinuar"),
     checklistModal: document.getElementById("checklistModal"),
     checklistModalClose: document.getElementById("checklistModalClose"),
     checklistBody: document.getElementById("checklistBody"),
@@ -222,6 +227,8 @@
   let purgeLaserReading = null;
   let purgeLaserSides = "LR";
   let recoveryInspectionPending = false;
+  /** @type {{ op: string, side: string, label: string } | null} */
+  let recoveryInspectConfirm = null;
   let actionStateGeneration = 0;
   let requestedStatePoll = 0;
   let appliedStatePoll = 0;
@@ -257,6 +264,9 @@
   let recoveryMaterialReadingSince = 0;
   let bannerOpenTarget = "recovery";
   let lastBannerErrorCode = "";
+  let charolaWantOpen = false;
+  let charolaAutoOpened = false;
+  let charolaSubmitting = false;
 
   const PLC_OUTPUTS = [
     ["holder", "holder"],
@@ -1796,6 +1806,7 @@
 
   function closeRecoveryModal() {
     recoveryWantOpen = false;
+    recoveryInspectConfirm = null;
     setRecoveryPoll(false);
     releasePfManualHold();
     if (els.recoveryModal) els.recoveryModal.hidden = true;
@@ -1974,6 +1985,71 @@
     return btn;
   }
 
+  function renderRecoveryInspectConfirm(focus, busy) {
+    const pending = recoveryInspectConfirm;
+    if (!pending || !els.recoveryActions) return;
+    const side = String(pending.side || focus || "").toUpperCase();
+    const label = String(pending.label || "");
+    const required = recoveryActionsGroup(
+      "required",
+      side ? "Confirmar · lado " + side : "Confirmar inspección"
+    );
+    const prompt = document.createElement("p");
+    prompt.className = "recovery-inspect-confirm__prompt";
+    prompt.textContent =
+      '¿Confirmas que la pieza del lado "' +
+      side +
+      '" está con "' +
+      label +
+      '"?';
+    const field = document.createElement("label");
+    field.className = "modal-field recovery-inspect-confirm__field";
+    field.setAttribute("for", "recoveryInspectConfirmInput");
+    field.textContent = 'Escribe "Confirmar"';
+    const input = document.createElement("input");
+    input.id = "recoveryInspectConfirmInput";
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = "Confirmar";
+    field.appendChild(input);
+    const conf = recoveryPrimaryButton(
+      "Confirmar",
+      "btn-start",
+      "inspect_confirm"
+    );
+    conf.setAttribute("data-side", side);
+    conf.setAttribute("data-inspect-op", String(pending.op || ""));
+    conf.disabled = true;
+    const cancel = recoveryPrimaryButton(
+      "Cancelar",
+      "btn-secondary",
+      "inspect_confirm_cancel"
+    );
+    cancel.disabled = !!busy || recoveryInspectionPending;
+    const syncConfirm = function () {
+      const typed = String(input.value || "").trim();
+      conf.disabled =
+        !!busy ||
+        recoveryInspectionPending ||
+        typed !== "Confirmar";
+    };
+    input.addEventListener("input", syncConfirm);
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      if (!conf.disabled) conf.click();
+    });
+    required.appendChild(prompt);
+    required.appendChild(field);
+    required.appendChild(conf);
+    required.appendChild(cancel);
+    els.recoveryActions.appendChild(required);
+    try {
+      input.focus();
+    } catch (err) {}
+  }
+
   function recoverySkipAvailable(step, rutina) {
     if (
       step === "error" ||
@@ -2115,6 +2191,30 @@
         required.appendChild(openBtn);
         required.appendChild(cont);
         els.recoveryActions.appendChild(required);
+        const helpers = recoveryActionsGroup("meta", "Helpers");
+        const expulsar = recoveryPrimaryButton(
+          "Expulsar",
+          "btn-manual",
+          "helper_expulsar"
+        );
+        const liberarH = recoveryPrimaryButton(
+          "Liberar",
+          "btn-manual",
+          "helper_all_off"
+        );
+        expulsar.disabled = !!busy;
+        liberarH.disabled = !!busy;
+        helpers.appendChild(expulsar);
+        helpers.appendChild(liberarH);
+        if (busy && String(rutina || "") === "purga") {
+          const detener = recoveryPrimaryButton(
+            "Detener",
+            "btn-stop",
+            "helper_detener"
+          );
+          helpers.appendChild(detener);
+        }
+        els.recoveryActions.appendChild(helpers);
         return;
       }
       if (kind === "holgura") {
@@ -2146,6 +2246,18 @@
       if ((clas === "R" || clas === "RL") && !inspectR) sides.push("R");
       if ((clas === "L" || clas === "RL") && !inspectL) sides.push("L");
       const focus = sides[0] || "";
+      if (
+        recoveryInspectConfirm &&
+        recoveryInspectConfirm.side &&
+        recoveryInspectConfirm.side !== focus
+      ) {
+        recoveryInspectConfirm = null;
+      }
+      if (recoveryInspectConfirm && focus) {
+        renderRecoveryInspectConfirm(focus, busy);
+        return;
+      }
+      recoveryInspectConfirm = null;
       const required = recoveryActionsGroup(
         "required",
         focus ? "Inspección · lado " + focus : "Inspección"
@@ -2272,6 +2384,7 @@
     }
 
     const viewStep = step || (enError ? "error" : "");
+    if (viewStep !== "inspeccion") recoveryInspectConfirm = null;
     const autoKey =
       (active ? "a" : "e") +
       "|" +
@@ -3540,6 +3653,7 @@
       cal_feeder_revisar: "Revisar piezas",
       habilitar_lado: "Seleccionar lado",
       posicion_inicial: "Posición inicial",
+      charola_abrir: "Abrir charola",
       charola_vacia: "Charola vacía",
       recovery_confirm_piezas: "Confirmar sensores apagados",
       recovery_confirm_manguera: "Confirmar sensores apagados",
@@ -3551,6 +3665,8 @@
       recovery_done: "Volver y reanudar",
       recovery_material_liberar: "Liberar piezas",
       recovery_material_liberar_continue: "Continuar",
+      recovery_material_expulsar: "Expulsar",
+      recovery_material_liberar_helper: "Liberar",
       materialista: "Materialista",
       tecnico: "Técnico",
       jefe: "Jefe de grupo",
@@ -4405,6 +4521,10 @@
       closeRecoveryModal();
       return;
     }
+    if (els.charolaModal && !els.charolaModal.hidden) {
+      closeCharolaModal();
+      return;
+    }
     if (els.empleadoModal && !els.empleadoModal.hidden) {
       closeEmpleado();
       return;
@@ -4456,8 +4576,10 @@
     if (recoveryInspectionPending) return;
     recoveryInspectionPending = true;
     const choices = els.recoveryActions ? Array.from(els.recoveryActions.querySelectorAll(
-      '[data-recovery="inspect_good"], [data-recovery="inspect_ng"]'
+      '[data-recovery="inspect_good"], [data-recovery="inspect_ng"], [data-recovery="inspect_confirm"], [data-recovery="inspect_confirm_cancel"]'
     )).filter(function (choice) { return !choice.disabled; }) : [];
+    const confirmInput = document.getElementById("recoveryInspectConfirmInput");
+    if (confirmInput) confirmInput.disabled = true;
     choices.forEach(function (choice) { choice.disabled = true; });
     const side = String((btn && btn.getAttribute("data-side")) || "").toUpperCase();
     let applied = false;
@@ -4468,15 +4590,28 @@
       });
       applied = !!(response && response.ok === true);
       if (applied) {
+        recoveryInspectConfirm = null;
         recoveryWantOpen = true;
         openRecoveryModal();
       }
       fetchState();
     } finally {
       recoveryInspectionPending = false;
-      if (!applied) choices.forEach(function (choice) {
-        if (choice.isConnected) choice.disabled = false;
-      });
+      if (!applied) {
+        choices.forEach(function (choice) {
+          if (choice.isConnected) choice.disabled = false;
+        });
+        if (confirmInput && confirmInput.isConnected) {
+          confirmInput.disabled = false;
+          const confBtn =
+            els.recoveryActions &&
+            els.recoveryActions.querySelector('[data-recovery="inspect_confirm"]');
+          if (confBtn) {
+            confBtn.disabled =
+              String(confirmInput.value || "").trim() !== "Confirmar";
+          }
+        }
+      }
       if (latestProcessState && els.recoveryModal && !els.recoveryModal.hidden) {
         recoveryViewKey = "";
         syncRecovery(latestProcessState);
@@ -4499,6 +4634,48 @@
     const clearBusy = function () {
       if (btn && btn.isConnected) setButtonBusy(btn, false);
     };
+    if (op === "helper_expulsar") {
+      markBusy();
+      recoveryWantOpen = true;
+      try {
+        await sendAction("operacion_manual", "recovery_material_expulsar");
+      } finally {
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+        clearBusy();
+      }
+      return;
+    }
+    if (op === "helper_all_off") {
+      markBusy();
+      recoveryWantOpen = true;
+      try {
+        await sendAction(
+          "operacion_manual",
+          "recovery_material_liberar_helper"
+        );
+      } finally {
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+        clearBusy();
+      }
+      return;
+    }
+    if (op === "helper_detener") {
+      markBusy();
+      recoveryWantOpen = true;
+      try {
+        await sendAction("operacion_manual", "purga_detener");
+      } finally {
+        recoveryViewKey = "";
+        openRecoveryModal();
+        await fetchState();
+        clearBusy();
+      }
+      return;
+    }
     if (op === "reset") {
       const needHolgura =
         btn && btn.getAttribute("data-recovery-need") === "holgura";
@@ -4549,8 +4726,46 @@
       }
       return;
     }
+    if (op === "inspect_confirm_cancel") {
+      recoveryInspectConfirm = null;
+      if (latestProcessState) {
+        recoveryViewKey = "";
+        syncRecovery(latestProcessState);
+      }
+      return;
+    }
+    if (op === "inspect_confirm") {
+      const confirmOp = String(
+        (btn && btn.getAttribute("data-inspect-op")) || ""
+      );
+      if (confirmOp !== "inspect_good" && confirmOp !== "inspect_ng") return;
+      const input = document.getElementById("recoveryInspectConfirmInput");
+      if (!input || String(input.value || "").trim() !== "Confirmar") {
+        pushLocalEvent('Escribe "Confirmar" para continuar.', "error");
+        return;
+      }
+      recoveryInspectConfirm = null;
+      await submitRecoveryInspection(confirmOp, btn);
+      return;
+    }
     if (op === "inspect_good" || op === "inspect_ng") {
-      await submitRecoveryInspection(op, btn);
+      const side = String((btn && btn.getAttribute("data-side")) || "").toUpperCase();
+      if (!side) {
+        pushLocalEvent("Indica el lado a clasificar (R o L).", "error");
+        return;
+      }
+      recoveryInspectConfirm = {
+        op: op,
+        side: side,
+        label:
+          op === "inspect_good" ? "Longitud correcta" : "Longitud incorrecta",
+      };
+      if (latestProcessState && els.recoveryModal && !els.recoveryModal.hidden) {
+        recoveryViewKey = "";
+        syncRecovery(latestProcessState);
+      } else {
+        renderRecoveryActions("inspeccion", "");
+      }
       return;
     }
     if (op === "material_continue") {
@@ -4857,6 +5072,23 @@
       e.preventDefault();
       const confirmBtn = els.mantBody.querySelector('[data-mant="confirm_reset"]');
       if (confirmBtn) confirmBtn.click();
+    });
+  }
+  if (els.charolaModalClose) els.charolaModalClose.addEventListener("click", closeCharolaModal);
+  if (els.charolaContinuar) els.charolaContinuar.addEventListener("click", confirmCharolaVacia);
+  if (els.charolaListoInput) {
+    els.charolaListoInput.addEventListener("input", syncCharolaContinuar);
+    els.charolaListoInput.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (els.charolaContinuar && !els.charolaContinuar.disabled) {
+        confirmCharolaVacia();
+      }
+    });
+  }
+  if (els.charolaModal) {
+    els.charolaModal.addEventListener("click", function (e) {
+      if (e.target === els.charolaModal) closeCharolaModal();
     });
   }
   if (els.empleadoModalClose) els.empleadoModalClose.addEventListener("click", closeEmpleado);
@@ -5926,6 +6158,7 @@
       setPurgeLaserPoll(!!(purga && purgeIdle && !recoveryActiveUi), purgeLaserSides);
       const showPurge = purga && !recoveryActiveUi;
       const showTray = !!state.charola_llena;
+      syncCharolaModal(state);
       const habilitarGroup = els.statusBannerActions.querySelector(
         '[data-banner-group="habilitar"]'
       );
@@ -5960,7 +6193,7 @@
         .querySelectorAll("[data-action], [data-plc-op]")
         .forEach(function (btn) {
           const action = btn.dataset.action || "";
-          const trayBtn = action === "charola_vacia";
+          const trayBtn = action === "charola_abrir";
           const stopBtn = action === "purga_detener";
           const continuarBtn = action === "purga_continuar";
           const alimentarBtn = action === "purga_alimentar";
@@ -7719,6 +7952,104 @@
     }
   }
 
+  function syncCharolaContinuar() {
+    if (!els.charolaContinuar) return;
+    const typed = String(
+      (els.charolaListoInput && els.charolaListoInput.value) || ""
+    ).trim();
+    els.charolaContinuar.disabled =
+      charolaSubmitting || typed !== "Listo";
+  }
+
+  function openCharolaModal(state) {
+    if (!els.charolaModal) return;
+    charolaWantOpen = true;
+    const src = state || latestProcessState || {};
+    const cycles = Number(src.charola_ciclos);
+    if (els.charolaModalDetail) {
+      els.charolaModalDetail.textContent =
+        cycles > 0
+          ? "La charola está llena (" +
+            cycles +
+            " ciclos). Retira todas las piezas antes de continuar."
+          : "La charola está llena. Retira todas las piezas antes de continuar.";
+    }
+    if (els.charolaListoInput) els.charolaListoInput.value = "";
+    charolaSubmitting = false;
+    if (els.charolaContinuar) setButtonBusy(els.charolaContinuar, false);
+    syncCharolaContinuar();
+    els.charolaModal.hidden = false;
+    requestAnimationFrame(function () {
+      if (els.charolaListoInput && els.charolaModal && !els.charolaModal.hidden) {
+        els.charolaListoInput.focus();
+        try {
+          els.charolaListoInput.select();
+        } catch (e) {}
+      }
+    });
+  }
+
+  function closeCharolaModal() {
+    charolaWantOpen = false;
+    charolaSubmitting = false;
+    if (els.charolaContinuar) setButtonBusy(els.charolaContinuar, false);
+    if (els.charolaListoInput) els.charolaListoInput.value = "";
+    syncCharolaContinuar();
+    if (els.charolaModal) els.charolaModal.hidden = true;
+  }
+
+  function syncCharolaModal(state) {
+    const showTray = !!(state && state.charola_llena);
+    if (!showTray) {
+      charolaAutoOpened = false;
+      if (els.charolaModal && !els.charolaModal.hidden) closeCharolaModal();
+      return;
+    }
+    if (els.charolaModalDetail) {
+      const cycles = Number(state.charola_ciclos);
+      els.charolaModalDetail.textContent =
+        cycles > 0
+          ? "La charola está llena (" +
+            cycles +
+            " ciclos). Retira todas las piezas antes de continuar."
+          : "La charola está llena. Retira todas las piezas antes de continuar.";
+    }
+    if (!charolaAutoOpened) {
+      charolaAutoOpened = true;
+      openCharolaModal(state);
+      return;
+    }
+    if (charolaWantOpen && els.charolaModal && els.charolaModal.hidden) {
+      openCharolaModal(state);
+    }
+  }
+
+  async function confirmCharolaVacia() {
+    if (charolaSubmitting) return;
+    const typed = String(
+      (els.charolaListoInput && els.charolaListoInput.value) || ""
+    ).trim();
+    if (typed !== "Listo") {
+      syncCharolaContinuar();
+      return;
+    }
+    const key = actionBusyKey("operacion_manual", "charola_vacia");
+    if (isActionBusy(key)) return;
+    charolaSubmitting = true;
+    syncCharolaContinuar();
+    flashButton(els.charolaContinuar);
+    setButtonBusy(els.charolaContinuar, true);
+    try {
+      const data = await sendAction("operacion_manual", "charola_vacia");
+      await fetchState();
+      if (data && data.ok === true) closeCharolaModal();
+    } finally {
+      charolaSubmitting = false;
+      if (els.charolaContinuar) setButtonBusy(els.charolaContinuar, false);
+      syncCharolaContinuar();
+    }
+  }
+
   function askEmpleado(done) {
     empleadoWait = done;
     empleadoConfirmBusy = false;
@@ -7867,6 +8198,11 @@
       const btn = e.target.closest("[data-action]");
       if (!btn || btn.disabled) return;
       const action = btn.dataset.action || "";
+      if (action === "charola_abrir") {
+        flashButton(btn);
+        openCharolaModal();
+        return;
+      }
       if (action === "habilitar_lado_open") {
         flashButton(btn);
         const ui = bannerSideControls();

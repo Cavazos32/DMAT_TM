@@ -914,6 +914,8 @@ _OP_UI_ACTION_LABELS = {
     "recovery_cancel_purga": "Detener purga",
     "recovery_material_liberar": "Liberar piezas",
     "recovery_material_liberar_continue": "Continuar liberación",
+    "recovery_material_expulsar": "Expulsar",
+    "recovery_material_liberar_helper": "Liberar",
     "recovery_material_continue": "Continuar material",
     "recovery_material_inspect": "Inspección material",
     "posicion_inicial": "Posición inicial",
@@ -2849,6 +2851,7 @@ _MOTION_FEED_TIMEOUT_S = 5.0
 _MOTION_FEED_OVERLAP_TIMEOUT_S = 5.0
 _MOTION_LM_MOVE_TIMEOUT_S = 4.0
 _MOTION_RELEASE_PART_TIMEOUT_S = 6.0
+_MS_BLOWER_DELAY = 200  # rules §4.8 / §6.7: retardo tras inicio de regreso a home
 _MOTION_STATUS_TIMEOUT_S = 3.0
 _MOTION_SIMPLE_CMD_TIMEOUT_S = 3.0
 _PLC_CONFIRM_TIMEOUT_S = 4.0
@@ -5060,10 +5063,18 @@ def _material_guide_liberar_done(side: str) -> str:
 
 
 def _material_guide_inspeccion(classifiable: str) -> str:
-    lab = _material_side_label(classifiable)
+    pending = str(classifiable or "").strip().upper()
+    # Misma prioridad que la UI de inspección: R antes que L.
+    if pending == "RL":
+        focus = "R"
+    elif pending in ("R", "L"):
+        focus = pending
+    else:
+        focus = pending or "?"
+    lab = _material_side_label(focus)
     return (
-        f"Clasifica la pieza del lado {lab}: "
-        "Longitud correcta suma al lote; Longitud incorrecta no."
+        f"1. Revisa la pieza del lado {lab} (el que generó el error). "
+        "2. Clasifica: Longitud correcta suma al lote; Longitud incorrecta no."
     )
 
 
@@ -5269,6 +5280,81 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
             "Piezas retenidas — usa Liberar piezas en el aviso y confirma láseres apagados.",
             "warn",
         )
+    if step == "liberar":
+        _material_request_park()
+
+
+def _material_park_run() -> None:
+    """Paso 1 material: LM Guide a park (zona accesible)."""
+    rec = _recovery_get()
+    if not (rec.get("active") and rec.get("kind") == "material"):
+        return
+    if str(rec.get("step") or "") not in ("error", "liberar", ""):
+        return
+    _recovery_set(busy=True)
+    _set_machine_ui(
+        estado_label="Recuperación",
+        mensaje="Llevando el eje a park…",
+    )
+    ok = _routine_move_lm_mm(PURGE_PARK_MM)
+    if _ROUTINE["stop"].is_set() or not ok:
+        _recovery_set(busy=False, lm_at_park=False)
+        _recovery_set_guide(
+            _material_guide_liberar(str(rec.get("side") or ""))
+            + " No se confirmó park. Usa Liberar o reintenta."
+        )
+        _set_machine_ui(
+            estado_label="Recuperación",
+            mensaje=_recovery_banner_hint(),
+        )
+        return
+    _recovery_set(busy=False, lm_at_park=True)
+    _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
+    _set_machine_ui(
+        estado_label="Recuperación",
+        mensaje=_recovery_banner_hint(),
+    )
+
+
+def _material_request_park() -> None:
+    """Arranca park al entrar al paso 1; si el ciclo aún vive, espera y reintenta."""
+    rec = _recovery_get()
+    if rec.get("lm_at_park"):
+        return
+    if not (rec.get("active") and rec.get("kind") == "material"):
+        return
+    if str(rec.get("step") or "") not in ("error", "liberar", ""):
+        return
+
+    def _try_start() -> None:
+        cur = _recovery_get()
+        if cur.get("lm_at_park"):
+            return
+        if not (cur.get("active") and cur.get("kind") == "material"):
+            return
+        if str(cur.get("step") or "") not in ("error", "liberar", ""):
+            return
+        if cur.get("busy"):
+            return
+        if _motion_owner_busy():
+            return
+        _start_routine(_material_park_run)
+
+    if _cycle_thread_alive() or (
+        _ROUTINE.get("thread") is not None and _ROUTINE["thread"].is_alive()
+    ):
+        def _wait_then_park() -> None:
+            for _ in range(300):
+                if not _cycle_thread_alive():
+                    th = _ROUTINE.get("thread")
+                    if th is None or not th.is_alive():
+                        break
+                time.sleep(0.05)
+            _try_start()
+
+        threading.Thread(target=_wait_then_park, daemon=True).start()
+        return
+    _try_start()
 
 
 def _material_fail(side: str, *, origin: str = "current") -> None:
@@ -5731,12 +5817,14 @@ def _prefeeder_unlock_for_cycle(*, stop_epoch: int | None = None) -> None:
 
 
 def _prefeeder_holgura_on_sides(status: dict | None, sides: str) -> tuple[bool, str]:
-    """True si holgura ON en cada lado pedido (solo ON; no exige idle)."""
+    """True si holgura ON en cada lado pedido y listo (omite lados no activos)."""
     if not isinstance(status, dict):
         return False, "Sin estado del Prealimentador. Revisa la conexión."
-    targets = tuple(s for s in ("R", "L") if s in str(sides or ""))
+    targets = tuple(s for s in ("R", "L") if s in str(sides or "") and _side_ready(s))
     if not targets:
-        targets = tuple(_active_feed_sides())
+        targets = tuple(s for s in _active_feed_sides() if _side_ready(s))
+    if not targets:
+        return False, "Sin lados activos para holgura."
     missing: list[str] = []
     for side in targets:
         block = status.get(side)
@@ -8661,6 +8749,23 @@ def _read_feed_stage(sent: dict):
     return found, ok, error_name, feed, warn_name
 
 
+# Fallos de feed que a menudo son tubo terminado; no reportar E038/E033/E034
+# si el sensor o el warn de material ya indican falta de material.
+_FEED_ERR_MAYBE_MATERIAL = frozenset(
+    {
+        "stopped",
+        "laser_lost_r",
+        "laser_lost_l",
+        "laser_timeout_r",
+        "laser_timeout_l",
+        "feed_no_reply",
+        "feed_overlap_timeout",
+        "unknown",
+        "laser_both_sides",
+    }
+)
+
+
 def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = None) -> None:
     if _OVERLAP.get("feed_done"):
         return
@@ -8669,16 +8774,13 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
     err = (error_name or "").strip() or "feed_no_reply"
     if err == "ok":
         err = "unknown"
-    if err in ("laser_lost_r", "laser_lost_l"):
-        _cycle_fail("E038", mensaje=f"E038 Motion: Láser {err[-1].upper()} sin confirmar al cerrar alimentación.")
-        return
     warn_key = (warn or "").strip().lower()
     mat_side = (
         _material_side_from_feed_error(warn_key)
         or _material_side_from_feed_error(err)
         or _feed_stage_material_side(feed, "LR")
     )
-    if not mat_side and err == "stopped":
+    if not mat_side and err in _FEED_ERR_MAYBE_MATERIAL:
         mat_side = _material_side_guess_from_sensors()
     if mat_side:
         origin = (
@@ -8689,7 +8791,13 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
         _material_fail(mat_side, origin=origin)
         return
     rec = _recovery_get()
-    if err == "stopped" and rec.get("kind") == "material" and rec.get("active"):
+    if err in _FEED_ERR_MAYBE_MATERIAL and rec.get("kind") == "material" and rec.get("active"):
+        return
+    if err in ("laser_lost_r", "laser_lost_l"):
+        _cycle_fail(
+            "E038",
+            mensaje=f"E038 Motion: Láser {err[-1].upper()} sin confirmar al cerrar alimentación.",
+        )
         return
     code = error_codes.feed_stage_code(err)
     if code == "E038":
@@ -9102,6 +9210,10 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 )
             ]
             if missing:
+                mat_miss = _material_side_guess_from_sensors()
+                if mat_miss:
+                    _material_fail(mat_miss, origin="current")
+                    return False
                 _push_event(
                     "Para trabajar R y L el láser de ambos lados tiene que estar ON.",
                     "error",
@@ -9136,6 +9248,10 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         for side in _active_feed_sides(sides):
             block = live.get(side)
             if not isinstance(block, dict) or block.get("laser") is not True:
+                mat_miss = _material_side_guess_from_sensors(status)
+                if mat_miss:
+                    _material_fail(mat_miss, origin="current")
+                    return False
                 _cycle_fail(
                     "E038",
                     mensaje=f"E038 Motion: Revisar láser ({side}) antes de cerrar pinzas.",
@@ -9496,7 +9612,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
 
         payload = {
             "op": "release_part",
-            "blower_delay_ms": 0,
+            "blower_delay_ms": _MS_BLOWER_DELAY,
             "blower_ms": 1,
             "home_settle_ms": int(params["ms_at_home_end"]),
             "profile": "travel",
@@ -10005,9 +10121,18 @@ def _overlap_accept_feed(replies) -> bool:
     mat_side = _feed_stage_material_side(feed, next_sides)
     if not mat_side and warn_name:
         mat_side = _material_side_from_feed_error(warn_name)
-    if mat_side and (ok or _material_side_from_feed_error(error_name)):
+    if not mat_side:
+        mat_side = _material_side_from_feed_error(error_name)
+    if not mat_side and (not ok or error_name in _FEED_ERR_MAYBE_MATERIAL):
+        mat_side = _material_side_guess_from_sensors()
+    if mat_side:
+        err_mat = _material_side_from_feed_error(error_name)
         _OVERLAP["feed_error"] = True
-        _OVERLAP["feed_error_name"] = warn_name or f"material_{mat_side.lower()}"
+        _OVERLAP["feed_error_name"] = (
+            warn_name
+            or (error_name if err_mat else "")
+            or f"material_{mat_side.lower()}"
+        )
         _material_fail(mat_side, origin="overlap")
         return False
     empty = _feed_stage_empty_error(feed, next_sides) if ok else ""
@@ -10258,6 +10383,10 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
         return True
     if _OVERLAP["feed_error"]:
         _overlap_apply_feed_error()
+        return False
+    mat_miss = _material_side_guess_from_sensors()
+    if mat_miss:
+        _material_fail(mat_miss, origin="overlap")
         return False
     _cycle_fail("E038", detail="feed_overlap_timeout")
     return False
@@ -11067,7 +11196,13 @@ def _cycle_resume(
     if mat_on in ("R", "L") and (
         conf in (mat_on, "OK", "1", "YES", "SI", "SÍ") or _sides_ready_mask() == mat_on
     ):
+        # Igual que Iniciar: un solo lado activo; el otro queda omitido.
         _SIDE_READY[mat_on] = True
+        _SIDE_READY["need_purge_" + mat_on] = False
+        _SIDE_READY["purge_ok_" + mat_on] = False
+        other = "L" if mat_on == "R" else "R"
+        _SIDE_READY[other] = False
+        _SIDE_READY["both_empty_lock"] = False
         if _LOT.get("active"):
             _LOT["cycle_sides"] = mat_on
     if _LOT.get("active"):
@@ -12617,13 +12752,25 @@ def _purga_alimentar_finish_ui(*, ok: bool, msg: str) -> None:
     """Vuelve a espera de purga, o sale si era helper de material."""
     helper = bool(_ROUTINE.pop("helper_only", False))
     if helper:
+        rec = _recovery_get()
+        side = str(rec.get("side") or "")
+        _recovery_set(busy=False)
+        if rec.get("active") and rec.get("kind") == "material":
+            guide = _material_guide_liberar(side)
+            if not ok:
+                guide = guide + " " + str(msg or "").strip()
+            elif rec.get("grippers_opened"):
+                guide = _material_guide_liberar_done(side)
+            _recovery_set_guide(guide)
         _set_routine_ui(
             rutina="",
             rutina_fase="",
             rutina_manos=False,
             estado_label="Recuperación",
-            mensaje=msg,
+            mensaje=_recovery_banner_hint() if rec.get("active") else msg,
         )
+        if msg and (not rec.get("active") or not ok):
+            _push_event(msg, "warn" if not ok else "info")
         return
     _set_routine_ui(
         rutina_fase="espera",
@@ -12645,7 +12792,12 @@ def _purga_alimentar_run() -> None:
             if helper:
                 _ROUTINE.pop("helper_only", None)
                 _send_motion_urgent(['{"op":"feeder_stop"}'])
+                _recovery_set(busy=False)
                 _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+                _set_machine_ui(
+                    estado_label="Recuperación",
+                    mensaje=_recovery_banner_hint(),
+                )
             else:
                 _purga_on_stop()
         else:
@@ -12666,7 +12818,12 @@ def _purga_alimentar_run() -> None:
         if helper:
             _ROUTINE.pop("helper_only", None)
             _send_motion_urgent(['{"op":"feeder_stop"}'])
+            _recovery_set(busy=False)
             _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+            _set_machine_ui(
+                estado_label="Recuperación",
+                mensaje=_recovery_banner_hint(),
+            )
         else:
             _purga_on_stop()
         return
@@ -12782,7 +12939,7 @@ def _purge_cut(side: str | None = None) -> bool:
     _set_routine_ui(estado_label=label, mensaje=aviso)
     payload = {
         "op": "release_part",
-        "blower_delay_ms": 0,
+        "blower_delay_ms": _MS_BLOWER_DELAY,
         "blower_ms": 1,
         "home_settle_ms": int(params["ms_at_home_end"]),
     }
@@ -12988,20 +13145,20 @@ def _purga_terminar_action(_data=None) -> tuple[bool, str]:
 
 def _purga_detener_action(_data=None) -> tuple[bool, str]:
     """Aborta el movimiento de purga/helper en curso sin borrar el lote ni salir del menú (salvo segura)."""
-    if _MACHINE_STATE.get("rutina") != "purga":
+    helper = bool(_ROUTINE.get("helper_only"))
+    if _MACHINE_STATE.get("rutina") != "purga" and not helper:
         return False, "No hay purga en curso."
     fase = str(_MACHINE_STATE.get("rutina_fase") or "")
-    if fase == "espera":
+    if fase == "espera" and not helper:
         return False, "No hay movimiento de purga en curso."
     th = _ROUTINE.get("thread")
-    if not (th is not None and th.is_alive()) and fase not in (
-        "segura",
-        "alimentar",
-        "limpiar",
-        "corte",
-    ):
+    alive = th is not None and th.is_alive()
+    if not alive and fase not in ("segura", "alimentar", "limpiar", "corte"):
+        if helper:
+            _ROUTINE.pop("helper_only", None)
+            _recovery_set(busy=False)
+            return True, "Helper detenido."
         return False, "No hay movimiento de purga en curso."
-    helper = bool(_ROUTINE.get("helper_only"))
     if fase in ("alimentar", "limpiar", "corte"):
         _ROUTINE["soft_stop"] = True
     else:
@@ -13929,6 +14086,145 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
     return _recovery_start_auto_purga()
 
 
+def _recovery_material_helper_ok() -> tuple[bool, str]:
+    """Precondiciones comunes de helpers Expulsar/Liberar en paso 1 material."""
+    rec = _recovery_get()
+    if not rec.get("active") or rec.get("kind") != "material":
+        return False, "No hay recuperación de material."
+    if str(rec.get("step") or "") not in ("error", "liberar", ""):
+        return False, "Este helper solo aplica en Liberar piezas."
+    if rec.get("busy"):
+        return False, "Espera a que termine la acción en curso."
+    busy = _motion_owner_busy()
+    if busy:
+        return False, busy
+    ready, err = _require_links()
+    if not ready:
+        return False, err
+    return True, ""
+
+
+def _recovery_material_expulsar(_data=None) -> tuple[bool, str]:
+    """Helper: alimenta hasta láser (misma ruta que Alimentar de purga)."""
+    ok_pre, err_pre = _recovery_material_helper_ok()
+    if not ok_pre:
+        return False, err_pre
+    if _MACHINE_STATE.get("rutina") == "purga" and not _ROUTINE.get("helper_only"):
+        return False, "Hay una purga en curso."
+    _enable_feeder_for_purga()
+
+    def on_claim():
+        _ROUTINE["helper_only"] = True
+        _ROUTINE["from_lote"] = False
+        _ROUTINE.pop("checklist_dual", None)
+        _recovery_set(busy=True, step="liberar")
+        with _STATE_LOCK:
+            _MACHINE_STATE["rutina"] = "purga"
+            _MACHINE_STATE["rutina_fase"] = "alimentar"
+            _MACHINE_STATE["rutina_manos"] = False
+        _set_machine_ui(
+            estado_label="Alimentando",
+            mensaje=_purga_alimentar_progress_msg(),
+        )
+
+    ok, err = _start_routine(_purga_alimentar_run, on_claim=on_claim)
+    if not ok:
+        _ROUTINE.pop("helper_only", None)
+        _recovery_set(busy=False)
+        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
+        return False, err
+    return True, "Expulsando hasta el sensor."
+
+
+def _recovery_material_liberar_helper_run() -> None:
+    """Helper Liberar: all_off como Posición inicial; LM permanece/va a park."""
+    rec = _recovery_get()
+    side = str(rec.get("side") or "")
+    _set_machine_ui(
+        estado_label="Recuperación",
+        mensaje="Abriendo aire y dejando el eje en park…",
+    )
+    try:
+        _send_motion_urgent(['{"op":"blower_off"}'])
+    except Exception:
+        pass
+    if not rec.get("lm_at_park"):
+        if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
+            _recovery_set(busy=False, lm_at_park=False)
+            _recovery_set_guide(
+                _material_guide_liberar(side)
+                + " No se confirmó park. Reintenta Liberar."
+            )
+            _set_machine_ui(
+                estado_label="Recuperación",
+                mensaje=_recovery_banner_hint(),
+            )
+            return
+        _recovery_set(lm_at_park=True)
+    if not _routine_plc_off_confirmed():
+        _recovery_set(busy=False)
+        _recovery_set_guide(
+            _material_guide_liberar(side)
+            + " No se confirmó abrir todo. Reintenta Liberar."
+        )
+        _set_machine_ui(
+            estado_label="Recuperación",
+            mensaje=_recovery_banner_hint(),
+        )
+        return
+    if _ROUTINE["stop"].is_set():
+        _recovery_set(busy=False)
+        _set_machine_ui(
+            estado_label="Recuperación",
+            mensaje=_recovery_banner_hint(),
+        )
+        return
+    _gripper_holding_set(False)
+    _MATERIAL_REC["hold_grippers"] = False
+    with _STATE_LOCK:
+        _CYCLE_LATCH["holder_encoder_active"] = False
+    clas = str(
+        rec.get("classifiable")
+        or _MATERIAL_REC.get("classifiable")
+        or _material_compute_classifiable(side)
+    )
+    _MATERIAL_REC["classifiable"] = clas
+    _recovery_set(
+        busy=False,
+        step="liberar",
+        grippers_opened=True,
+        sensors_confirmed=False,
+        lm_at_park=True,
+        classifiable=clas,
+        guide=_material_guide_liberar_done(side),
+    )
+    _set_machine_ui(
+        estado="paused",
+        estado_label="Recuperación",
+        ciclo_error="",
+        mensaje=_recovery_banner_hint(),
+    )
+
+
+def _recovery_material_liberar_helper(_data=None) -> tuple[bool, str]:
+    """Helper: park + all_off (como Posición inicial, sin ir a home)."""
+    ok_pre, err_pre = _recovery_material_helper_ok()
+    if not ok_pre:
+        return False, err_pre
+
+    def on_claim():
+        _ROUTINE.pop("helper_only", None)
+        _recovery_set(busy=True, step="liberar")
+
+    ok, err = _start_routine(
+        _recovery_material_liberar_helper_run, on_claim=on_claim
+    )
+    if not ok:
+        _recovery_set(busy=False)
+        return False, err
+    return True, "Liberando (park + aire apagado)."
+
+
 def _recovery_material_liberar(_data=None) -> tuple[bool, str]:
     """Material: Liberar piezas = grippers OFF + holder/encoder OFF. Continuar avanza."""
     rec = _recovery_get()
@@ -14752,6 +15048,8 @@ _ROUTINE_ACTIONS = {
     "recovery_done": _recovery_done,
     "recovery_material_liberar": _recovery_material_liberar,
     "recovery_material_liberar_continue": _recovery_material_liberar_continue,
+    "recovery_material_expulsar": _recovery_material_expulsar,
+    "recovery_material_liberar_helper": _recovery_material_liberar_helper,
     "recovery_material_inspect": _recovery_material_inspect,
     "recovery_material_select": _recovery_material_select_sides,
     "recovery_material_continue": _recovery_material_continue,

@@ -30,6 +30,7 @@ static bool gFeedStageBusy = false;
 static bool gFeedTickable = false;
 static bool gFeedAsync = false;
 static bool gReleasePartBusy = false;
+static bool gMuteFeedPoll = false;  /* true: no arrancar/tick feed (armar blower) */
 static bool gInFeedTick = false;
 static uint32_t gFeedBeginMs = 0;
 static uint8_t gSerialPollDepth = 0;
@@ -148,6 +149,7 @@ static void dataSaveNvs() {
 }
 
 static void pollSerial();
+static void handleSerialLine(char* line);
 static void motionYieldMs(uint32_t ms);
 static void canRxService();
 static bool safetyIsActive();
@@ -1478,6 +1480,7 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
     uint16_t dwoHome = 0;
     if (modbusReadReg16(ASDA_REG_P0_046, &dwoHome) &&
         (dwoHome & ASDA_DO_BIT_ZSPD)) {
+      /* Ya en home: omitir blower (rules §4.8). */
       gRt.lmguideHomed = true;
       gRt.lmguideServoOn = true;
       return true;
@@ -1485,24 +1488,50 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   }
 
   gLmModbusWrites = 0;
-  if (!lmguideIssueMove(0, LM_PROFILE_TRAVEL)) return false;
+  /* Sin feed durante issue+armado: el tick CAN retrasaba el soplo hasta casi home. */
+  gMuteFeedPoll = true;
+  if (!lmguideIssueMove(0, LM_PROFILE_TRAVEL)) {
+    gMuteFeedPoll = false;
+    return false;
+  }
 
   uint32_t t0 = millis();
   bool blowerStarted = false;
 
-  if (useBlower && blowerDelayMs == 0) {
+  while ((uint32_t)(millis() - t0) < blowerDelayMs) {
+    if (gLmAbortRequested || safetyIsActive()) {
+      gMuteFeedPoll = false;
+      blowerOff();
+      (void)lmguideStop();
+      return false;
+    }
+    uint16_t dwoEarly = 0;
+    if (modbusReadReg16(ASDA_REG_P0_046, &dwoEarly) &&
+        (dwoEarly & ASDA_DO_BIT_ZSPD) != 0) {
+      int32_t posEarly = 0;
+      if (modbusReadReg32(ASDA_REG_P5_016, &posEarly) &&
+          lmPositionWithinTol(posEarly, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
+        gMuteFeedPoll = false;
+        gRt.lmguideHomed = true;
+        gRt.lmguideServoOn = true;
+        return true;
+      }
+    }
+    pollSerial();
+    delay(1);
+  }
+
+  if (useBlower) {
     blowerHoldOn();
     blowerStarted = true;
   }
+  gMuteFeedPoll = false;
+  if (gDeferredSerialPending && strstr(gDeferredSerialLine, "\"op\":\"feed_stage\"")) {
+    gDeferredSerialPending = false;
+    handleSerialLine(gDeferredSerialLine);
+  }
 
-  while ((uint32_t)(millis() - t0) < PARAM_LM_MOVE_DONE_TIMEOUT_MS) {
-    uint32_t elapsed = (uint32_t)(millis() - t0);
-
-    if (!blowerStarted && useBlower && elapsed >= blowerDelayMs) {
-      blowerHoldOn();
-      blowerStarted = true;
-    }
-
+  while ((uint32_t)(millis() - t0) < PARAM_LM_RELEASE_HOME_TIMEOUT_MS) {
     pollSerial();
     canRxService();
     sensorEventsService();
@@ -2212,6 +2241,14 @@ static void pollSerialDispatchLine(char* line) {
   // REVERTIR: aceptar feed_stage anidado solo con
   // gSerialPollDepth == 2 && gReleasePartBusy (no durante lmguide_move).
   if (gSerialPollDepth > 1 && strstr(line, "\"op\":\"feed_stage\"")) {
+    if (gMuteFeedPoll) {
+      if (!gDeferredSerialPending) {
+        strncpy(gDeferredSerialLine, line, sizeof(gDeferredSerialLine) - 1);
+        gDeferredSerialLine[sizeof(gDeferredSerialLine) - 1] = '\0';
+        gDeferredSerialPending = true;
+      }
+      return;
+    }
     if (!gFeedStageBusy) handleSerialLine(line);
     return;
   }
@@ -2277,7 +2314,8 @@ static void pollSerial() {
     }
   }
   // REVERTIR: en profundidad 2, tick del feed solo si gReleasePartBusy.
-  if (!gInFeedTick && (gSerialPollDepth == 1 || gSerialPollDepth == 2)) {
+  if (!gMuteFeedPoll && !gInFeedTick &&
+      (gSerialPollDepth == 1 || gSerialPollDepth == 2)) {
     feedStageServiceAsync();
   }
 

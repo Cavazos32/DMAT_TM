@@ -62,7 +62,7 @@
         <div class="status-banner__actions-proceso" data-banner-group="proceso">
           <button type="button" class="btn btn-resume" data-action="purga_continuar">Continuar</button>
           <button type="button" class="btn btn-stop" data-action="purga_detener">Detener</button>
-          <button type="button" class="btn btn-start" data-action="charola_vacia" hidden>Charola vacía</button>
+          <button type="button" class="btn btn-start" data-action="charola_abrir" hidden>Abrir</button>
           <button type="button" class="btn btn-manual" data-action="habilitar_lado_open" hidden>Seleccionar lado</button>
           <label class="status-banner__habilitar" data-banner-group="habilitar" hidden>
             <span class="status-banner__actions-label">Lados</span>
@@ -954,6 +954,24 @@
         </div>
         <div id="recoveryHolguraSlot" hidden></div>
         <div class="recovery-actions" id="recoveryActions"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="charolaModal" hidden role="dialog" aria-modal="true" aria-labelledby="charolaModalTitle">
+    <div class="modal">
+      <header class="modal__header">
+        <h2 id="charolaModalTitle">Charola llena</h2>
+        <button type="button" class="modal__close" id="charolaModalClose" aria-label="Cerrar">×</button>
+      </header>
+      <div class="modal__body">
+        <p class="modal__hint" id="charolaModalDetail">
+          La charola está llena. Retira todas las piezas antes de continuar.
+        </p>
+        <label class="modal-field" for="charolaListoInput">Escribe "Listo"
+          <input id="charolaListoInput" type="text" autocomplete="off" spellcheck="false" placeholder="Listo">
+        </label>
+        <button type="button" class="btn btn-start" id="charolaContinuar" disabled>Continuar</button>
       </div>
     </div>
   </div>

@@ -40,7 +40,7 @@ static const uint32_t PARAM_MS_LM_AT_DISCHARGE    = 100;
 static const uint32_t PARAM_MS_CUTTER_ON          = 50;
 static const uint32_t PARAM_MS_AFTER_CUTTER       = 100;
 static const uint32_t PARAM_MS_AFTER_GRIP_RELEASE = 100;
-static const uint32_t PARAM_MS_BLOWER_DELAY       = 0;
+static const uint32_t PARAM_MS_BLOWER_DELAY       = 200;
 static const uint32_t PARAM_MS_AT_HOME_END        = 50;
 
 static const float PARAM_DATA_TOLERANCE_MM_DEFAULT = 3.0f;
@@ -147,6 +147,8 @@ static const float    PARAM_LM_MAX_TRAVEL_MM      = 1460.0f;
 static const float    PARAM_LM_HOME_MAX_TRAVEL_MM = PARAM_LM_MAX_TRAVEL_MM;
 static const int8_t   PARAM_LM_WORK_PUU_SIGN     = -1;
 static const uint32_t PARAM_LM_MOVE_DONE_TIMEOUT_MS = 2000;
+/* ReleasePart home: viaje largo desde depósito; no usar el timeout corto de move. */
+static const uint32_t PARAM_LM_RELEASE_HOME_TIMEOUT_MS = 10000;
 static const uint8_t  PARAM_LM_MOVE_MAX_ATTEMPTS  = 1;
 
 static const uint16_t PARAM_LM_HOME_TORQUE_PCT    = 10;

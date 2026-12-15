@@ -3730,6 +3730,18 @@ output.prod-field__input--readonly {
   flex-direction: column;
 }
 
+.recovery-inspect-confirm__prompt {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.recovery-inspect-confirm__field {
+  margin-bottom: 0.35rem;
+}
+
 .recovery-side-pills {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
