@@ -14,7 +14,6 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler
 
-# Peticiones de sondeo del HMI: no escribir cada GET en la consola (ruido).
 _QUIET_HTTP_LOG_PREFIXES = (
     "/api/motion/status",
     "/api/plc/status",
@@ -35,7 +34,7 @@ _CLASS_DIR = Path(__file__).resolve().parent / "Class"
 if str(_CLASS_DIR) not in sys.path:
     sys.path.insert(0, str(_CLASS_DIR))
 
-import error_codes  # noqa: E402
+import error_codes
 
 app = Flask(__name__)
 
@@ -58,7 +57,6 @@ _ERROR_HIST_MAX = 200
 def _migrate_logs_from_data() -> None:
     """Una vez: mueve *.log legados de data/ a Logs/ y renombra nombres viejos."""
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    # Nombre legado → nombre actual (una palabra).
     renames = (
         ("cycle_production.log", "cycle.log"),
         ("operator_ui.log", "operator.log"),
@@ -83,7 +81,6 @@ def _migrate_logs_from_data() -> None:
 
 _migrate_logs_from_data()
 
-# Orden de trabajo en proceso (WorkstationSlots). Sustituye el BOM de pruebas.
 WORKSTATION_ID = os.environ.get("HMI_WORKSTATION", "KBDMAT-175").strip() or "KBDMAT-175"
 INPROCESS_API_URL = (
     os.environ.get("HMI_INPROCESS_API", "").strip()
@@ -91,32 +88,22 @@ INPROCESS_API_URL = (
 )
 INPROCESS_TIMEOUT_S = 10
 
-# Vías de operador. No son parámetros del ciclo automático.
 PURGE_PARK_MM = 250.0
-PURGE_DEPOSIT_MM = 100.0
+PURGE_DEPOSIT_MM = 280.0  # depósito scrap fijo (purga/checklist); UI: deposit_scrap_mm
 PURGE_CLEAN_MS = 3000
 PURGE_AFTER_CUT_MS = 500
-# Alimentar (purga / helper material): velocidad constante hasta el láser.
 PURGE_FEED_RPM = 30.0
 LMGUIDE_PIECE_OFFSET_MM = 55.0
-# Carrera útil del LM Guide (hard stop). El plan de montones/despeje no puede pasarla.
 LMGUIDE_MAX_TRAVEL_MM = 1460.0
-# Margen para avisar “casi al borde” antes de aceptar el último montón.
 LMGUIDE_TRAVEL_WARN_MARGIN_MM = 30.0
 CHECKLIST_MAX_CYCLES = 10000
-# Carrera máxima operativa aprobada para la prueba de actuadores del checklist.
-CHECKLIST_MAX_TRAVEL_MM = LMGUIDE_MAX_TRAVEL_MM
-CHECKLIST_HOLGURA_REF = "img/checklist-holgura.jpg"  # foto real Prefeeder R/L
+CHECKLIST_HOLGURA_REF = "img/checklist-holgura.jpg"
 CHECKLIST_HOLGURA_LIMIT_CM = 17
-CHECKLIST_AIRE_HOLD_MS = 2000  # holder/encoder sostenidos en firmware antes de validar
-CHECKLIST_ACT_IDEAL_MM = 55.0
-CHECKLIST_ACT_TOL_MM = 0.5
-# Piezas de prueba del checklist (paso 5): longitud fija, no la del modelo.
+CHECKLIST_AIRE_HOLD_MS = 2000
 CHECKLIST_PIEZAS_MM = 200.0
 CHECKLIST_PIEZAS_TOL_MM = 3.0
-LMGUIDE_STEPS_PER_MM = (770.0 / 45.0) * (550.0 / 548.0) # ServoLMGuide.h: fábrica 770 PUU / 45 mm; campo 550 mm pedido → 548 mm reales.
-LMGUIDE_PUU_SIGN = -1 # El sentido de trabajo es PUU negativo.
-# Igual a PARAM_LM_MOVE_TOLERANCE_MM (0.10): snap de consignas = tolerancia de llegada.
+LMGUIDE_STEPS_PER_MM = (770.0 / 45.0) * (550.0 / 548.0)
+LMGUIDE_PUU_SIGN = -1
 LMGUIDE_MM_RES = 0.10
 LMGUIDE_PR_RPM_MIN = 400.0
 LMGUIDE_PR_RPM_MAX = 5000.0
@@ -128,7 +115,7 @@ LMGUIDE_DECEL_MS_DEFAULT = 500
 LMGUIDE_RAMP_MS_MIN = 1
 LMGUIDE_RAMP_MS_MAX = 65500
 _ERROR_RESET_STABLE_MS = 200
-FEED_SHAFT_INC_PER_REV = 10000.0 # DSY 6091:01=1, 6091:02=10000 → 0x60FF = RPM * 10000 / 60 (manual PV).
+FEED_SHAFT_INC_PER_REV = 10000.0
 FEED_MAX_RPM = 3000
 FEED_SPEED_SWITCH_MS_DEFAULT = 800
 FEED_SPEED_SWITCH_MS_MAX = 15000
@@ -175,13 +162,9 @@ def _clamp_laser_debounce_ms(value, default: int = FEED_LASER_DEBOUNCE_MS_DEFAUL
 _serial_lock = threading.Lock()
 _motion_write_lock = threading.Lock()
 _motion_serial = None
-# Tras Monitor Serial / Access denied: forzar cierre y reabrir en el próximo envío.
 _MOTION_NEED_REOPEN = False
 _MOTION_LAST_SEND_REASON = ""
-# Último diagnóstico de _check_module_link (Probar / checklist COM).
 _LAST_MODULE_LINK_DIAG: dict = {"module": "", "diag": "", "detail": ""}
-# Presupuesto de prueba Motion (diagnóstico): candado + status + reapertura.
-# La HMI debe usar el mismo valor (+ margen de red) al abortar fetch.
 _MOTION_DIAG_LOCK_WAIT_S = 2.0
 _MOTION_DIAG_STATUS_S = 2.5
 _MOTION_DIAG_REOPEN_STATUS_S = 5.0
@@ -193,7 +176,6 @@ _serial_cfg = {
     "andon": "",
     "prefeeder": "",
     "online": {},
-    # Linux: serial USB estable por módulo (ttyUSB* se revoltea al reiniciar).
     "usb_serial": {
         "motion": "",
         "plc": "",
@@ -202,7 +184,7 @@ _serial_cfg = {
     },
 }
 _listed_ports_cache = {"at": 0.0, "ports": None}
-# Orquestador del ciclo automático (rules.md §4.1–4.8) — app.py coordina Motion + PLC.
+# Orquestador del ciclo automático
 _STATE_LOCK = threading.Lock()
 _CYCLE_SPAWN_LOCK = threading.Lock()
 _CYCLE_WORKER_TLS = threading.local()
@@ -221,9 +203,9 @@ _ROUTINE = {
     "thread": None,
     "stop": threading.Event(),
     "from_lote": False,
-    "soft_stop": False,  # purga_detener: abortar movimiento y volver a espera
+    "soft_stop": False,
 }
-# Interlocks del orquestador (estado lógico tras pasos completados en este ciclo).
+# Interlocks del orquestador
 _CYCLE_LATCH = {
     "holder_encoder_active": False,
     "feed_validated": False,
@@ -232,9 +214,7 @@ _CYCLE_LATCH = {
     "cut_done": False,
     "discharge_done": False,
 }
-# Tras purga automática: la siguiente alimentación de ciclo usa flanco OFF→ON.
 _FEED_EDGE_NEXT = False
-# Espejo de salidas PLC: lo actualiza la reply/push del esclavo, no un status pedido.
 _PLC_MIRROR = {
     "known": False,
     "holder": False,
@@ -251,7 +231,6 @@ _PLC_MIRROR_LOCK = threading.Lock()
 _MOTION_BLOWER_ON = False
 _CYCLE_SET_DATA_ON_HOME = False
 _GRIPPER_HOLDING = False
-# Disponibilidad operativa por lado tras purga (Material ON + Purga_OK).
 _SIDE_READY = {
     "R": True,
     "L": True,
@@ -261,12 +240,11 @@ _SIDE_READY = {
     "purge_ok_L": False,
     "both_empty_lock": False,
 }
-# Latch de proceso: material ausente (GPIO 39/36). Diferir UI si el sano puede terminar.
 _MATERIAL_REC = {
     "defer_finish": False,
     "hold_grippers": False,
     "healthy_already_credited": False,
-    "classifiable": "",  # R|L|RL con pieza inspeccionable
+    "classifiable": "",
 }
 _LOT = {
     "active": False,
@@ -291,9 +269,12 @@ _LOT = {
     "cut_comp_r_mm": 0.0,
     "cut_comp_l_mm": 0.0,
     "length_mm": 0.0,
+    "scrap_mm": 0.0,
+    "work_gap_mm": 0.0,
+    "work_mm": 0.0,
     "gap_mm": 0.0,
     "clearance_mm": 0.0,
-    "cycle_params": {},  # snapshot UI (ms_*, despeje/gap/batch) — Iniciar/Reanudar
+    "cycle_params": {},
     "sides": "R",
     "cycle_sides": "R",
 }
@@ -314,7 +295,7 @@ _OVERLAP = {
     "feed_done": False,
     "holder_error": "",
     "holder_ready": threading.Event(),
-    "feed_after_t": 0.0,  # perf_counter: no disparar feed_stage antes (ms_before_overlap_feed)
+    "feed_after_t": 0.0,
     "feed": None,
     "blower_mm": None,
     "t0": None,
@@ -322,20 +303,19 @@ _OVERLAP = {
     "feed_error_name": "",
     "feed_task_started": False,
     "feed_t0": None,
-    "sides": "",  # lados del ciclo solapado (catch-up puede diferir del actual)
+    "sides": "",
 }
 _OVERLAP_FEED_LOCK = threading.Lock()
 _STEP4_CLOSES = False
-# Experimental: Suelto tras pinzas y ON otra vez antes de la descarga. False = servo siempre ON.
 CYCLE_FEEDER_SOFT_AFTER_GRIP = False
 
 _FEED_PRIME = {
     "ready": False,
-    "feed": None,  # {"R": ..., "L": ...}
+    "feed": None,
     "sides": "",
     "blower_mm": None,
 }
-# Pasos ejecutables en orden (1 = arranque / set_data al Motion).
+# Pasos del ciclo automático
 CYCLE_STEPS = (
     {"id": "1", "label": "Start — inicio del ciclo", "actor": "Maestro"},
     {"id": "2", "label": "Cierra holder & encoder / Envia datos de movimiento.", "actor": "plc"},
@@ -346,11 +326,10 @@ CYCLE_STEPS = (
     {"id": "7", "label": "Se descarga la pieza y se abre los grippers.", "actor": "motion+plc"},
     {"id": "8", "label": "Se despeja el gripper y se va a home.", "actor": "motion"},
 )
-# ── Registro de producción (una línea por operación; no sustituye [Motion]/[PLC]) ──
+# ── Registro de producción ──
 _LOT_SEQ = 0
 _PROD_CADENCE_SAMPLES: list[float] = []
 _PROD_LOG_LOCK = threading.Lock()
-_PROD_CTX = {"piece": 1, "step_id": "1", "t0": 0.0}
 _PROD_STEP_DESC = {
     "0": "Sync config Motion→drives",
     "1": "Configuración inicial",
@@ -468,7 +447,6 @@ def _lot_sides_for_counts(pieces_r: int, pieces_l: int) -> str:
     need_r = pieces_r < tr and _side_ready("R")
     need_l = pieces_l < tl and _side_ready("L")
     if not need_r and not need_l:
-        # Pendiente en lado no listo → esperar (no fabricar excedentes del sano).
         pending_r = pieces_r < tr
         pending_l = pieces_l < tl
         if pending_r or pending_l:
@@ -630,7 +608,6 @@ def _lot_retarget_for_sides(want: str) -> None:
             _LOT["target_r"] = half
             _LOT["target_l"] = half
         else:
-            # Un lado ya pasó la mitad: reparte el remanente empatando.
             tr, tl = pr, pl
             give_r = True
             for _ in range(rem):
@@ -677,8 +654,6 @@ def _prod_actor(step_id: str) -> str:
     return actor.upper()
 
 
-# Vista UI del log de producción (cycle.log). Borrar solo mueve el
-# cursor de vista; el archivo en disco no se trunca.
 _PROD_UI_MAX = 400
 _PROD_UI_LINES: list[str] = []
 _PROD_UI_WRITES = 0
@@ -763,7 +738,6 @@ def _prod_log_op(
     detail: str = "",
     feed: dict | None = None,
 ) -> None:
-    # Solape: no saturar prod log con STEP PARALLEL OK.
     if parallel and status == "OK":
         return
     try:
@@ -773,21 +747,18 @@ def _prod_log_op(
     desc = _PROD_STEP_DESC.get(str(step_id), str(step_id or "?"))
     actor = _prod_actor(step_id)
     flag = status if status not in ("OK",) else "OK"
-    # QTY/R/L van en separadores de lote/pieza; aquí solo el paso.
     line = f"{step_no} | {desc} | {actor} | {duration_s:.3f} s | {flag}"
     if detail and flag in ("ERROR", "WARNING"):
         line += f" | {detail}"
     _prod_write(line)
 
 
-# Cadencia en Gripper OFF; Feed+COMPLETE se escriben al cerrar la pieza (tras STEP 08).
 _PROD_COMPLETE_PENDING: tuple[float, str] | None = None
 
 
 def _prod_log_complete(duration_s: float, kind: str) -> None:
     """kind: FIRST | NORMAL | INTERRUPTED (cadencia en Gripper OFF)."""
     _prod_flush_piece_close_lines()
-    # INTERRUPTED ya se anota en el separador de reanudación; no repetirlo aquí.
     if kind == "INTERRUPTED":
         _prod_write(f"COMPLETE | {duration_s:.3f} s")
     else:
@@ -805,7 +776,6 @@ def _prod_emit_pending_piece_close() -> None:
         _prod_flush_piece_close_lines()
 
 
-# Segmento de pieza en prod log: evita repetir header; al reanudar lleva el error.
 _PROD_PIECE_SEG_KEY: tuple | None = None
 _PROD_LAST_ERROR: str = ""
 
@@ -857,8 +827,6 @@ def _prod_log_error_outcome(outcome: str) -> None:
     label = _PROD_ERROR_OUTCOME_LABEL.get(out, out)
     _prod_write(f"-------- ERROR: {err} | {label}")
     _PROD_LAST_ERROR = ""
-    # Skip & Retry sigue en la misma pieza: no repetir separador R/L.
-    # Abortado cierra el lote: limpiar clave de segmento.
     if out == "abortado":
         _PROD_PIECE_SEG_KEY = None
 
@@ -915,10 +883,8 @@ def _cadence_on_gripper_off() -> None:
         _PROD_CADENCE_SAMPLES.append(dt)
     _PREV_PIECE_END_T = now
     _CADENCE_INTERRUPTED = False
-    # Siguiente intervalo de estimación HMI parte de esta liberación.
     _PIECE_TICK0 = time.time()
     _set_machine_ui(tiempo_ciclo_s=round(_LAST_PIECE_S, 1))
-    # Medir ya; escribir Feed+COMPLETE al cerrar la pieza (tras STEP 08).
     _PROD_COMPLETE_PENDING = (_LAST_PIECE_S, kind)
 
 
@@ -927,7 +893,7 @@ def _prod_log_summary(done: int, total: int, avg_cadence: float) -> None:
     _op_ui_lot_close("Completado")
 
 
-# --- Log de UI del operador (aparte de producción; enlazado por LOTE id) ---
+# --- Log de UI del operador ---
 _OP_UI_LOG_LOCK = threading.Lock()
 _OP_UI_LOT_OPEN = False
 _OP_UI_ACTION_LABELS = {
@@ -1033,11 +999,12 @@ _OP_UI_PARAM_LABELS = {
     "ms_before_overlap_feed": "ms antes feed solape",
     "ms_at_home_end": "ms en home",
     "deposit_batch_size": "Batch depósito",
-    "deposit_stack_gap_mm": "Gap montón mm",
+    "deposit_scrap_mm": "Depósito scrap mm",
+    "deposit_work_gap_mm": "Gap trabajo desde scrap mm",
+    "deposit_stack_gap_mm": "Separación batches mm",
     "gripper_clearance_mm": "Despeje pinzas mm",
 }
 
-# Motion.json / PreFeeder.json: rutas planas → etiqueta HMI.
 _OP_UI_NESTED_PARAM_LABELS = {
     "feed_stage.laser_debounce_ms": "Debounce láser ms",
     "feed_stage.dual_speed_enable": "Doble velocidad feed",
@@ -1128,7 +1095,6 @@ def _op_ui_log_param_changes(changes: list[str]) -> None:
 def _op_ui_values_equal(old_v, new_v) -> bool:
     if old_v == new_v:
         return True
-    # Evita ruido 1 vs 1.0 (sin tratar bool como número).
     if not isinstance(old_v, bool) and not isinstance(new_v, bool):
         try:
             if float(old_v) == float(new_v):
@@ -1193,35 +1159,6 @@ def _op_ui_diff_nested(
     return out
 
 
-def _prod_log_step_context() -> tuple[int, str, float, bool]:
-    """Pieza / paso / duración / paralelo para una línea de producción."""
-    if (
-        _OVERLAP.get("on")
-        and _OVERLAP.get("feed_sent")
-        and not _OVERLAP.get("feed_done")
-    ):
-        piece = int(_LOT["cycles_done"]) + 2
-        step_id = "3"
-        t0 = float(_OVERLAP.get("feed_t0") or time.perf_counter())
-        dt = max(0.0, time.perf_counter() - t0)
-        return piece, step_id, dt, True
-    ctx = _PROD_CTX
-    ctx_step = str(ctx.get("step_id") or "").strip()
-    if _cycle_thread_alive():
-        piece = int(_LOT["cycles_done"]) + 1 if _LOT.get("active") else 1
-        if not ctx_step:
-            with _STATE_LOCK:
-                ctx_step = str(_MACHINE_STATE.get("ciclo_paso_id") or "?")
-        t0 = float(ctx.get("t0") or time.perf_counter())
-        dt = max(0.0, time.perf_counter() - t0)
-        return piece, ctx_step or "?", dt, bool(ctx.get("parallel"))
-    step_id = ctx_step or "?"
-    t0 = float(ctx.get("t0") or time.perf_counter())
-    dt = max(0.0, time.perf_counter() - t0)
-    piece = int(ctx.get("piece") or 1)
-    return piece, step_id, dt, bool(ctx.get("parallel"))
-
-
 def _prod_log_error(code: str, mensaje: str) -> None:
     """Escribe el error al caer; guarda texto para el cierre al reanudar/skip/abort."""
     global _PROD_LAST_ERROR
@@ -1229,7 +1166,6 @@ def _prod_log_error(code: str, mensaje: str) -> None:
     _prod_emit_pending_piece_close()
     if not _PROD_LAST_ERROR:
         return
-    # Mismo instante en cycle.log y operator.log.
     _prod_write(f"-------- ERROR: {_PROD_LAST_ERROR}")
     if _op_ui_should_log() or _OP_UI_LOT_OPEN:
         try:
@@ -1246,23 +1182,22 @@ _DEFAULT_CYCLE_PARAMS = {
     "ms_cutter_on": 50,
     "ms_after_cutter": 100,
     "ms_after_grip_release": 50,
-    # Tras holder listo en solape: espera antes de mandar feed_stage / V1.
     "ms_before_overlap_feed": 50,
     "ms_at_home_end": 50,
-    # Tolerancia de corte: solo referencia visual ±3 mm (no es parámetro de ciclo).
-    "cut_offset_mm": 0.0,  # legado; ya no interviene en el plan de corte
-    "cut_comp_mode": True,  # R/L independientes sobre (base + dual)
-    "cut_comp_dual_mm": 0.0,  # suma al nominal LM Guide antes de R/L
+    "cut_offset_mm": 0.0,
+    "cut_comp_mode": True,
+    "cut_comp_dual_mm": 0.0,
     "cut_comp_r_mm": 0.0,
     "cut_comp_l_mm": 0.0,
     "deposit_batch_size": 50,
+    "deposit_scrap_mm": PURGE_DEPOSIT_MM,
+    "deposit_work_gap_mm": 50.0,
     "deposit_stack_gap_mm": 100.0,
     "deposit_max_travel_mm": LMGUIDE_MAX_TRAVEL_MM,
     "gripper_clearance_mm": 20.0,
     "feed_sides": "R",
 }
 
-# Persistidos en cycle.json junto al ciclo (no son tiempos del orquestador).
 _HMI_CYCLE_EXTRA_KEYS = (
     "cantidad",
     "numero_modelo",
@@ -1272,9 +1207,8 @@ _HMI_CYCLE_EXTRA_KEYS = (
     "app_mode",
 )
 
-# Orden de trabajo cargada desde WorkstationSlots (API). qty es salida, no entrada.
 _WORK_ORDER = {
-    "status": "sin_orden",  # sin_orden | cargada | error | terminada
+    "status": "sin_orden",
     "error": "",
     "item": "",
     "desc": "",
@@ -1287,9 +1221,8 @@ _WORK_ORDER_FETCH_LOCK = threading.Lock()
 _WORK_ORDER_FETCHING = False
 _WORK_ORDER_SEQ = 0
 
-# produccion = orden API; develop = modelo trial editable (qty + longitud).
 _APP_MODE = "produccion"
-_PROD_SNAPSHOT = None  # setup de producción al entrar a develop (restore local, sin API)
+_PROD_SNAPSHOT = None
 TRIAL_MODEL = {
     "item": "TRIAL-TUBE",
     "desc": "Modelo trial (develop)",
@@ -1316,7 +1249,7 @@ _MACHINE_STATE = {
     "modelo_color": None,
     "cantidad": 1,
     "longitud_modelo_mm": None,
-    "compensacion_medicion_mm": 0.0,  # legado; ya no se edita ni interviene en el corte
+    "compensacion_medicion_mm": 0.0,
     "tiempo_ciclo_s": None,
     "tiempo_estimado_s": 0,
     "tiempo_corriendo_s": 0,
@@ -1324,7 +1257,7 @@ _MACHINE_STATE = {
     "rutina_fase": "",
     "rutina_manos": False,
     "post_error_purga": False,
-    "lote_terminado_until": 0.0,  # epoch: banner/Andon "Lote terminado" hasta esta hora
+    "lote_terminado_until": 0.0,
     "recovery": {
         "active": False,
         "step": "",
@@ -1347,29 +1280,14 @@ _MACHINE_STATE = {
         "hw_init_ok": False,
         "aire_ok": False,
         "aire_sample": None,
-        "actuadores_deposit_ok": False,
-        "actuadores_max_ok": False,
-        "actuadores_confirm_deposit": False,
-        "actuadores_confirm_max": False,
-        "actuadores_max_pending": False,
-        "actuadores_mm_l": None,
-        "actuadores_mm_r": None,
         "piezas_cortadas": False,
         "mm_l": None,
         "mm_r": None,
-        "modelo_id": "",
-        # Compat / purga normal desde checklist legado
-        "awaiting_purga": False,
-        "purga_ok": False,
-        "eje_ok": False,
-        "recorrido_ok": False,
-        "alimentador_ok": False,
     },
     "actuators": {
-        "state": "offline",  # offline | initializing | online
+        "state": "offline",
         "stage": "",
     },
-    # Llamada Andon latched (toggle HMI): materialista | jefe | tecnico | ""
     "andon_call": "",
     "andon_buzzer_muted": False,
 }
@@ -1411,7 +1329,6 @@ def _actuators_sync_from_motion_status(status: dict | None) -> bool:
         _actuators_set("online")
         return True
     act = (_MACHINE_STATE.get("actuators") or {})
-    # No pisar la franja mientras Corre Inicializar.
     if str(act.get("state") or "") != "initializing":
         known_off = (
             status.get("feeder_r_servo_on") is False
@@ -1503,7 +1420,6 @@ def _canonical_motion_tune(src):
     if sec_l > pri_l:
         sec_l = pri_l
 
-    # Legado feed_stage.speed_switch_ms → ambos lados si no hay valor por lado.
     sw_legacy = _dig(src, ("feed_stage", "speed_switch_ms"), None)
     sw_r = _clamp_speed_switch_ms(
         _dig(src, ("feeder", "R", "speed_switch_ms"), sw_legacy
@@ -1646,19 +1562,16 @@ def _prefeeder_cfg_signature(side_cfg: dict) -> tuple:
     )
 
 
-# Datos de ciclo en ESP32 (NVS); la app los empuja con set_data / modelo.
-# Tolerancia ±3 mm: solo referencia visual HMI; no viaja en set_data.
 _MOTION_DATA = {
     "target_length_mm": None,
     "modelo_id": "",
     "measure_comp_mm": 0.0,
 }
 
-# Config Motion aplicada a drives (set_tune/set_data). Régimen: órdenes slim.
 _MOTION_CFG = {
-    "ok": False,  # perfiles LM + PV confirmados por set_tune.applied
+    "ok": False,
     "tune_fp": "",
-    "data_fp": "",  # último set_data publicado
+    "data_fp": "",
     "last_sync_s": 0.0,
 }
 
@@ -1723,7 +1636,6 @@ def _motion_tune_flat(tune: dict) -> dict:
         "feed_laser_debounce_ms": fs["laser_debounce_ms"],
         "feed_r_speed_switch_ms": feed["R"]["speed_switch_ms"],
         "feed_l_speed_switch_ms": feed["L"]["speed_switch_ms"],
-        # Corte (PR1) + viaje (PR2) en el mismo set_tune.
         "lm_pr_speed_rpm": lm["pr_speed_rpm"],
         "lm_accel_ms": lm["accel_ms"],
         "lm_decel_ms": lm["decel_ms"],
@@ -1774,7 +1686,6 @@ def _snap_lm_mm(mm) -> float:
         return 0.0
     if not math.isfinite(x):
         return 0.0
-    # round(..., 1) evita ruido binario (1.2000000000000002) en JSON/UI.
     return round(round(x / LMGUIDE_MM_RES) * LMGUIDE_MM_RES, 1)
 
 
@@ -1881,7 +1792,6 @@ def _ensure_cut_paths(cfg: dict | None = None) -> tuple[bool, str]:
     _CUT_PATHS["valid"] = True
     _CUT_PATHS["r_puu"] = r_puu
     _CUT_PATHS["l_puu"] = l_puu
-    # PR CUT no va a prod log: TARGET_MM/PUU ya salen en Feed+Dimensionamiento.
     return True, ""
 
 
@@ -2065,7 +1975,6 @@ def _plan_from_frozen(cfg: dict, sides: str) -> dict:
     elif r_puu == l_puu:
         order = [("R", r_mm, r_puu), ("L", l_mm, l_puu)]
     elif abs(r_puu) < abs(l_puu):
-        # Menor desplazamiento físico desde home, con signo de trabajo -1.
         order = [("R", r_mm, r_puu), ("L", l_mm, l_puu)]
     else:
         order = [("L", l_mm, l_puu), ("R", r_mm, r_puu)]
@@ -2166,14 +2075,6 @@ def _piece_has_cut_progress() -> bool:
     ) in ("done", "uncertain", "started")
 
 
-def _cycle_kind_label() -> str:
-    if _MACHINE_STATE.get("estado_label") == "Pausa" or _CUT_PIECE.get("kind") == "reanudado":
-        return str(_CUT_PIECE.get("kind") or "reanudado")
-    if int(_LOT.get("cycles_done") or 0) <= 0:
-        return "inicial"
-    return "continuo"
-
-
 def _prod_log_cut_side(
     side: str,
     plan: dict,
@@ -2185,7 +2086,6 @@ def _prod_log_cut_side(
     position_ok: bool,
     cut_ok: bool | None,
 ) -> None:
-    # Solo dimensionamiento útil en prod. Fallos van por STEP ERROR; CUT_OK no aporta.
     if cut_ok is not True:
         return
     side_u = str(side or "?").upper()
@@ -2197,7 +2097,6 @@ def _prod_log_cut_side(
         f"TARGET_MM={float(target_mm):.1f} | "
         f"TARGET_PUU={int(target_puu)}"
     )
-    # En lote: se fusiona con Feed del mismo lado al cierre.
     if _prod_defer_feed_logs():
         _PROD_CUT_LINES[side_u] = dim
         return
@@ -2362,7 +2261,6 @@ def _build_cut_plan(length: float, params: dict | None, sides: str) -> dict:
     if sides == "L":
         return single("L", efectivo + comp_l)
 
-    # Ambos lados: compensación de cada lado siempre, aunque sean iguales.
     first_side, second_side = ("R", "L") if comp_r <= comp_l else ("L", "R")
     first_comp = comp_r if first_side == "R" else comp_l
     second_comp = comp_r if second_side == "R" else comp_l
@@ -2396,7 +2294,6 @@ def _cut_mm_of(length: float, params: dict | None = None) -> float:
     return float(plan["last_mm"])
 
 
-# Params de ciclo que el lote congela en Iniciar/Reanudar (no se releen por pieza).
 _CYCLE_LOT_PARAM_KEYS = (
     "ms_holder_enc_stable",
     "ms_after_feed",
@@ -2408,6 +2305,8 @@ _CYCLE_LOT_PARAM_KEYS = (
     "ms_before_overlap_feed",
     "ms_at_home_end",
     "gripper_clearance_mm",
+    "deposit_scrap_mm",
+    "deposit_work_gap_mm",
     "deposit_stack_gap_mm",
     "deposit_batch_size",
 )
@@ -2438,6 +2337,8 @@ def _lot_runtime_params() -> dict:
     out = dict(base)
     out.update(snap)
     out["gripper_clearance_mm"] = float(_LOT.get("clearance_mm") or 0.0)
+    out["deposit_scrap_mm"] = float(_LOT.get("scrap_mm") or 0.0)
+    out["deposit_work_gap_mm"] = float(_LOT.get("work_gap_mm") or 0.0)
     out["deposit_stack_gap_mm"] = float(_LOT.get("gap_mm") or 0.0)
     out["deposit_batch_size"] = int(_LOT.get("batch_size") or 50)
     out["cut_comp_dual_mm"] = float(_LOT.get("cut_comp_dual_mm") or 0.0)
@@ -2469,13 +2370,18 @@ def _apply_lot_ui_params(*, params: dict | None = None, reason: str = "apply") -
     _LOT["stacks"] = plan["stacks"]
     _LOT["deposits_per_tray"] = plan["deposits"]
     _LOT["batch_size"] = plan["batch_size"]
+    _LOT["scrap_mm"] = plan["scrap_mm"]
+    _LOT["work_gap_mm"] = plan["work_gap_mm"]
+    _LOT["work_mm"] = plan["work_mm"]
     _LOT["gap_mm"] = plan["gap_mm"]
     _LOT["clearance_mm"] = plan["clearance_mm"]
     if plan.get("warn"):
         _push_event(str(plan["warn"]), "warn")
     _push_event(
         f"Params UI aplicados ({reason}): despeje {_LOT['clearance_mm']:.1f} mm, "
-        f"gap {_LOT['gap_mm']:.1f} mm, batch {int(_LOT['batch_size'])}."
+        f"scrap {_LOT['scrap_mm']:.1f} mm, "
+        f"trabajo {_LOT['work_mm']:.1f} mm (+{_LOT['work_gap_mm']:.1f}), "
+        f"sep {_LOT['gap_mm']:.1f} mm, batch {int(_LOT['batch_size'])}."
     )
     return True, ""
 
@@ -2568,12 +2474,32 @@ def _clear_of(deposit: float, clearance: float) -> float:
     return deposit + clearance
 
 
-def _stack_count(cut: float, length: float, gap: float, clearance: float, travel: float) -> int:
-    """Montones que caben. 0 = sin tope de carrera."""
+def _scrap_deposit_mm(params: dict | None = None) -> float:
+    """Depósito scrap/purga/checklist: posición fija absoluta (mm)."""
+    src = params if isinstance(params, dict) else _load_cycle_params()
+    return float(_num(src.get("deposit_scrap_mm"), PURGE_DEPOSIT_MM))
+
+
+def _work_deposit_start_mm(length: float, params: dict | None = None) -> float:
+    """Primer batch bueno: scrap fijo + largo de pieza + gap de trabajo."""
+    src = params if isinstance(params, dict) else _load_cycle_params()
+    scrap = _scrap_deposit_mm(src)
+    work_gap = _num(src.get("deposit_work_gap_mm"), 50.0)
+    return scrap + abs(length) + work_gap
+
+
+def _uses_scrap_deposit() -> bool:
+    """Checklist y purga dejan en zona scrap, no en el área de trabajo del lote."""
+    rutina = str(_MACHINE_STATE.get("rutina") or "").strip().lower()
+    return rutina in ("checklist", "purga")
+
+
+def _stack_count(work: float, length: float, gap: float, clearance: float, travel: float) -> int:
+    """Montones de trabajo que caben. 0 = sin tope de carrera."""
     if travel <= 0:
         return 0
     step = abs(length) + gap
-    deposit1 = cut + gap
+    deposit1 = work
     if gap >= 0 and deposit1 >= 0 and step > 0:
         room = travel - abs(clearance) - deposit1
         if room < 0:
@@ -2583,7 +2509,7 @@ def _stack_count(cut: float, length: float, gap: float, clearance: float, travel
         return 1
     n = 0
     while n < 100000:
-        deposit = cut + gap + n * step
+        deposit = work + n * step
         if abs(_clear_of(deposit, clearance)) > travel:
             break
         n += 1
@@ -2595,21 +2521,27 @@ def _tray_plan(length: float, params: dict):
     batch = int(_num(params.get("deposit_batch_size"), 50))
     if batch < 1:
         return None, "El tamaño del batch tiene que ser al menos 1."
+    scrap = _scrap_deposit_mm(params)
+    work_gap = _num(params.get("deposit_work_gap_mm"), 50.0)
+    piece = abs(length)
+    work = scrap + piece + work_gap
     gap = _num(params.get("deposit_stack_gap_mm"), 100.0)
     clearance = abs(_num(params.get("gripper_clearance_mm"), 20.0))
-    # Carrera fija del LM Guide (no se edita por HMI).
     travel = float(LMGUIDE_MAX_TRAVEL_MM)
     cut = _cut_mm_of(length, params)
-    deposit1 = cut + gap
+    deposit1 = work
     clear1 = _clear_of(deposit1, clearance)
     if travel > 0:
         passed = []
         if abs(cut) > travel:
             passed.append(f"corte en {cut:.1f} mm")
+        if abs(scrap) > travel:
+            passed.append(f"scrap fijo en {scrap:.1f} mm")
         if abs(clear1) > travel:
             passed.append(
-                f"primer montón con despeje en {clear1:.1f} mm "
-                f"(depósito {deposit1:.1f} + despeje {clearance:.1f})"
+                f"primer montón de trabajo con despeje en {clear1:.1f} mm "
+                f"(scrap {scrap:.1f} + largo {piece:.1f} + gap {work_gap:.1f} "
+                f"+ despeje {clearance:.1f})"
             )
         if passed:
             return None, (
@@ -2617,17 +2549,17 @@ def _tray_plan(length: float, params: dict):
                 + " y ".join(passed)
                 + "."
             )
-    stacks = _stack_count(cut, length, gap, clearance, travel)
+    stacks = _stack_count(work, length, gap, clearance, travel)
     if travel > 0 and stacks < 1:
         return None, (
             f"No cabe en la carrera del LM Guide ({travel:.0f} mm): "
-            f"primer montón con despeje en {clear1:.1f} mm "
+            f"primer montón de trabajo con despeje en {clear1:.1f} mm "
             f"(depósito {deposit1:.1f} + despeje {clearance:.1f})."
         )
     max_deposit = deposit1
     max_clear = clear1
     if stacks > 0:
-        max_deposit, _ = _deposit_at(cut, length, gap, 1, stacks, stacks)
+        max_deposit, _ = _deposit_at(work, length, gap, 1, stacks, stacks)
         max_clear = _clear_of(max_deposit, clearance)
     warn = ""
     if travel > 0 and stacks > 0:
@@ -2645,6 +2577,9 @@ def _tray_plan(length: float, params: dict):
             )
     return {
         "batch_size": batch,
+        "scrap_mm": scrap,
+        "work_gap_mm": work_gap,
+        "work_mm": work,
         "gap_mm": gap,
         "clearance_mm": clearance,
         "travel_mm": travel,
@@ -2682,20 +2617,33 @@ def _order_cycles(qty, sides: str):
     return n, ""
 
 
-def _deposit_at(cut: float, length: float, gap: float, batch: int, stacks: int, cycle: int):
+def _deposit_at(work: float, length: float, gap: float, batch: int, stacks: int, cycle: int):
+    """Depósito de trabajo: área inicial + n × (largo + separación entre batches)."""
     idx0 = (max(cycle, 1) - 1) // max(batch, 1)
     if stacks:
         idx0 %= stacks
-    deposit = cut + gap + idx0 * (abs(length) + gap)
+    deposit = work + idx0 * (abs(length) + gap)
     return deposit, idx0 + 1
 
 
 def _active_cut_deposit():
     """Corte y depósito del ciclo que va a cortarse. None si no hay longitud."""
+    if _uses_scrap_deposit():
+        params = _lot_runtime_params() if _LOT.get("active") else _load_cycle_params()
+        if _LOT.get("active") and float(_LOT.get("length_mm") or 0.0) > 0:
+            cut = float(_LOT["cut_mm"])
+        else:
+            length = _target_length_mm()
+            if length <= 0:
+                # Purga/checklist sin modelo: igual se puede ir al scrap fijo.
+                return 0.0, _scrap_deposit_mm(params), 1
+            cut = _cut_mm_of(length, params)
+        return cut, _scrap_deposit_mm(params), 1
     if _LOT["active"]:
         cycle = _LOT["cycles_done"] + 1
+        work = float(_LOT.get("work_mm") or 0.0)
         deposit, stack = _deposit_at(
-            _LOT["cut_mm"],
+            work,
             _LOT["length_mm"],
             _LOT["gap_mm"],
             _LOT["batch_size"],
@@ -2708,20 +2656,11 @@ def _active_cut_deposit():
     if length <= 0:
         return None
     cut = _cut_mm_of(length, params)
+    work = _work_deposit_start_mm(length, params)
     gap = _num(params.get("deposit_stack_gap_mm"), 0.0)
     batch = int(_num(params.get("deposit_batch_size"), 50))
-    deposit, stack = _deposit_at(cut, length, gap, max(batch, 1), 0, 1)
+    deposit, stack = _deposit_at(work, length, gap, max(batch, 1), 0, 1)
     return cut, deposit, stack
-
-
-def _lm_cut_and_discharge(params: dict) -> tuple[float, float] | None:
-    """Corte = |L| − 55 mm + offset. Descarga = depósito del primer montón."""
-    length = _target_length_mm()
-    if length <= 0:
-        return None
-    cut = _cut_mm_of(length, params)
-    gap = _num(params.get("deposit_stack_gap_mm"), 0.0)
-    return cut, cut + gap
 
 
 def _checklist_dual_active() -> bool:
@@ -2864,7 +2803,6 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
         puu = _mm_to_puu(body.get("mm"), tune)
         tune["lmguide"]["pos_puu"] = puu
         payload = {"op": "lmguide_move", "puu": puu, "move_id": _next_lm_move_id()}
-        # Manual: for_cut elige cut (PR1) o travel (PR2).
         payload.update(
             _lm_move_exec_fields(
                 tune, for_cut=_parse_bool(body.get("for_cut"), False)
@@ -2907,12 +2845,10 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
     raise ValueError("Orden Motion no reconocida.")
 
 
-# Respaldo Python ante falta de respuesta. El timeout funcional vive en el MCU.
-# Feed: PARAM_FEED_STAGE_LASER_TIMEOUT_MS (4 s). LM: PARAM_LM_MOVE_DONE_TIMEOUT_MS (2 s).
-_MOTION_FEED_TIMEOUT_S = 5.0  # firmware 4 s + margen COM (MCU reporta E033/E034 antes)
+_MOTION_FEED_TIMEOUT_S = 5.0
 _MOTION_FEED_OVERLAP_TIMEOUT_S = 5.0
-_MOTION_LM_MOVE_TIMEOUT_S = 4.0  # firmware 2 s + margen COM
-_MOTION_RELEASE_PART_TIMEOUT_S = 6.0  # tabla 5 s; log real OK a 5.14 s (clear+home)
+_MOTION_LM_MOVE_TIMEOUT_S = 4.0
+_MOTION_RELEASE_PART_TIMEOUT_S = 6.0
 _MOTION_STATUS_TIMEOUT_S = 3.0
 _MOTION_SIMPLE_CMD_TIMEOUT_S = 3.0
 _PLC_CONFIRM_TIMEOUT_S = 4.0
@@ -2923,7 +2859,7 @@ def _reply_wait_s(line: str) -> float:
     if "release_part" in line:
         return _MOTION_RELEASE_PART_TIMEOUT_S
     if "motion_hw_init" in line:
-        return 120.0  # acercamiento viaje + torque (MCU ≤ ~100 s)
+        return 120.0
     if "lmguide_home" in line:
         return 120.0
     if "lmguide_move" in line:
@@ -3031,7 +2967,6 @@ def _serial_port(which: str) -> str:
     return matched or port
 
 
-
 def _close_motion_serial() -> None:
     global _motion_serial, _MOTION_NEED_REOPEN
     with _serial_lock:
@@ -3065,7 +3000,6 @@ def _motion_settle_after_open(ser, budget_s: float = 2.0) -> None:
             if saw_boot and time.time() >= idle_deadline:
                 break
             if not saw_boot and time.time() >= idle_deadline:
-                # Sin ruido de boot: el MCU ya estaba arriba (open sin reset).
                 break
             continue
         idle_deadline = time.time() + 0.2
@@ -3078,7 +3012,6 @@ def _motion_settle_after_open(ser, budget_s: float = 2.0) -> None:
                     "Desconecta y vuelve a conectar el USB de Motion."
                 )
             continue
-        # Flash vacía/corrupta: el bootloader repite invalid header y nunca arranca app.
         if "invalid header" in low or "0xffffffff" in low:
             bad_flash_hits += 1
             if bad_flash_hits >= 4:
@@ -3108,7 +3041,6 @@ def _open_motion_serial_unlocked(port: str):
     for attempt in range(5):
         _invalidate_serial_handle(_motion_serial)
         _motion_serial = None
-        # Liberación del handle en Windows (Access denied si se reabre al instante).
         time.sleep(0.2 + 0.25 * attempt)
         ser = None
         try:
@@ -3124,7 +3056,6 @@ def _open_motion_serial_unlocked(port: str):
             except Exception:
                 pass
             ser.open()
-            # CP210x en Windows puede pulsar líneas al abrir; reafirmar bajo.
             try:
                 ser.dtr = False
                 ser.rts = False
@@ -3137,7 +3068,6 @@ def _open_motion_serial_unlocked(port: str):
             last_exc = exc
             _invalidate_serial_handle(ser)
             _motion_serial = None
-            # Pánico del MCU: reabrir el COM no lo cura.
             if "Guru Meditation" in str(exc):
                 break
     if last_exc is not None:
@@ -3325,7 +3255,6 @@ def _list_com_ports() -> list[dict]:
         if not system_device:
             continue
         usb_serial = str(getattr(port, "serial_number", None) or "").strip()
-        # Nombre corto para operador; by-id solo como alias interno de match.
         device = system_device
         by_id = _linux_by_id_for_device(system_device)
         key = _port_compare_key(device)
@@ -3560,7 +3489,6 @@ def _accept_assigned_port(raw: str, listed: list[dict], previous: str = "") -> s
     if matched:
         return matched
     prev = str(previous or "").strip()
-    # Mismo COM ya asignado pero ausente de la lista → conservar.
     if prev and _port_compare_key(prev) == _port_compare_key(text):
         return prev
     return ""
@@ -3757,9 +3685,6 @@ def _read_lines_until_op(
             seen.add(op)
             if on_line is not None:
                 on_line(msg)
-        # ReleasePart / lmguide_move terminan por su propio ack.
-        # feed_stage del solape se recoge por on_line/poll; no bloquear el
-        # bloque principal (sync solo antes del STEP 04).
         if expect_move_id is not None and want_op == "lmguide_move":
             return _lm_reply_matches(msg, expect_move_id, expect_puu)
         return want_op in seen
@@ -3817,19 +3742,16 @@ _PF_STABILIZE_TIMEOUT_S = 45.0
 _PF_HOLGURA_WAIT_S = 20.0
 _PF_SERIAL_REPLY_S = 6.0
 _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
-# Fallas de campo: en Reset basta clear físico. Estabilizar es de Iniciar/Reanudar.
 _PF_FIELD_FAULTS = frozenset({"E093", "E095", "E096", "E098", "E099", "E100"})
 _PF_CYLINDER_CODES = frozenset({"E093", "E096"})
 _PF_WATCH_LOCK = threading.Lock()
-# Los códigos secundarios no reemplazan el aviso original de la máquina.
-_RESET_SECONDARY_FAULTS: set[str] = set()  # protegido por _STATE_LOCK
+_RESET_SECONDARY_FAULTS: set[str] = set()
 _PF_MANUAL_HOLD = {"L": 0.0, "R": 0.0}
 _PF_MANUAL_HOLD_S = 1.2
 _PF_MANUAL_COMMAND_S = 0.65
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
 _PF_CONTROL_LOCK = threading.RLock()
 _PF_OPERATOR_STOP = False
-# ACK del stop_feed; el latch preventivo no implica paro físico confirmado.
 _PF_OPERATOR_STOP_ACK = False
 _PF_UI_REFRESH_AT = 0.0
 _PLC_VALVES = ("holder", "encoder", "cutter_r", "cutter_l", "gripper")
@@ -3916,7 +3838,6 @@ def _send_plc_serial(lines):
         if op in ("status", "valve"):
             _plc_mirror_apply(msg)
         elif op in ("all_off", "reset") and bool(msg.get("ok", True)):
-            # replyOk no trae GPIO; all_off/reset apagan salidas → espejo a falso.
             _plc_mirror_clear_outputs()
     return {"sent": True, "reason": "", "replies": replies}
 
@@ -3968,7 +3889,6 @@ def _send_andon_serial(lines):
                 _andon_serial = ser
                 opened = True
             ser = _andon_serial
-            # Abrir el COM reinicia el ESP: el mute en RAM se pierde.
             if opened and mute_latched:
                 restore = _compact({"op": "mute_buzzer", "on": True})
                 ser.write((restore + "\n").encode("ascii", "replace"))
@@ -4008,7 +3928,6 @@ def _open_prefeeder_serial_unlocked(port: str):
     for attempt in range(5):
         _invalidate_serial_handle(_prefeeder_serial)
         _prefeeder_serial = None
-        # Liberación del handle en Windows (Access denied si se reabre al instante).
         time.sleep(0.2 + 0.25 * attempt)
         ser = None
         try:
@@ -4046,7 +3965,7 @@ def _send_prefeeder_serial(lines, *, force_reopen: bool = False, deadline: float
             "replies": [],
         }
     try:
-        import serial  # noqa: F401
+        import serial
     except ImportError:
         return {
             "sent": False,
@@ -4085,7 +4004,6 @@ def _send_prefeeder_serial(lines, *, force_reopen: bool = False, deadline: float
                 if expected_op:
                     got = _read_lines_until_op(ser, expected_op, remaining)
                     replies.extend(got)
-                    # Write “pasa” pero el handle está muerto tras Monitor Serial.
                     if not got:
                         _PF_NEED_REOPEN = True
                         _invalidate_serial_handle(_prefeeder_serial)
@@ -4270,7 +4188,6 @@ def _prefeeder_reply_ok(sent: dict, op: str) -> bool:
 
 def _prefeeder_set_feed_lock(locked: bool, *, rearm_side: str = "") -> bool:
     with _PF_CONTROL_LOCK:
-        # La pausa, recuperación y estabilización habituales no anulan el paro dedicado.
         if not locked and _PF_OPERATOR_STOP:
             return False
         data = {"op": "set_feed_lock", "locked": bool(locked)}
@@ -4300,8 +4217,6 @@ def _prefeeder_control_reply(sent: dict, op: str, **expected) -> bool:
 
 
 def _prefeeder_side_in_standby(side: str, status=None) -> bool:
-    # Standby eliminado: vacío/paro manual reportan idle. Se conserva el helper
-    # por llamadas existentes; siempre False.
     return False
 
 
@@ -4411,7 +4326,6 @@ def _prefeeder_operator_stop() -> tuple[bool, str]:
             if final_status is None:
                 final_status = _PF_CACHED_STATUS
         else:
-            # Lectura breve solo para el aviso HMI; no desbloquea ni rearma.
             final_status = _prefeeder_wait_control_status(
                 lambda st: isinstance(st, dict), time.monotonic() + 0.4
             ) or _PF_CACHED_STATUS
@@ -4486,7 +4400,6 @@ def _prefeeder_set_force(
     side = str(side or "").upper()
     if side not in ("L", "R"):
         return False
-    # El maestro anterior ignora renew y dejaría ON enclavado indefinidamente.
     op = "set_force_feed_lease" if on else "set_force_feed"
     payload = {"op": op, "side": side, "on": on}
     if renew:
@@ -4518,7 +4431,6 @@ def _prefeeder_side_idle_ok(block: dict | None, *, accept_standby: bool = False)
     if fault:
         return False
     state = str(block.get("state") or "").strip().lower()
-    # Compat firmware viejo: "standby" se acepta como idle parado.
     if state == "standby":
         return block.get("moving") is False
     return state == "idle"
@@ -4624,7 +4536,6 @@ def _prefeeder_stop_now(sides: str | None = None) -> None:
     if full:
         _prefeeder_set_feed_lock(True)
     else:
-        # Solo el lado malo: el sano puede seguir recuperándose / rearma.
         try:
             _send_prefeeder_serial(
                 [_compact({"op": "stop_feed", "side": targets[0]})],
@@ -4666,21 +4577,21 @@ def _recovery_blank() -> dict:
         "step": "",
         "code": "",
         "mensaje": "",
-        "guide": "",  # instrucciones de paso (cambian); mensaje = fijo
-        "kind": "",  # "" | "material" | "holgura"
-        "side": "",  # lado afectado R|L|RL
-        "origin": "",  # current | overlap
+        "guide": "",
+        "kind": "",
+        "side": "",
+        "origin": "",
         "healthy_side": "",
         "healthy_completed": False,
-        "classifiable": "",  # R|L|RL con pieza a inspeccionar
-        "inspect_R": "",  # "" | good | ng | skip
+        "classifiable": "",
+        "inspect_R": "",
         "inspect_L": "",
-        "selected_sides": "",  # R|L|LR elegidos para Continuar
-        "credit_applied": "",  # legado / resumen
+        "selected_sides": "",
+        "credit_applied": "",
         "busy": False,
         "lm_at_park": False,
-        "grippers_opened": False,  # material: Liberar piezas confirmado
-        "sensors_confirmed": False,  # común: láseres OFF confirmados
+        "grippers_opened": False,
+        "sensors_confirmed": False,
     }
 
 
@@ -4816,7 +4727,6 @@ def _poll_material_events_from_status(mst: dict | None) -> list[str]:
         block = mst.get("enc_" + side)
         if not isinstance(block, dict):
             continue
-        # Un flanco viejo con material de vuelta no es E053/E054.
         if block.get("material_event") is True and block.get("material") is False:
             out.append(side)
     return out
@@ -4945,14 +4855,10 @@ def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     if _SIDE_READY.get("R") or _SIDE_READY.get("L"):
         _SIDE_READY["both_empty_lock"] = False
     if _LOT.get("active") or _lot_resume_pending():
-        # Sin retarget, Ambos dejaba target del otro lado en 0 y el catch-up
-        # seguía en un solo lado hasta Detener + Iniciar de nuevo.
         _lot_retarget_for_sides(want)
         if _cycle_thread_alive():
-            # No cambiar cycle_sides a mitad de pieza (corte/alimentación ya armados).
             nxt = _lot_predict_next_cycle_sides()
             if nxt:
-                # Si el solape aún no disparó FeedStage, replanifica lados.
                 if (
                     _OVERLAP.get("on")
                     and not _OVERLAP.get("feed_sent")
@@ -4999,7 +4905,6 @@ def _sides_block_next_piece() -> bool:
 
 def _valve_allowed_for_ready_sides(valve: str) -> str | None:
     """None = omitir. Puede reducir cutters al lado listo."""
-    # Checklist dual / purga dual: ambos cortadores. Si no, solo lados listos.
     if _MACHINE_STATE.get("rutina") == "checklist" or _purge_uses_both_sides():
         ready = "LR"
     else:
@@ -5115,7 +5020,6 @@ def _material_in_pull_phase() -> bool:
         idx = int(_MACHINE_STATE.get("ciclo_paso_indice") or 0)
     except (TypeError, ValueError):
         idx = 0
-    # Índice 0-based: paso 4 → índice 3.
     return idx >= 3
 
 
@@ -5124,7 +5028,6 @@ def _material_block_next_feed(*, keep_side: str = "") -> None:
     keep = str(keep_side or "").strip().upper()
     if keep in ("R", "L") and _OVERLAP.get("on") and not _OVERLAP.get("feed_done"):
         ov = str(_OVERLAP.get("sides") or "").strip().upper()
-        # Solape solo del sano, o dual → reducir al sano; no matar su recuperación.
         if ov == keep or ov in ("LR", "RL", ""):
             _OVERLAP["sides"] = keep
             return
@@ -5261,7 +5164,6 @@ def _material_apply_inspect_credit(mode: str, side: str = "") -> tuple[bool, str
     pending = _material_inspect_pending(rec)
     side_s = str(side or "").strip().upper()
     if side_s not in ("R", "L"):
-        # Un solo lado pendiente: tomar ese.
         if pending in ("R", "L"):
             side_s = pending
         else:
@@ -5309,7 +5211,6 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
         or _material_compute_classifiable(side)
     )
     _MATERIAL_REC["classifiable"] = clas
-    # Sin pieza fabricada/sujeta: ir directo a seleccionar.
     hold = bool(_MATERIAL_REC.get("hold_grippers") or _gripper_holding())
     if step in ("liberar", "inspeccion", "seleccionar", "auto"):
         if step == "auto":
@@ -5402,7 +5303,6 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
 
     code = _material_code_for_side(side_m)
     msg = error_codes.format_message(code)
-    # Primero el lado sano: no matar su solape ni su PreFeeder.
     if healthy and _LOT.get("active"):
         _LOT["cycle_sides"] = healthy
     _material_block_next_feed(keep_side=healthy)
@@ -5446,7 +5346,6 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
             )
         return
 
-    # Terminar pieza sana y/o completar Pull (dimensionamiento) antes de la UI.
     if healthy or _material_in_pull_phase():
         _MATERIAL_REC["defer_finish"] = True
         _MATERIAL_REC["hold_grippers"] = bool(
@@ -5556,7 +5455,6 @@ def _material_after_overlap_piece() -> None:
     _MATERIAL_REC["defer_finish"] = False
     _MATERIAL_REC["hold_grippers"] = False
     _MATERIAL_REC["healthy_already_credited"] = True
-    # Solape N+1: no hay pieza nueva fabricada que clasificar.
     _MATERIAL_REC["classifiable"] = ""
     _recovery_set(healthy_completed=True, origin="overlap", classifiable="")
     _material_enter_ui(step="seleccionar", healthy_completed=True)
@@ -5637,7 +5535,6 @@ def _prefeeder_maybe_clear_idle_error() -> None:
         codes = set(error_codes.codes_from_text(probe) or [])
         if not codes and probe:
             codes.add(probe.upper())
-        # Solo auto-limpia fallas de cilindro; holgura/tensión siguen Reset.
         if not codes or not codes <= _PF_CYLINDER_CODES:
             return
         _MACHINE_STATE["ciclo_error"] = ""
@@ -5653,7 +5550,6 @@ def _prefeeder_maybe_clear_idle_error() -> None:
 def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
     if not sig:
         return
-    # Relleno manual (force_feed): no enclavar HMI por cilindro abierto a propósito.
     if set(sig) <= _PF_CYLINDER_CODES:
         with _PF_MANUAL_HOLD_LOCK:
             if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
@@ -5662,7 +5558,6 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
     with _STATE_LOCK:
         existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
         in_error = _MACHINE_STATE.get("estado") == "error"
-        # Ya enclavado: no re-disparar el mismo evento.
         if existing or in_error:
             _RESET_SECONDARY_FAULTS.update(sig)
             if not in_error and existing:
@@ -5674,7 +5569,6 @@ def _prefeeder_raise_fault(sig: tuple[str, ...]) -> None:
             or _MACHINE_STATE.get("estado") == "running"
             or bool(_MACHINE_STATE.get("rutina"))
         )
-    # Bloquear alimentación al fallar (también en idle).
     if _prefeeder_required():
         _prefeeder_stop_now()
     if active:
@@ -5719,7 +5613,6 @@ def _prefeeder_drain_pf_fault_lines() -> None:
 
 def _prefeeder_watch_once() -> None:
     global _pf_last_fault_sig, _PF_ERROR_LATCH
-    # Un solo hilo a la vez: evita doble evento (watch loop + /api/state).
     if not _PF_WATCH_LOCK.acquire(blocking=False):
         return
     try:
@@ -5749,14 +5642,12 @@ def _prefeeder_watch_once() -> None:
                     _prefeeder_maybe_clear_idle_error()
             _pf_last_fault_sig = sig
         elif sig and not in_error and not had_code and not rec_active:
-            # Fault vigente sin error de máquina (p. ej. limpiaron UI a mano).
             _PF_ERROR_LATCH = True
             _prefeeder_raise_fault(sig)
         elif (
             not sig
             and (in_error or had_code or (rec_active and rec_code))
         ):
-            # Falla física ya no reportada: limpia idle (cilindro) si aplica.
             _prefeeder_maybe_clear_idle_error()
     finally:
         _PF_WATCH_LOCK.release()
@@ -5769,7 +5660,6 @@ def _prefeeder_watch_loop() -> None:
                 _prefeeder_watch_once()
         except Exception:
             pass
-        # Límite/fallas de campo: poll rápido (la parada local es en el ESP).
         time.sleep(0.2)
 
 
@@ -5806,13 +5696,11 @@ def _prefeeder_stabilize_and_lock() -> tuple[bool, str]:
             _prefeeder_set_feed_lock(True)
             _, msg = _machine_fault_message(sig)
             return False, msg
-        # No usar solo stable del maestro: con un solo feed_side exige L+R.
         if _prefeeder_sides_online(st) and not _prefeeder_fault_codes_active(st):
             can_lock = True
             break
         time.sleep(0.3)
     _prefeeder_set_feed_lock(True)
-    # Tras bloquear, confirmar idle/ready en los lados activos.
     ready_deadline = time.time() + 8.0
     st = None
     while time.time() < ready_deadline:
@@ -6107,7 +5995,6 @@ def _plc_status_from_replies(replies):
             continue
         if msg.get("op") == "status":
             return msg
-        # valve ack ya trae GPIO/fallas: sirve como status para la UI.
         if msg.get("op") == "valve" and "holder" in msg:
             return msg
     return None
@@ -6172,7 +6059,6 @@ def _status_module(replies) -> str:
         if "feeder_r_ready" in msg or "lm_servo_on" in msg or "enc_r" in msg:
             return "motion"
     return ""
-
 
 
 def _motion_replies_look_like_bad_flash(replies) -> bool:
@@ -6244,7 +6130,6 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
             )
             return False, silent
 
-        # Ciclo/arranque: hasta 90 s (init CAN). Probar en UI: presupuesto corto.
         if status_timeout_s is None:
             sent = _send_motion_serial(
                 ['{"op":"status"}'],
@@ -6254,7 +6139,6 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
         else:
             budget = max(1.0, float(status_timeout_s))
             owner = _motion_owner_busy()
-            # Diagnóstico de solo lectura: terminar si hay ciclo/rutina (no cancelarlo).
             if owner:
                 _LAST_MODULE_LINK_DIAG.update(diag="busy", detail=owner)
                 return False, silent
@@ -6287,12 +6171,9 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
                 )
                 return False, wrong
 
-            # Abrió/candado libre pero sin status válido: un reintento con reapertura
-            # solo con máquina inactiva (ya comprobado arriba).
             if not sent.get("sent"):
                 reason = str(sent.get("reason") or _MOTION_LAST_SEND_REASON or "")
                 diag = _motion_link_classify_open_fail(reason)
-                # Ausente/ocupado duro: no reabrir.
                 if diag in ("absent", "busy"):
                     _LAST_MODULE_LINK_DIAG.update(
                         diag=diag,
@@ -6365,7 +6246,6 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
         if not _serial_port("prefeeder"):
             _LAST_MODULE_LINK_DIAG.update(diag="missing_port", detail="")
             return False, missing_port
-        # Maestro por COM + lados activos por WiFi. Probar Online ≠ solo serial.
         st = _prefeeder_refresh_cache()
         if not st:
             _LAST_MODULE_LINK_DIAG.update(diag="timeout", detail="")
@@ -6531,7 +6411,6 @@ def _plc_active_errors(status: dict | None) -> list[dict]:
     return items
 
 
-
 def _send_motion_serial(
     lines,
     line_timeout_s=None,
@@ -6551,7 +6430,7 @@ def _send_motion_serial(
             "replies": [],
         }
     try:
-        import serial  # noqa: F401
+        import serial
     except ImportError:
         return {
             "sent": False,
@@ -6625,8 +6504,6 @@ def _send_motion_serial(
                     expect_puu=expect_puu,
                 )
                 replies.extend(got)
-                # status mudo ⇒ handle zombie (Monitor Serial / USB). No marcar
-                # reopen en timeouts largos del ciclo (feed/LM) con reply de error.
                 if expected_op == "status" and _status_module(got) != "motion":
                     _MOTION_NEED_REOPEN = True
                     _invalidate_serial_handle(_motion_serial)
@@ -6638,7 +6515,6 @@ def _send_motion_serial(
                     if trace_motion:
                         print(f"[Motion RX] {reply}", flush=True)
     except Exception as exc:
-        # Tras Monitor Serial / USB, el handle puede quedar abierto pero muerto.
         try:
             _invalidate_serial_handle(_motion_serial)
         except Exception:
@@ -6663,7 +6539,7 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
             "replies": [],
         }
     try:
-        import serial  # noqa: F401
+        import serial
     except ImportError:
         return {
             "sent": False,
@@ -6759,7 +6635,6 @@ def _deep_merge_motion_tune(base: dict, patch: dict) -> None:
             base[key] = val
 
 
-# Colores de presentación HMI (API inprocess + catálogo). Nombre → hex.
 _BOM_COLOR_HEX = {
     "BLACK": "#343C49",
     "GRAY": "#627985",
@@ -6823,7 +6698,6 @@ def _normalize_modelo_entry(raw) -> dict | None:
         longitud_mm = float(longitud) if longitud is not None else None
     except (TypeError, ValueError):
         longitud_mm = None
-    # Campo visual. No se usa como ID del sensor ni viaja a Motion.
     color_name, color_hex = _resolve_bom_color(raw.get("color"))
     qty = raw.get("qty")
     try:
@@ -6855,7 +6729,6 @@ def _work_order_public() -> dict:
     if status not in _WORK_ORDER_STATUS_LABEL:
         status = "sin_orden"
     develop = _is_develop()
-    # Bloquea setup con orden activa o mientras el aviso conserva los datos.
     qty_locked = (not develop) and status in ("cargada", "terminada")
     label = "Develop / trial" if develop else _WORK_ORDER_STATUS_LABEL[status]
     return {
@@ -7014,7 +6887,6 @@ def _set_app_mode(mode: str) -> tuple[bool, str]:
                 _PROD_SNAPSHOT = None
                 return False, err
             _APP_MODE = "develop"
-            # Trial en pantalla; la orden de producción queda en el snapshot.
             _work_order_clear_fields()
             _WORK_ORDER["status"] = "sin_orden"
             _WORK_ORDER["error"] = ""
@@ -7308,7 +7180,6 @@ def _gross_read_tail_lines(path: Path, limit: int, *, chunk: int = 8192) -> list
         return []
     if size <= 0:
         return []
-    # Archivo chico: lectura directa.
     if size <= chunk * 4:
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -7328,7 +7199,6 @@ def _gross_read_tail_lines(path: Path, limit: int, *, chunk: int = 8192) -> list
         return []
     text = bytes(buf).decode("utf-8", errors="replace")
     lines = text.splitlines()
-    # Si el archivo no terminaba en \\n, la última línea igual cuenta.
     return lines[-want:]
 
 
@@ -7357,7 +7227,6 @@ def _gross_parse_line(line: str) -> dict | None:
         elif upper.startswith("QTY "):
             qty = token[4:].strip()
         elif upper.startswith("SEC "):
-            # Formato legacy: solo segundos numéricos.
             try:
                 tiempo = _gross_format_duration(int(float(token[4:].strip())))
             except (TypeError, ValueError):
@@ -7380,7 +7249,7 @@ def _gross_parse_line(line: str) -> dict | None:
         ),
         "tiempo": tiempo,
         "ct": ct,
-        "minutos": tiempo,  # compat UI anterior
+        "minutos": tiempo,
     }
 
 
@@ -7433,7 +7302,6 @@ def _gross_time_close(*, produced: int | None = None) -> None:
         sec = max(0, int((when - opened).total_seconds()))
     except (TypeError, ValueError):
         pass
-    # Misma base que SUMMARY del cycle.log: solo cadencias NORMAL.
     avg_ct = (
         sum(_PROD_CADENCE_SAMPLES) / len(_PROD_CADENCE_SAMPLES)
         if _PROD_CADENCE_SAMPLES
@@ -7562,16 +7430,26 @@ def _load_cycle_params():
         for key in _HMI_CYCLE_EXTRA_KEYS:
             if key in raw:
                 params[key] = raw[key]
-    # Carrera del LM Guide: fuente única (no se edita por HMI ni por cycle.json viejo).
+        # Migración: scrap fijo absoluto; trabajo = scrap + gap.
+        if "deposit_scrap_mm" not in raw and "deposit_scrap_gap_mm" in raw:
+            params["deposit_scrap_mm"] = _num(
+                raw.get("deposit_scrap_gap_mm"), PURGE_DEPOSIT_MM
+            )
+        if "deposit_work_gap_mm" not in raw and "deposit_work_mm" in raw:
+            old_work = _num(raw.get("deposit_work_mm"), 0.0)
+            scrap = _num(params.get("deposit_scrap_mm"), PURGE_DEPOSIT_MM)
+            # Si el valor viejo era absoluto y queda después del scrap, conviértelo a gap.
+            if old_work > scrap:
+                params["deposit_work_gap_mm"] = old_work - scrap
     params["deposit_max_travel_mm"] = float(LMGUIDE_MAX_TRAVEL_MM)
-    # Legado: duración de blower / before_cut HMI (ya no se usan).
-    # Tolerancia ±3 mm: solo referencia visual; no es parámetro de ciclo.
     params.pop("blower_ms_per_mm", None)
     params.pop("blower_ms_min", None)
     params.pop("ms_blower_delay", None)
     params.pop("tolerance_mm", None)
     params.pop("holder_before_cut", None)
     params.pop("encoder_before_cut", None)
+    params.pop("deposit_scrap_gap_mm", None)
+    params.pop("deposit_work_mm", None)
     return params
 
 
@@ -7628,11 +7506,9 @@ def _hydrate_hmi_from_cycle() -> None:
     _MACHINE_STATE["compensacion_medicion_mm"] = 0.0
     _MOTION_DATA["measure_comp_mm"] = 0.0
     if _is_develop():
-        # Develop: trial al arrancar (rápido, sin API).
         with _CYCLE_SPAWN_LOCK:
             _apply_trial_model_locked()
         return
-    # Producción: sin orden al arrancar. La API se consulta al pulsar Actualizar.
     _apply_modelo_selection("", None)
     _MACHINE_STATE["cantidad"] = 1
     _work_order_clear_fields()
@@ -7671,7 +7547,6 @@ def _lot_progress_pct(step_index: int | None = None) -> int:
     if (_LOT.get("active") or _LOT.get("tray_wait")) and step_index is not None:
         n = len(CYCLE_STEPS)
         if n > 0:
-            # Aporta la fracción del ciclo actual según lados en curso.
             credit_n = len(_lot_credit_sides_now())
             frac = min(1.0, max(0.0, float(step_index) / float(n))) * max(credit_n, 1)
     return int(round(min(100, max(0, ((done + frac) / total) * 100))))
@@ -7684,7 +7559,6 @@ def _push_event(texto: str, tipo: str = "info") -> None:
 
 
 _ANDON_CALLS = frozenset({"materialista", "jefe", "tecnico"})
-# Misma ventana que Andon.ino PARAM_TERMINADO_BUZZ_MS (verde parpadeante + buzzer).
 _ANDON_TERMINADO_S = 10.0
 
 
@@ -7729,15 +7603,12 @@ def _andon_desired(machine: dict) -> str:
     rec = machine.get("recovery") if isinstance(machine.get("recovery"), dict) else {}
     recovery_open = bool(rec.get("active")) or bool(machine.get("post_error_purga"))
 
-    # Todo error de ciclo / recuperación: rojo + buzzer (incluye E033/E034).
     if code or machine.get("estado") == "error" or recovery_open:
         return "error"
     if call in _ANDON_CALLS:
         return call
-    # Lote terminado: verde parpadeante ~10 s; luego simple (torreta apagada).
     if _lote_terminado_active(machine):
         return "terminado"
-    # Solo verde fijo con ciclo en marcha. En pausa torreta apagada.
     if machine.get("estado") == "running":
         return "trabajando"
     return "simple"
@@ -7756,8 +7627,6 @@ def _andon_publish_from_state() -> None:
     with _STATE_LOCK:
         mute_latched = bool(_MACHINE_STATE.get("andon_buzzer_muted"))
     lines = [_compact({"op": "set_state", "state": desired})]
-    # El latch del maestro manda. Si el MCU soltó el mute al cambiar de estado
-    # (firmware viejo o reset), se vuelve a silenciar en la misma orden.
     if mute_latched:
         lines.append(_compact({"op": "mute_buzzer", "on": True}))
     sent = _send_andon_serial(lines)
@@ -7791,7 +7660,6 @@ def _andon_call_toggle(name: str) -> str:
         cur = str(_MACHINE_STATE.get("andon_call") or "")
         nxt = "" if cur == name else name
         _MACHINE_STATE["andon_call"] = nxt
-    # Fuerza reenvío aunque el estado torre coincida con un intento fallido previo.
     global _andon_state_sent, _andon_attempted
     with _andon_serial_lock:
         _andon_state_sent = ""
@@ -7833,12 +7701,10 @@ def _public_machine_state() -> dict:
     if _clear_lote_terminado_banner_if_due():
         _andon_publish_from_state()
     estimado_s, corriendo_s = _lot_times_now()
-    # Fuera de _STATE_LOCK: evita anidar con _PROD_LOG_LOCK.
     prod_lines, prod_rev = _prod_ui_snapshot()
     with _STATE_LOCK:
         state = dict(_MACHINE_STATE)
         state["checklist"] = dict(_MACHINE_STATE.get("checklist") or {})
-        # Panel operador: vista de cycle.log.
         state["prod_log"] = prod_lines
         state["prod_log_rev"] = prod_rev
         state["ciclo_feed"] = dict(_MACHINE_STATE.get("ciclo_feed") or {})
@@ -7858,7 +7724,6 @@ def _public_machine_state() -> dict:
         state["side_ready_mask"] = ready_mask
         state["both_empty_lock"] = bool(_SIDE_READY.get("both_empty_lock"))
         state["poco_material"] = ready_mask in ("R", "L")
-        # Aviso ámbar: lado que está produciendo (ciclo actual o máscara lista).
         single_side = ""
         if ready_mask in ("R", "L"):
             cyc = str(
@@ -7869,7 +7734,6 @@ def _public_machine_state() -> dict:
             else:
                 single_side = ready_mask
         state["single_side_active"] = single_side
-        # Catch-up: pedido Ambos pero ciclo solo R o L (ambos listos).
         catchup = _lot_catchup_side()
         state["catchup_side"] = catchup
         state["catchup_notice"] = _lot_catchup_notice(catchup) if catchup else ""
@@ -7915,7 +7779,6 @@ def _public_machine_state() -> dict:
         comps = _cut_comp_params_of(params)
         state["feed_sides"] = _feed_sides_of(params)
         state["checklist_dual"] = _checklist_dual_active()
-        # Purga: lados que deben tener láser ON para habilitar Continuar.
         if state.get("rutina") == "purga":
             state["purga_sides"] = _purga_sides_mask()
         else:
@@ -7952,16 +7815,13 @@ def _public_machine_state() -> dict:
     state["checklist_meta"] = {
         "holgura_ref": CHECKLIST_HOLGURA_REF,
         "holgura_limit_cm": CHECKLIST_HOLGURA_LIMIT_CM,
-        "max_travel_mm": _checklist_max_travel_mm(),
-        "act_ideal_mm": CHECKLIST_ACT_IDEAL_MM,
-        "act_tol_mm": CHECKLIST_ACT_TOL_MM,
         "piezas_mm": CHECKLIST_PIEZAS_MM,
         "piezas_tol_mm": CHECKLIST_PIEZAS_TOL_MM,
         "max_cycles": CHECKLIST_MAX_CYCLES,
-        "pasos": 7,
+        "pasos": 6,
     }
     state["mantenimiento_log"] = _mant_log_read()
-    state["error_history"] = _error_hist_read()  # desde Logs/operator.log
+    state["error_history"] = _error_hist_read()
     state["error_counts"] = _error_counts_read()
     state["prefeeder"] = _prefeeder_public_summary()
     state["plc_outputs"] = _plc_mirror_public()
@@ -8036,7 +7896,6 @@ def _cycle_error_active() -> bool:
         en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
     if not has_err:
         return False
-    # Idle con fallo de módulo (sin lote) no debe abortar envíos ajenos al ciclo.
     return en_curso or bool(_LOT.get("active") or _LOT.get("tray_wait")) or _cycle_thread_alive()
 
 
@@ -8063,11 +7922,9 @@ def _lot_times_now() -> tuple[float | None, float]:
     lote_vivo = bool(_LOT.get("active") or _LOT.get("tray_wait"))
     corriendo = 0.0
     if lote_vivo and _LOT_T0 is not None:
-        # Reloj del lote completo (no se reinicia por pieza).
         corriendo = max(0.0, now - _LOT_T0)
     elif en_curso:
         if estado in ("paused", "error"):
-            # Congelado en pausa/error; no sigue sumando.
             if _PIECE_TICK0 is not None and frozen <= 0:
                 corriendo = max(0.0, now - _PIECE_TICK0)
             else:
@@ -8080,7 +7937,6 @@ def _lot_times_now() -> tuple[float | None, float]:
         qty = int(_LOT.get("qty_total") or 0)
         need_r = max(0, int(_LOT.get("target_r") or 0) - int(_LOT.get("pieces_r") or 0))
         need_l = max(0, int(_LOT.get("target_l") or 0) - int(_LOT.get("pieces_l") or 0))
-        # Piezas faltantes del pedido; Ambos: ciclo 3.8 s → 1.9 s/pieza.
         remaining_pcs = max(0, qty - done) if qty > 0 else (need_r + need_l)
         if remaining_pcs <= 0 or (need_r <= 0 and need_l <= 0):
             estimado = 0.0
@@ -8104,7 +7960,6 @@ def _cycle_worker_is_current(gen: int) -> bool:
 def _cycle_should_abort() -> bool:
     if _cycle_should_stop() or _cycle_error_active():
         return True
-    # Hilo de ciclo (o auxiliar) marcado con gen: si ya no es el oficial, abortar.
     my_gen = getattr(_CYCLE_WORKER_TLS, "gen", None)
     if my_gen is not None and not _cycle_worker_is_current(my_gen):
         return True
@@ -8283,7 +8138,6 @@ def _lmguide_alarm_reset_now() -> tuple[bool, str]:
 
 def _serial_reply_ok(sent: dict, op: str, fallback: str) -> bool:
     """True si hubo envío y la última respuesta JSON con ese op tiene ok (por defecto True)."""
-    # Si el ciclo ya fue pausado por otro hilo, no reportar falso E043 de COM.
     if _cycle_error_active():
         return False
     if not sent.get("sent"):
@@ -8323,7 +8177,6 @@ def _serial_reply_ok(sent: dict, op: str, fallback: str) -> bool:
                     _cycle_fail(fallback)
                 return False
             return True
-    # Espera cortada por Stop/error: no confundir con COM mudo.
     if _cycle_should_abort():
         return False
     _cycle_fail(fallback)
@@ -8357,8 +8210,6 @@ def _motion_ready_for_cycle() -> tuple[bool, str]:
     if status.get("feeder_r_ready") is not True or status.get("feeder_l_ready") is not True:
         return False, error_codes.format_message("E032")
     _actuators_sync_from_motion_status(status)
-    # Si el LM Guide no está en home, _run_one_piece lo manda a PUU 0 al arranque
-    # fresco y continúa; no se bloquea Start por posición.
     return True, ""
 
 
@@ -8403,7 +8254,6 @@ def _cycle_enter_step(step_id: str, step_index: int) -> None:
         keep_error = bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
         err_estado = _MACHINE_STATE.get("estado") == "error"
     if keep_error:
-        # No pisar el estado de error: la secuencia queda pausada hasta Reset.
         _set_machine_ui(
             step_id=step_id,
             step_index=step_index,
@@ -8431,7 +8281,6 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
         had_code = bool(existing_code)
         was_en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
         need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
-        # Error ya latched: no re-disparar (protege contra hilos concurrentes).
         if had_code:
             _RESET_SECONDARY_FAULTS.update(error_codes.codes_from_text(msg) or [code])
             if not in_error:
@@ -8445,7 +8294,6 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
             freeze_s = None
             if keep_lot and _PIECE_TICK0 is not None:
                 freeze_s = round(max(0.0, time.time() - _PIECE_TICK0), 1)
-            # E047: reset de drive sin purga obligatoria (estilo comunicación).
             _MACHINE_STATE["post_error_purga"] = str(code).strip().upper() != "E047"
             _MACHINE_STATE["estado"] = "error"
             _MACHINE_STATE["estado_label"] = "Error"
@@ -8477,7 +8325,6 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
         except Exception:
             pass
     else:
-        # Misma fuente que Mtto: operator.log (también fuera de lote activo).
         try:
             _op_ui_write(f"ERROR: {msg}")
         except Exception:
@@ -8514,13 +8361,12 @@ def _cycle_latch_after_completed_index(completed_idx: int) -> None:
     if completed_idx >= 2:
         _CYCLE_LATCH["feed_validated"] = True
     if completed_idx >= 3:
-        # Paso 4: pinzas ON; holder/encoder OFF (antes de jalar).
+        # Paso 4: pinzas ON
         _CYCLE_LATCH["holder_encoder_active"] = False
         _CYCLE_LATCH["gripper_active"] = True
     if completed_idx >= 4:
         _CYCLE_LATCH["lm_at_cut"] = True
     if completed_idx >= 5:
-        # Antes del corte: holder ON / encoder OFF (latch de etapa, no ambos ON).
         _CYCLE_LATCH["holder_encoder_active"] = True
         _CYCLE_LATCH["cut_done"] = True
     if completed_idx >= 6:
@@ -8536,7 +8382,6 @@ def _cycle_assert_preconditions(step_index: int) -> bool:
         if not _CYCLE_LATCH["holder_encoder_active"]:
             _cycle_fail("E001")
             return False
-        # Alimentar siempre con holder+encoder cerrados.
         ok_hw, code = _plc_mirror_check({"holder": True, "encoder": True})
         if not ok_hw:
             if code:
@@ -8549,7 +8394,7 @@ def _cycle_assert_preconditions(step_index: int) -> bool:
             return False
 
     if step_id == "5":
-        # Paso 4: pinzas ON + holder/encoder OFF (antes de jalar).
+        # Paso 4: pinzas ON / holder+encoder OFF
         if not _CYCLE_LATCH["gripper_active"]:
             _cycle_fail("E003")
             return False
@@ -8584,61 +8429,118 @@ def _cycle_latch_mark_step_done(step_index: int) -> None:
 
 
 _LASER_LOG_PENDING: list[str] = []
-# Cierre de pieza en lote: Feed + CYCLE CUT_OK por lado (R luego L) antes de COMPLETE/ERROR.
-_PROD_FEED_LINES: list[tuple[str, str]] = []  # (side, line)
-_PROD_CUT_LINES: dict[str, str] = {}  # side -> CYCLE CUT_OK
+# Cierre de pieza en lote: un Feed por lado y pieza (FIFO; el solape queda para la siguiente).
+_PROD_FEED_QUEUE: dict[str, list[str]] = {"R": [], "L": []}
+_PROD_CUT_LINES: dict[str, str] = {}
+# Lados ya encolados en la ronda de feed actual (evita hueco y duplicado FIFO).
+_PROD_FEED_SIDES_ROUND: set[str] = set()
+
+
+def _prod_begin_feed_log_round() -> None:
+    """Nueva ronda de Feed: limpia marcas de lados ya registrados."""
+    _PROD_FEED_SIDES_ROUND.clear()
 
 
 def _prod_clear_piece_close_buffers() -> None:
     global _PROD_COMPLETE_PENDING
-    _PROD_FEED_LINES.clear()
+    _PROD_FEED_QUEUE["R"].clear()
+    _PROD_FEED_QUEUE["L"].clear()
     _PROD_CUT_LINES.clear()
+    _PROD_FEED_SIDES_ROUND.clear()
     _PROD_COMPLETE_PENDING = None
 
 
+def _format_feed_stage_side_line(side: str, block) -> str | None:
+    """Línea Feed legible desde bloque R/L de feed_stage o _PIECE_FEED."""
+    if not isinstance(block, dict):
+        return None
+    side_u = str(side or "?").upper()
+    enc_delta = block.get("enc_delta")
+    servo_delta = block.get("servo_delta")
+    laser_on = block.get("laser") is True
+    enc_txt = (
+        f"OM Δ={int(enc_delta)}"
+        if isinstance(enc_delta, (int, float))
+        else "OM n/d"
+    )
+    servo_txt = (
+        f"servo Δ={int(servo_delta)}"
+        if isinstance(servo_delta, (int, float))
+        else "servo n/d"
+    )
+    deltas = f"{enc_txt} | {servo_txt}"
+    moved = (
+        isinstance(enc_delta, (int, float)) and int(enc_delta) != 0
+    ) or (isinstance(servo_delta, (int, float)) and int(servo_delta) != 0)
+    if laser_on and not moved:
+        return f"Feed {side_u}: láser ya ON (sin mover) | {deltas}"
+    if laser_on and moved:
+        return f"Feed {side_u}: láser ON → paro motor | {deltas}"
+    return f"Feed {side_u}: láser sin paro | {deltas}"
+
+
+def _prod_ensure_feed_lines_from_stage(feed: dict | None, sides: str | None = None) -> None:
+    """Rellena cola cycle.log si faltó laser_log de algún lado activo."""
+    if not _prod_defer_feed_logs():
+        return
+    for side in _active_feed_sides(sides):
+        if side in _PROD_FEED_SIDES_ROUND:
+            continue
+        label = _format_feed_stage_side_line(side, (feed or {}).get(side))
+        if not label:
+            continue
+        _PROD_FEED_SIDES_ROUND.add(side)
+        _prod_enqueue_feed_line(side, label)
+        _push_event(label)
+
+
 def _prod_flush_piece_close_lines() -> None:
-    """Por lado: Feed + Dimensionamiento en una línea (R luego L)."""
-    feeds = list(_PROD_FEED_LINES)
-    _PROD_FEED_LINES.clear()
+    """Una línea por lado: Feed de esa pieza + Dimensionamiento (R luego L)."""
     cuts = dict(_PROD_CUT_LINES)
     _PROD_CUT_LINES.clear()
-    if not feeds and not cuts:
+    if not cuts and not _PROD_FEED_QUEUE["R"] and not _PROD_FEED_QUEUE["L"]:
         return
-    feed_by_side: dict[str, list[str]] = {"R": [], "L": []}
-    other: list[str] = []
-    for side, line in feeds:
-        side_u = str(side or "").upper()
-        if side_u in feed_by_side:
-            feed_by_side[side_u].append(line)
-        else:
-            other.append(line)
     for side in ("R", "L"):
-        side_feeds = feed_by_side[side]
         dim = cuts.pop(side, None)
-        if side_feeds:
-            for i, feed in enumerate(side_feeds):
-                last = i == len(side_feeds) - 1
-                if last and dim:
-                    _prod_write(f"{feed} /// Dimensionamiento: {dim}")
-                    dim = None
-                else:
-                    _prod_write(feed)
-        if dim:
+        queue = _PROD_FEED_QUEUE.get(side) or []
+        feed = queue.pop(0) if queue else None
+        if not feed and dim:
+            piece_block = (
+                _PIECE_FEED.get(side) if isinstance(_PIECE_FEED, dict) else None
+            )
+            feed = _format_feed_stage_side_line(side, piece_block)
+        if feed and dim:
+            _prod_write(f"{feed} /// Dimensionamiento: {dim}")
+        elif feed:
+            _prod_write(feed)
+        elif dim:
             _prod_write(f"Feed {side}: /// Dimensionamiento: {dim}")
-    for line in other:
-        _prod_write(line)
     for side in sorted(cuts.keys()):
         _prod_write(f"Feed {side}: /// Dimensionamiento: {cuts[side]}")
 
 
-def _prod_flush_feed_lines() -> None:
-    """Compat: mismo cierre ordenado Feed+CYCLE."""
-    _prod_flush_piece_close_lines()
+def _prod_in_purge_feed_log() -> bool:
+    """Purga (inicial o rutina): no cuenta como Feed de pieza en cycle.log."""
+    if _LOT.get("purge_before"):
+        return True
+    return str(_MACHINE_STATE.get("rutina") or "") == "purga"
 
 
 def _prod_defer_feed_logs() -> bool:
-    """True = diferir Feed/CYCLE CUT_OK al COMPLETE/ERROR del ciclo de pieza (R+L)."""
-    return bool(_LOT.get("active"))
+    """True = encolar Feed/Dim al COMPLETE de la pieza (no purga)."""
+    if not _LOT.get("active"):
+        return False
+    if _prod_in_purge_feed_log():
+        return False
+    return True
+
+
+def _prod_enqueue_feed_line(side: str, label: str) -> None:
+    """Guarda el Feed de pieza; el solape se queda en cola para la siguiente."""
+    side_u = str(side or "?").upper()
+    if side_u not in _PROD_FEED_QUEUE:
+        _PROD_FEED_QUEUE[side_u] = []
+    _PROD_FEED_QUEUE[side_u].append(label)
 
 
 def _format_laser_log_event(msg: dict) -> str | None:
@@ -8706,11 +8608,18 @@ def _flush_laser_logs() -> None:
                         if isinstance(msg, dict)
                         else "?"
                     )
-                    _PROD_FEED_LINES.append((side, label))
+                    # Ya hay línea de esta ronda (p. ej. backfill): solo UI.
+                    if side in _PROD_FEED_SIDES_ROUND:
+                        continue
+                    if side in ("R", "L"):
+                        _PROD_FEED_SIDES_ROUND.add(side)
+                    _prod_enqueue_feed_line(side, label)
+                elif _prod_in_purge_feed_log():
+                    # Purga: evento UI sí; cycle.log solo Feeds de pieza.
+                    pass
                 else:
                     _prod_write(label)
             elif isinstance(msg, dict) and msg.get("op") == "feed_diag":
-                # Detalle técnico V1/V2: no va a UI ni a cycle.log.
                 continue
             else:
                 _prod_write("LASER | " + raw)
@@ -8734,7 +8643,7 @@ def _read_feed_stage(sent: dict):
         if not isinstance(msg, dict) or msg.get("op") != "feed_stage":
             continue
         found = True
-        feed = {"R": None, "L": None}  # Nunca mezclar lados de dos respuestas.
+        feed = {"R": None, "L": None}
         ok = msg.get("ok") is True
         error_name = str(msg.get("error") or "")
         warn_name = str(msg.get("warn") or "")
@@ -8747,8 +8656,8 @@ def _read_feed_stage(sent: dict):
                     "enc_delta": block.get("enc_delta"),
                     "servo_delta": block.get("servo_delta"),
                 }
-    if found:
-        _flush_laser_logs()
+    # Encolar laser_log ya (con o sin ack); no depender del flush solo al ver feed_stage.
+    _flush_laser_logs()
     return found, ok, error_name, feed, warn_name
 
 
@@ -8769,8 +8678,6 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
         or _material_side_from_feed_error(err)
         or _feed_stage_material_side(feed, "LR")
     )
-    # feeder_stop por material OFF → Motion reporta "stopped" (E045). Tratarlo
-    # como insuficiencia de material (E053/E054/E055), no como paro genérico.
     if not mat_side and err == "stopped":
         mat_side = _material_side_guess_from_sensors()
     if mat_side:
@@ -8844,7 +8751,6 @@ def _cycle_sync_motion_config(*, reason: str = "sync") -> bool:
         return False
     msg = _motion_reply_op(sent, "set_tune")
     applied = bool(msg and (msg.get("applied") is True or msg.get("ok") is True))
-    # Firmware nuevo exige applied; legado solo ok.
     if msg and "applied" in msg:
         applied = bool(msg.get("applied"))
     _MOTION_CFG["ok"] = applied
@@ -8978,7 +8884,6 @@ def _cycle_lm_home_absolute(*, with_set_data: bool = False) -> bool:
         if _CYCLE_SET_DATA_ON_HOME:
             _MOTION_CFG["data_fp"] = _motion_data_fingerprint()
         if not _CYCLE_SET_DATA_ON_HOME:
-            # Firmware antiguo sin set_data embebido: el paso 1 lo reenvía.
             _CYCLE_SET_DATA_ON_HOME = False
     return True
 
@@ -9044,7 +8949,6 @@ def _cycle_set_holder_encoder(
     if expected_extra:
         expected.update(expected_extra)
     settle = max(0, int(settle_ms))
-    # Una sola trama: evita estado intermedio holder≠encoder.
     ok_hw, code = _plc_accept_valve(
         _cycle_plc_send(
             {
@@ -9114,25 +9018,24 @@ def _cycle_apply_before_cut(params: dict) -> bool:
     )
     if not ok_he:
         return False
-    # Latch de etapa completada (alimentación sigue exigiendo ambos ON vía espejo en paso 3).
     _CYCLE_LATCH["holder_encoder_active"] = True
     return True
 
 
 def _cycle_run_step(step_id: str, params: dict) -> bool:
     global _CYCLE_SET_DATA_ON_HOME, _FEED_EDGE_NEXT
-    # Step 1. Start — set_data (omitido si ya viajó en el home de arranque fresco).
+    # Step 1. Start — set_data
     if step_id == "1":
         if _CYCLE_SET_DATA_ON_HOME:
             _CYCLE_SET_DATA_ON_HOME = False
             return True
         return _cycle_push_set_data_if_needed(force=True)
 
-    # Step 2. Cerrar holder+encoder para alimentar (siempre ambos ON).
+    # Step 2. Cerrar holder+encoder para alimentar
     if step_id == "2":
         return _cycle_close_holder_encoder_for_feed(params, mark_latch=True)
 
-    # Step 3. Alimentar. CAPTURA A en la reply. Tune solo si config inválida.
+    # Step 3. Alimentar
     if step_id == "3":
         sides = _run_sides()
         if not sides:
@@ -9160,6 +9063,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         )
         side_name = {"R": "derecho", "L": "izquierdo", "LR": "L y R"}.get(sides, sides)
         _set_machine_ui(mensaje=_cycle_piece_prefix() + f"Alimentación {side_name}.")
+        _prod_begin_feed_log_round()
         sent = _cycle_motion_send(payload, timeout_s=_MOTION_FEED_TIMEOUT_S)
         found, ok, error_name, feed, warn_name = _read_feed_stage(sent)
         if not sent.get("sent"):
@@ -9177,7 +9081,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         if mat_side:
             _material_fail(mat_side, origin="current")
-            # Si el sano quedó listo y su láser OK, continuar esta pieza solo con él.
             healthy = str(_recovery_get().get("healthy_side") or "")
             if not (
                 _MATERIAL_REC.get("defer_finish")
@@ -9209,6 +9112,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         if empty:
             _fail_feed_stage(empty, warn=warn_name, feed=feed)
             return False
+        _prod_ensure_feed_lines_from_stage(feed, sides)
         _set_machine_ui(feed=feed)
         global _PIECE_BLOWER_MM, _PIECE_FEED
         prog = _target_length_mm()
@@ -9216,9 +9120,8 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         _PIECE_FEED = {"R": feed.get("R"), "L": feed.get("L")}
         return True
 
-    # Step 4. Pinzas ON + holder/encoder OFF (antes de jalar).
+    # Step 4. Pinzas ON / holder+encoder OFF
     if step_id == "4":
-        # Normal, prime y solape convergen aquí. El láser pudo caer esperando home.
         sides = _run_sides()
         status = _motion_status_get()
         if _cycle_should_abort():
@@ -9240,14 +9143,13 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 return False
         if not _cycle_grip_apply_before_pull(params):
             return False
-        # Desde el cierre: si falla el resto del ciclo, retener (no abrir).
         _gripper_holding_set(True)
         if CYCLE_FEEDER_SOFT_AFTER_GRIP:
             if not _cycle_feeder_servo(False):
                 return False
         return True
 
-    # Step 5. LM Guide a corte; CAPTURA B con la misma referencia del FeedStage.
+    # Step 5. LM Guide a corte
     if step_id == "5":
         if not _piece_has_cut_progress():
             _CUT_PIECE["cut_r"] = ""
@@ -9307,10 +9209,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         return True
 
-    # Step 6. Antes de cortar: holder ON / encoder OFF → corte.
-    # Se reaplica en cada pieza del lote (paso 6).
-    # Si hay compensación dual aplicable, mover a la segunda posición y cortar
-    # el otro lado. Lados no listos pueden omitir el corte.
+    # Step 6. Corte
     if step_id == "6":
         plan, plan_err = _capture_piece_cut_plan()
         if plan is None:
@@ -9355,7 +9254,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                     return False
             if not pulsed:
                 return True
-            # Durante la espera post-corte el holder puede listo → intentar feed.
             deadline = time.time() + (max(0, int(params["ms_after_cutter"])) / 1000.0)
             while time.time() < deadline:
                 if _cycle_wait_if_paused():
@@ -9513,7 +9411,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         return finish_after_cutters_off(pulsed=True)
 
-    # Step 7. Depósito + soltar pinzas (en paralelo con alimentación N+1).
+    # Step 7. Depósito + soltar pinzas
     if step_id == "7":
         pos = _active_cut_deposit()
         if pos is None:
@@ -9525,8 +9423,8 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             _cycle_fail("E007", mensaje=travel_err)
             _push_event(travel_err, "error")
             return False
-        _push_event(f"Depósito montón {stack}: {disc_mm:.2f} mm.")
-        # Fallback si el paso 6 no armó el solape.
+        kind = "scrap" if _uses_scrap_deposit() else f"montón {stack}"
+        _push_event(f"Depósito {kind}: {disc_mm:.2f} mm.")
         if (
             _next_piece_follows()
             and not _OVERLAP["on"]
@@ -9538,8 +9436,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             if not _overlap_arm(params):
                 return False
         _overlap_try_start_feed()
-        # Viaje a depósito: inyectar feed async si holder ya listo.
-        # Motion arranca V1 de inmediato; el OFF→ON solo valida llegada (no retrasa V1).
         feed_inject, feed_line = _overlap_feed_hook()
         sent_dep = _cycle_move_lm_send(
             disc_mm, inject=feed_inject, on_line=feed_line, for_cut=False
@@ -9551,25 +9447,19 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         _overlap_try_start_feed()
         _overlap_poll_feed(0.05)
-        # Error en el tramo con pieza sujeta: no abrir pinzas (retención).
         if _cycle_should_abort():
             return False
-        # Material ausente: depósito listo, pinzas cerradas hasta Liberar del operador.
         if _material_on_deposit_hold():
             _CYCLE_LATCH["discharge_done"] = True
             _material_finish_at_deposit()
             return False
-        # Abrir pinzas + conteo UI en paralelo; no esperar settle/ack para el paso 8.
         if not _cycle_gripper_off_overlap_wait(params):
             return False
         _gripper_holding_set(False)
-        # Cadencia = mando de abrir + conteo local (no fin del paso 8).
-        # El log Feed+COMPLETE se emite al cerrar la pieza (tras STEP 08).
         _cadence_on_gripper_off()
         return True
 
-    # Step 8. ReleasePart: despeje → home + blower (una orden Motion).
-    # Termina por lm_homed; no espera FeedStage (sync antes del STEP 04).
+    # Step 8. ReleasePart
     if step_id == "8":
         pos = _active_cut_deposit()
         if pos is None:
@@ -9604,7 +9494,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             if not _overlap_arm(params):
                 return False
 
-        # blower_ms > 0 = habilitar soplo; delay 0 = ON al arrancar home.
         payload = {
             "op": "release_part",
             "blower_delay_ms": 0,
@@ -9612,7 +9501,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             "home_settle_ms": int(params["ms_at_home_end"]),
             "profile": "travel",
         }
-        # Compat: rampas solo si config aún no aplicada a drives.
         if not _MOTION_CFG.get("ok"):
             payload.update(_lm_cmd_fields(_load_motion_tune(), for_cut=False))
         if abs(clear_at - deposit) >= 0.05:
@@ -9624,7 +9512,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         else:
             _push_event("ReleasePart: home + blower (hasta home).")
 
-        # ServoCAN ON pertenece al bloque de alimentación, no a ReleasePart.
         _overlap_try_start_feed()
         feed_inject, feed_line = _overlap_feed_hook()
         sent = _cycle_motion_send(
@@ -9652,7 +9539,6 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         if _OVERLAP["on"] and not _OVERLAP["feed_done"] and not _OVERLAP["feed_sent"]:
             _overlap_start_feed_task()
-        # Poll breve: no alargar STEP 08 con espera de alimentación.
         t_end = time.time() + 0.05
         while time.time() < t_end:
             if _cycle_wait_if_paused():
@@ -9671,11 +9557,9 @@ def _next_piece_follows() -> bool:
         return False
     rec = _recovery_get()
     if rec.get("kind") == "material" and rec.get("active"):
-        # Durante recuperación material no adelantar otro ciclo.
         return False
     if _CYCLE_CTRL.get("step_mode"):
         return False
-    # Pausa pedida: no armar solape ni adelantar la siguiente pieza.
     if _CYCLE_CTRL["pause_after_step"].is_set():
         return False
     if not _LOT["active"] or _LOT["tray_wait"]:
@@ -9774,7 +9658,6 @@ def _feed_prime_run(params: dict) -> bool:
     _push_event(f"Priming alimentación ({sides}) — fuera de tiempo de ciclo.")
     if not _cycle_close_holder_encoder_for_feed(params, cycle_fail=False):
         return False
-    # FeedStage; tune solo si config no aplicada.
     payload = _feed_stage_payload(
         sides if sides in ("R", "L") else None,
         with_tune=not bool(_MOTION_CFG.get("ok")),
@@ -9819,7 +9702,6 @@ def _feed_prime_consume() -> bool:
     if not _feed_prime_ready():
         return False
     sides = str(_FEED_PRIME.get("sides") or "").strip().upper()
-    # Sin láser ON el material ya no está en borde: no cortar/contar con feed viejo.
     if not _feed_prime_lasers_present(sides or None):
         _feed_prime_clear()
         _push_event(
@@ -9827,7 +9709,6 @@ def _feed_prime_consume() -> bool:
             "warn",
         )
         return False
-    # Modelo/longitud pueden haber cambiado; el corte usa la medida nueva.
     sent_data = _cycle_motion_send(_motion_data_flat(_MOTION_DATA), timeout_s=2.0)
     if not sent_data.get("sent") or not _motion_cmd_ok(sent_data, "set_data"):
         _feed_prime_clear()
@@ -9867,7 +9748,6 @@ def _overlap_start_holder(params: dict) -> None:
         t_holder = time.perf_counter()
         nxt = int(_LOT["cycles_done"]) + 2
         _set_machine_ui(paralelo_id="2")
-        # Solape: cerrar holder+encoder para la siguiente alimentación.
         if not _cycle_close_holder_encoder_for_feed(params, cycle_fail=False):
             if _OVERLAP["gen"] != gen:
                 return
@@ -9899,7 +9779,6 @@ def _overlap_arm(params: dict) -> bool:
     if not _cycle_push_set_data_if_needed():
         _cycle_fail("E043")
         return False
-    # Tune ya sincronizado en Start/Resume; feed slim salvo config inválida.
     _OVERLAP["on"] = True
     _OVERLAP["t0"] = time.time()
     _OVERLAP["feed_sent"] = False
@@ -9951,6 +9830,7 @@ def _overlap_feed_hook():
 def _overlap_on_feed_line(msg: dict) -> None:
     if msg.get("op") in ("laser_log", "feed_diag"):
         _note_laser_logs([_compact(msg)])
+        _flush_laser_logs()
         return
     if msg.get("op") != "feed_stage" or _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
@@ -9979,6 +9859,7 @@ def _overlap_claim_feed_send(next_sides: str) -> bool:
         _OVERLAP["sides"] = next_sides
         _OVERLAP["feed_sent"] = True
         _OVERLAP["feed_t0"] = time.perf_counter()
+        _prod_begin_feed_log_round()
         return True
 
 
@@ -10116,7 +9997,6 @@ def _overlap_accept_feed(replies) -> bool:
     if _OVERLAP["feed_done"]:
         return True
     found, ok, error_name, feed, warn_name = _read_feed_stage({"replies": replies})
-    # Solo trazas / ruido serial: seguir esperando el feed_stage final.
     if not found:
         return False
     if _cycle_should_stop() and not ok:
@@ -10125,7 +10005,6 @@ def _overlap_accept_feed(replies) -> bool:
     mat_side = _feed_stage_material_side(feed, next_sides)
     if not mat_side and warn_name:
         mat_side = _material_side_from_feed_error(warn_name)
-    # Material en N+1: no tumba la pieza N; se aplica al cerrar N.
     if mat_side and (ok or _material_side_from_feed_error(error_name)):
         _OVERLAP["feed_error"] = True
         _OVERLAP["feed_error_name"] = warn_name or f"material_{mat_side.lower()}"
@@ -10133,8 +10012,6 @@ def _overlap_accept_feed(replies) -> bool:
         return False
     empty = _feed_stage_empty_error(feed, next_sides) if ok else ""
     if not ok or empty:
-        # No latchear ciclo_error aquí: tumbaría la pieza actual a media descarga.
-        # Se aplica en _overlap_wait_feed_done tras acreditar la pieza en curso.
         _OVERLAP["feed_error"] = True
         _OVERLAP["feed_error_name"] = empty or (error_name or "feed_no_reply")
         if empty:
@@ -10144,6 +10021,7 @@ def _overlap_accept_feed(replies) -> bool:
                 "warn",
             )
         return False
+    _prod_ensure_feed_lines_from_stage(feed, next_sides)
     _OVERLAP["feed_done"] = True
     _OVERLAP["feed"] = feed
     prog = _target_length_mm()
@@ -10194,19 +10072,27 @@ def _motion_drain_replies(
 def _overlap_try_accept_from_replies(replies) -> None:
     if _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
-    if replies:
-        _note_laser_logs(replies)
-    if replies and _replies_have_op(replies, "feed_stage"):
+    if not replies:
+        return
+    _note_laser_logs(replies)
+    if _replies_have_op(replies, "feed_stage"):
         _overlap_accept_feed(replies)
+    else:
+        # Sin ack aún: encolar laser_log ya (no esperar feed_stage).
+        _flush_laser_logs()
 
 
 def _overlap_poll_feed(budget_s: float = 0.35) -> None:
     if not _OVERLAP["on"] or _OVERLAP["feed_done"] or not _OVERLAP["feed_sent"]:
         return
     lines = _motion_drain_replies("feed_stage", budget_s, blocking=budget_s >= 0.35)
-    if lines:
-        _note_laser_logs(lines)
+    if not lines:
+        return
+    _note_laser_logs(lines)
+    if _replies_have_op(lines, "feed_stage"):
         _overlap_accept_feed(lines)
+    else:
+        _flush_laser_logs()
 
 
 def _overlap_send_feed_blocking() -> bool:
@@ -10223,7 +10109,6 @@ def _overlap_send_feed_blocking() -> bool:
             return False
         _cycle_fail(_OVERLAP["holder_error"] or "E010")
         return False
-    # Esperar ms_before_overlap_feed sin bloquear abort.
     while _overlap_feed_delay_pending():
         if _cycle_should_stop() or _cycle_should_abort():
             return False
@@ -10232,7 +10117,6 @@ def _overlap_send_feed_blocking() -> bool:
         if not _overlap_try_start_feed():
             if _OVERLAP.get("feed_error"):
                 return False
-            # Puerto ocupado: reintentar con lock bloqueante vía fire directo.
             next_sides = str(_OVERLAP.get("sides") or "") or _lot_predict_next_cycle_sides()
             if CYCLE_FEEDER_SOFT_AFTER_GRIP:
                 nxt = int(_LOT["cycles_done"]) + 2
@@ -10248,7 +10132,6 @@ def _overlap_send_feed_blocking() -> bool:
                     parallel=True,
                 )
             if not _overlap_fire_feed_async(next_sides):
-                # Último recurso: feed bloqueante (solo si async no pudo; sync).
                 if not _overlap_claim_feed_send(next_sides):
                     _overlap_poll_feed(2.0)
                     return bool(_OVERLAP["feed_done"]) or not _OVERLAP.get("feed_error")
@@ -10290,7 +10173,6 @@ def _overlap_start_feed_task() -> None:
                 return
             if not _OVERLAP["holder_ready"].wait(_OVERLAP_HOLDER_WAIT_S):
                 return
-            # Reintentos breves si el puerto está en lmguide_move/release_part.
             deadline = time.time() + 6.0
             while time.time() < deadline:
                 if _OVERLAP["gen"] != gen or _cycle_should_abort():
@@ -10365,7 +10247,6 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
                         return False
                 blocking_after = time.time() + 2.0
         time.sleep(0.05)
-    # Último intento de drenar antes de declarar timeout.
     _overlap_poll_feed(2.0)
     if _OVERLAP["feed_done"]:
         _prod_log_op(
@@ -10446,7 +10327,6 @@ def _finish_piece_idle(mensaje: str) -> None:
             _mark_work_order_finished()
         else:
             _MACHINE_STATE["lote_terminado_until"] = 0.0
-    # Republish Andon ya con la ventana de terminado activa.
     if lote_banner:
         _andon_publish_from_state()
     _overlap_reset()
@@ -10520,19 +10400,15 @@ def _piece_log_name() -> str:
 
 
 def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
-    global _PROD_CTX, _PIECE_TICK0, _CADENCE_RECORDED
+    global _PIECE_TICK0, _CADENCE_RECORDED
     global _PIECE_FEED, _CYCLE_SET_DATA_ON_HOME
-    # Lote activo: snapshot de Iniciar/Reanudar (no releer cycle.json por pieza).
     params = _lot_runtime_params()
     _CYCLE_SET_DATA_ON_HOME = False
-    # Régimen = handoff con solape; la cadencia ya ancla en Gripper OFF (perf_counter).
     regime = bool(started_at is not None and start_index > 0 and _PREV_PIECE_END_T is not None)
     fresh = start_index <= 0 and not regime
-    # Índice 6 = paso 7. Si se reanuda en paso 8, conservar cadencia ya registrada.
     if start_index <= 6:
         _CADENCE_RECORDED = False
     if not regime:
-        # Conservar _PIECE_TICK0 de Start / reanudación; no mezclar con perf_counter.
         if _PIECE_TICK0 is None:
             _PIECE_TICK0 = time.time()
     piece_wall0 = _PIECE_TICK0 if _PIECE_TICK0 is not None else time.time()
@@ -10543,8 +10419,6 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
     if fresh:
         _PIECE_FEED = {"R": None, "L": None}
         _push_event(f"{name} inicia.")
-        # Arranque fresco: primero PUU 0 absoluto. Si el eje quedó a media
-        # carrera tras un abort, no se debe tratar el corte como offset relativo.
         _set_machine_ui(
             estado="running",
             estado_label="Ciclo en marcha",
@@ -10553,13 +10427,10 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
             step_id="1",
             step_index=0,
         )
-        # Sync perfiles cut/travel + PV antes del home (una vez por lote fresco).
         if not _cycle_sync_motion_config(reason="start"):
             return False
         if not _cycle_lm_home_absolute(with_set_data=True):
             return False
-        # Home primero, también si el material ya está en el láser.
-        # El prime no puede saltar el home: se consume después de llegar a cero.
         if not _CYCLE_CTRL.get("step_mode") and _feed_prime_consume():
             start_index = 3
             _push_event("Home listo. Material ya alimentado: sigue en pinzas.")
@@ -10567,12 +10438,6 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
         step = CYCLE_STEPS[idx]
         step_id = step["id"]
         t_step = time.perf_counter()
-        _PROD_CTX = {
-            "piece": piece_num,
-            "step_id": step_id,
-            "t0": t_step,
-            "parallel": False,
-        }
         if _cycle_should_abort():
             return False
         if not _material_check_during_cycle(step_id):
@@ -10587,7 +10452,6 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
         if ok:
             _prod_log_op(step_id, step_s, piece=piece_num, parallel=False)
         elif not _MACHINE_STATE.get("ciclo_error"):
-            # Texto del fallo → separador al reanudar (no STEP ERROR).
             global _PROD_LAST_ERROR
             if not _PROD_LAST_ERROR:
                 _PROD_LAST_ERROR = str(
@@ -10599,13 +10463,11 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
                 return False
             return False
         _cycle_latch_mark_step_done(idx)
-        # Freeze de pausa intra-pieza: pared al inicio de esta pieza (no cadencia).
         elapsed = time.time() - piece_wall0
         _set_machine_ui(tiempo_corriendo_s=round(elapsed, 1))
         if _CYCLE_CTRL["pause_after_step"].is_set():
             next_idx = idx + 1
             step_mode = bool(_CYCLE_CTRL.get("step_mode"))
-            # Paso a paso: el último paso cierra la pieza sin pedir otro avance.
             if step_mode and next_idx >= len(CYCLE_STEPS):
                 _CYCLE_CTRL["pause_after_step"].clear()
                 _cadence_mark_interrupted()
@@ -10638,9 +10500,6 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
                 _push_event(event, "warn")
                 _prefeeder_process_halt_async()
                 return False
-            # Pausa normal tras el paso 8: dejar el flag; el worker pausa
-            # entre piezas (antes se limpiaba y el lote seguía).
-    # Cadencia medida en Gripper OFF; Feed+COMPLETE van tras STEP 08.
     _prod_emit_pending_piece_close()
     credited = ()
     if _LOT.get("active"):
@@ -10668,7 +10527,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
         while True:
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                 return
-            # Arranque de lote: purga automática y continúa sin pasos extra.
             if (
                 lot_mode
                 and index == 0
@@ -10742,12 +10600,8 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             done = _LOT["cycles_done"]
             total = _LOT["cycles_total"]
             deposits = int(_LOT["deposits_per_tray"] or 0)
-            # Catch-up: si un lado quedó atrás, el siguiente ciclo solo ese lado.
-            # Reincorporar lados deshabilitados es manual (Habilitar lado).
             nxt = _lot_next_cycle_sides()
             if not nxt and not _lot_targets_met():
-                # Candado total solo si ambos lados están inhabilitados.
-                # Si queda un lado sano esperando al pendiente, no bloquearlo.
                 if (not _SIDE_READY.get("R")) and (not _SIDE_READY.get("L")):
                     _SIDE_READY["both_empty_lock"] = True
                 _set_machine_ui(
@@ -10777,7 +10631,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                 "BOTH",
                 "AMBOS",
             ):
-                # Fin del catch-up: volver a etiqueta normal de ciclo.
                 if (_MACHINE_STATE.get("estado_label") or "") == "Reponiendo":
                     ui_kw["estado_label"] = (
                         "Paso a paso"
@@ -10814,8 +10667,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                 return
             index, started_at = _overlap_handoff()
-            # Pausa pedida en el paso 8 (o con solape ya armado): no arrancar
-            # la siguiente pieza. Reanudar continúa desde el handoff.
             if _CYCLE_CTRL["pause_after_step"].is_set():
                 _CYCLE_CTRL["pause_after_step"].clear()
                 _cadence_mark_interrupted()
@@ -10866,8 +10717,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     mensaje=f"Ciclo abortado por excepción interna: {exc}",
                 )
     finally:
-        # Solo el worker oficial limpia stop/lote. Cualquier hilo se quita de
-        # thread si es el registrado; un huerfano no toca el control del nuevo.
         with _CYCLE_SPAWN_LOCK:
             is_self = _CYCLE_CTRL.get("thread") is threading.current_thread()
             is_owner = _cycle_worker_is_current(gen) and is_self
@@ -10883,7 +10732,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
         if stop_req:
             _cycle_stop_idle()
         else:
-            # Pausa o error: el lote permanece. Si murio en running sin error, latch E043.
             with _STATE_LOCK:
                 stuck_running = (
                     bool(_MACHINE_STATE.get("ciclo_en_curso") or _LOT.get("active"))
@@ -10944,7 +10792,6 @@ def _cycle_start(
         return False, "Carga una orden o activa Develop antes de Start."
     params = _load_cycle_params()
     sides = _feed_sides_of(params)
-    # Sensores de material 39/36 al arrancar desde Home.
     mat_on = _material_motion_sides_on()
     conf = str(confirm_single_side or "").strip().upper()
     if mat_on == "":
@@ -10960,7 +10807,6 @@ def _cycle_start(
                 False,
                 f"CONFIRM_SIDE:{mat_on}",
             )
-        # Operador confirmó un solo lado (sensor 39/36 ON = material presente).
         sides = mat_on
         _SIDE_READY[mat_on] = True
         _SIDE_READY["need_purge_" + mat_on] = False
@@ -10969,8 +10815,6 @@ def _cycle_start(
         _SIDE_READY[other] = False
         _SIDE_READY["both_empty_lock"] = False
     elif mat_on == "LR":
-        # Ambos ON: habilitar R/L del pedido. Sensor ON sustituye el candado
-        # need_purge/both_empty_lock (misma prueba que «Habilitar lado»).
         if sides not in ("R", "L", "LR"):
             sides = "LR"
         for s in ("R", "L"):
@@ -10978,7 +10822,6 @@ def _cycle_start(
             _SIDE_READY["need_purge_" + s] = False
             _SIDE_READY["purge_ok_" + s] = False
         _SIDE_READY["both_empty_lock"] = False
-    # No confundir un lado en espera (rearmable aquí) con un lado sin material.
     if not any(_SIDE_READY.get(side) for side in sides):
         _set_machine_ui(
             estado="paused" if (_LOT.get("active") or _MACHINE_STATE.get("ciclo_en_curso")) else "idle",
@@ -10987,7 +10830,6 @@ def _cycle_start(
         )
         return False, "Lados inhabilitados. Usa «Habilitar lado» con material presente."
     if step_mode:
-        # Una sola pieza: con ambos lados basta cantidad 2 para validar el pedido.
         qty = 2 if sides == "LR" else 1
         cycles, qty_err = _order_cycles(qty, sides)
     else:
@@ -11031,13 +10873,11 @@ def _cycle_start(
         ok_h, err_h = _prefeeder_unlock_and_wait_holgura(sides, stop_epoch=stop_epoch)
         if not ok_h:
             return False, err_h
-    # Limpiar latches de sensor en Motion antes del lote.
     try:
         _send_motion_urgent(['{"op":"sensor_events_clear"}'])
     except Exception:
         pass
     _sides_refresh_ready(mark_purge_ok=True)
-    # Aviso de alcance (y “casi al borde”) antes de arrancar el lote.
     if not step_mode:
         _announce_trays(cycles, plan)
     global _LOT_SEQ, _PROD_CADENCE_SAMPLES, _PREV_PIECE_END_T, _PIECE_TICK0, _LOT_T0
@@ -11078,8 +10918,6 @@ def _cycle_start(
         _LOT["tray_wait"] = False
         _LOT["home_before"] = False
         _MACHINE_STATE["lote_terminado_until"] = 0.0
-        # Purga automática al arrancar el lote; el worker la ejecuta y sigue.
-        # Paso a paso / pieza de prueba: sin purga previa (evita un ciclo de más).
         _LOT["purge_before"] = not bool(step_mode)
         _LOT["cycles_total"] = cycles
         _LOT["cycles_done"] = 0
@@ -11104,6 +10942,9 @@ def _cycle_start(
         _CUT_PENDING = None
         _cut_piece_reset()
         _CUT_PIECE["kind"] = "inicial"
+        _LOT["scrap_mm"] = plan["scrap_mm"]
+        _LOT["work_gap_mm"] = plan["work_gap_mm"]
+        _LOT["work_mm"] = plan["work_mm"]
         _LOT["gap_mm"] = plan["gap_mm"]
         _LOT["clearance_mm"] = plan["clearance_mm"]
         _LOT["cycle_params"] = _lot_snapshot_cycle_params(params)
@@ -11120,8 +10961,6 @@ def _cycle_start(
         _LOT_T0 = time.time()
         _PIECE_TICK0 = _LOT_T0
         _prod_log_lot_qty_header()
-        # Siempre desde el paso 0: el home del LM ocurre antes de alimentar
-        # o de saltar a pinzas si el material ya está en el láser.
         start_idx = 0
         if step_mode:
             ui_estado = "running"
@@ -11164,7 +11003,6 @@ def _cycle_start(
             return False, err
     if _recovery_get().get("step") == "listo":
         _recovery_clear()
-    # Holgura ya esperada arriba; reabre por si el wait no aplicó (sin COM).
     _prefeeder_unlock_for_cycle(stop_epoch=stop_epoch)
     _andon_publish_from_state()
     if event_msg:
@@ -11213,16 +11051,13 @@ def _cycle_resume(
         return False, "Tras un error debes completar la purga antes de Reanudar."
     if _MACHINE_STATE.get("rutina") == "purga":
         return False, "Hay una purga en curso."
-    # Si ya hubo purga y el material volvió, reincorporar el lado aquí.
     _sides_refresh_ready(mark_purge_ok=False)
-    # Sensores material al reanudar desde Home / espera.
     mat_on = _material_motion_sides_on()
     conf = str(confirm_single_side or "").strip().upper()
     if mat_on == "":
         _set_machine_ui(estado_label="Sin material", mensaje="Sin material")
         return False, "Sin material"
     if mat_on in ("R", "L") and conf not in (mat_on, "OK", "1", "YES", "SI", "SÍ"):
-        # Si el lote ya está en un solo lado listo y coincide, no preguntar de nuevo.
         ready = _sides_ready_mask()
         if ready != mat_on:
             return False, f"CONFIRM_SIDE:{mat_on}"
@@ -11251,8 +11086,6 @@ def _cycle_resume(
     if busy:
         return False, busy
     idx = int(_MACHINE_STATE.get("ciclo_paso_indice") or 0)
-    # Tras error/purga active puede haberse perdido con el pedido intacto.
-    # Reactivar sin _lot_init (no borrar pieces_r/l). Nunca lanzar worker sin lote.
     with _CYCLE_SPAWN_LOCK:
         if error := _cycle_fence_error(stop_epoch):
             return False, error
@@ -11268,10 +11101,8 @@ def _cycle_resume(
         idx = len(CYCLE_STEPS) - 1
     if idx < 0:
         idx = 0
-    # Reactivar antes de aplicar comps/params (active puede haberse perdido en error/purga).
     if not _lot_ensure_active_for_resume():
         return False, "No hay un lote para reanudar."
-    # Re-aplica perfiles y params UI sin reiniciar servos ni progreso del lote.
     ok_comp, err_comp = _apply_pending_cut_comp_on_resume()
     if not ok_comp:
         return False, err_comp
@@ -11292,9 +11123,6 @@ def _cycle_resume(
         return False, err_h
     step_mode = bool(_CYCLE_CTRL.get("step_mode"))
     global _PIECE_TICK0
-    # Tras error+purga el reloj de pieza arranca en 0 (reintento).
-    # En pausa limpia se conserva el tiempo congelado.
-    # Si ya hubo Gripper OFF, no pisar la ancla de cadencia/estimación.
     frozen = float(_MACHINE_STATE.get("tiempo_corriendo_s") or 0)
     with _CYCLE_SPAWN_LOCK:
         if error := _cycle_fence_error(stop_epoch):
@@ -11430,13 +11258,10 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     global _PREV_PIECE_END_T, _CADENCE_T0, _CADENCE_INTERRUPTED, _CADENCE_RECORDED
     global _PROD_PIECE_SEG_KEY, _PROD_LAST_ERROR
     _STEP4_CLOSES = False
-    # Si había error pendiente, cerrarlo como abortado antes de borrar el lote.
     _prod_log_error_outcome("abortado")
-    # Feed+COMPLETE diferidos (p. ej. Detener tras Gripper OFF, antes del STEP 08).
     _prod_emit_pending_piece_close()
     _PROD_PIECE_SEG_KEY = None
     _op_ui_lot_close("Abortado")
-    # Cerrar GrossTime antes de borrar contadores del lote.
     _gross_time_close()
     _release_cut_paths()
     _LOT["active"] = False
@@ -11463,7 +11288,6 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     _cycle_latch_reset()
     _lm_confirm_invalidate()
     _feed_prime_clear()
-    # Stop cancela lote y limpia recuperación pendiente.
     with _STATE_LOCK:
         _MACHINE_STATE["post_error_purga"] = False
     _recovery_clear()
@@ -11489,7 +11313,6 @@ def _cycle_stop() -> None:
     with _CYCLE_SPAWN_LOCK:
         th = _CYCLE_CTRL.get("thread")
         running = th is not None and th.is_alive()
-        # Invalida workers oficiales y huerfanos: gen cambia → abort inmediato.
         _CYCLE_CTRL["gen"] = int(_CYCLE_CTRL.get("gen") or 0) + 1
         _CYCLE_CTRL["stop_epoch"] = _CYCLE_CTRL.get("stop_epoch", 0) + 1
         _CYCLE_CTRL["stopping"] = _CYCLE_CTRL.get("stopping", 0) + 1
@@ -11560,7 +11383,6 @@ def _wait_error_physical_clear_stable() -> bool:
     return False
 
 
-
 def _cycle_reset_error() -> tuple[bool, str]:
     global _pf_last_fault_sig, _PF_ERROR_LATCH
     with _STATE_LOCK:
@@ -11569,14 +11391,12 @@ def _cycle_reset_error() -> tuple[bool, str]:
         msg_now = str(_MACHINE_STATE.get("mensaje") or "")
     if not in_err:
         return True, ""
-    # Material (39/36): Liberar piezas controlado; no soltar pinzas con el Reset genérico.
     rec_now = _recovery_get()
     if rec_now.get("kind") == "material":
         step = str(rec_now.get("step") or "")
         if step in ("error", "liberar", "") and (
             _gripper_holding() or _MATERIAL_REC.get("hold_grippers")
         ):
-            # No avanzar de paso: el operador confirma con Continuar en el aviso.
             return _recovery_material_liberar()
         if step in ("error", "liberar", ""):
             with _STATE_LOCK:
@@ -11588,7 +11408,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
             _set_machine_ui(estado="paused", estado_label="Recuperación", ciclo_error="")
             return True, "Sigue la recuperación de material."
         return False, "Usa las acciones del aviso de recuperación de material."
-    # Holgura: Confirmar = Reset; exige sensores OK en R/L antes de avanzar.
     if rec_now.get("kind") == "holgura":
         ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
         if not ok_h:
@@ -11601,8 +11420,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
         )
 
     def _finish_reset_to_purge(keep: bool) -> tuple[bool, str]:
-        # Ruta especial: tras Reset la purga es obligatoria antes de Reanudar/Start.
-        # El reset PLC apaga válvulas lógicas: libera holder/pinzas (suelta la pieza).
         _gripper_holding_set(False)
         _feed_prime_clear()
         err_fixed = ""
@@ -11616,7 +11433,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
                 or prev.get("mensaje")
                 or ""
             ).strip()
-            # Si quedó un hint viejo, recuperar solo el error del catálogo.
             if (
                 "Abre el aviso para continuar" in err_fixed
                 or "Abre Purga para continuar" in err_fixed
@@ -11658,8 +11474,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
         _push_event("Reset — holder y pieza liberados; sigue la recuperación.")
         return True, ""
 
-    # El reset de enlace no ordena movimiento ni consulta al módulo caído.
-    # Si hay otro fallo físico/indeterminado conocido, conserva la ruta normal.
     primary_codes = set(error_codes.codes_from_text(code or rec_now.get("code") or ""))
     known_codes = set(primary_codes)
     for text in (msg_now, rec_now.get("code"), rec_now.get("mensaje")):
@@ -11679,7 +11493,6 @@ def _cycle_reset_error() -> tuple[bool, str]:
             and not rec_now.get("kind")
         )
         if communication_only:
-            # No quitar el latch mientras un worker todavía lo usa para abortar.
             if _cycle_thread_alive():
                 return False, "El ciclo está terminando de detenerse. Vuelve a pulsar Reset."
             current_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
@@ -11733,22 +11546,18 @@ def _cycle_reset_error() -> tuple[bool, str]:
     if not known_codes and not code and _MACHINE_STATE.get("estado") == "error":
         return _finish_reset_to_purge(_keep_lot())
 
-    # Si E047 viene mezclado con otra falla, limpia el drive antes del reset PLC.
     if "E047" in known_codes or "E047" in primary_codes:
         ok_ar, err_ar = _lmguide_alarm_reset_now()
         if not ok_ar:
             return False, err_ar
 
-    # Pulso GPIO Reset PLC (borrar fallos) antes de validar condiciones físicas.
     if _serial_port("plc"):
         sent = _cycle_plc_send({"op": "reset"})
         if not sent.get("sent"):
             fail_code = str(sent.get("code") or "E019")
-            # Una falla física no se da por liberada si el PLC no confirmó el reset.
             return False, error_codes.format_message(fail_code)
         _plc_wait_ready(1.5)
 
-    # PreFeeder: fallas enclavadas. clear_fault es one-shot al esclavo; reintentar.
     pf_codes = set(error_codes.codes_from_text(code) or [])
     pf_codes.update(error_codes.codes_from_text(msg_now))
     field_pf = bool(pf_codes & _PF_FIELD_FAULTS) or code in _PF_FIELD_FAULTS
@@ -11773,16 +11582,13 @@ def _cycle_reset_error() -> tuple[bool, str]:
     st = _PF_CACHED_STATUS
     _pf_last_fault_sig = _prefeeder_fault_sig(st) if st else ()
     _PF_ERROR_LATCH = False
-    # El lote solo lo borra Stop: tras un error se queda para Reanudar (después de purga).
     en_curso = bool(
         _MACHINE_STATE.get("ciclo_en_curso") or _LOT.get("active") or _LOT.get("tray_wait")
     )
     return _finish_reset_to_purge(en_curso)
 
 
-# ── Vías especiales (rutinas de operador) ───────────────────────────────────
-# Purga, posición inicial, revisión, carga y avance de un lado.
-# No agregan pasos a CYCLE_STEPS ni alteran la secuencia del ciclo.
+# ── Vías especiales (rutinas de operador) ──
 
 
 def _checklist_now() -> dict:
@@ -11807,33 +11613,10 @@ def _checklist_blank() -> dict:
         "hw_init_ok": False,
         "aire_ok": False,
         "aire_sample": None,
-        "actuadores_deposit_ok": False,
-        "actuadores_max_ok": False,
-        "actuadores_confirm_deposit": False,
-        "actuadores_confirm_max": False,
-        "actuadores_max_pending": False,
-        "actuadores_mm_l": None,
-        "actuadores_mm_r": None,
         "piezas_cortadas": False,
         "mm_l": None,
         "mm_r": None,
-        "awaiting_purga": False,
-        "purga_ok": False,
-        "eje_ok": False,
-        "recorrido_ok": False,
-        "alimentador_ok": False,
     }
-
-
-def _checklist_max_travel_mm() -> float | None:
-    """Consigna de recorrido máximo operativo aprobada; None si no hay valor usable."""
-    try:
-        mm = float(CHECKLIST_MAX_TRAVEL_MM)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(mm) or mm <= 0:
-        return None
-    return float(mm)
 
 
 def _set_routine_ui(*, rutina=None, rutina_fase=None, rutina_manos=None, mensaje=None, estado_label=None) -> None:
@@ -11928,7 +11711,6 @@ def _mant_load() -> None:
         try:
             data = json.loads(MANT_PATH.read_text(encoding="utf-8"))
             n = max(0, int(data.get("ciclos") or 0))
-            # Contadores por lado: solo si ya existen en archivo (no repartir el global).
             if "ciclos_r" in data:
                 n_r = max(0, int(data.get("ciclos_r") or 0))
             if "ciclos_l" in data:
@@ -12039,7 +11821,6 @@ def _error_hist_parse_operator_line(line: str) -> dict | None:
         stamp, body = raw.split(" | ", 1)
     stamp = stamp.strip()
     body = body.strip()
-    # Solo el evento de entrada a error (no cierres tipo cycle.log).
     if not body.upper().startswith("ERROR:"):
         return None
     msg = body.split(":", 1)[1].strip() if ":" in body else body
@@ -12159,7 +11940,6 @@ def _rearm_piece(mensaje: str) -> None:
     _PIECE_FEED = {"R": None, "L": None}
     _PIECE_BLOWER_MM = None
     _PIECE_TICK0 = None
-    # Mantener el lote vivo tras error/purga para que Reanudar no arranque en R000.
     _lot_ensure_active_for_resume()
     _set_machine_ui(
         estado="paused",
@@ -12369,8 +12149,6 @@ def _feed_stage_payload(side: str | None = None, *, with_tune: bool = False, edg
             "lm_travel_decel_ms",
         ):
             payload.pop(k, None)
-        # Doble velocidad OFF: no mandar V2/switch que el MCU pueda aplicar
-        # por un latch viejo (dual=false debe quedar inequívoco en el JSON).
         if not bool(tune["feed_stage"]["dual_speed_enable"]):
             payload["feed_dual_speed_enable"] = False
             v1_r = int(payload.get("feed_r_vel_pps") or 0)
@@ -12420,9 +12198,8 @@ def _feeder_test(side: str, tune: dict) -> dict:
     feed_payload = _motion_tune_flat(tune)
     feed_payload["op"] = "feed_stage"
     feed_payload["side"] = side
-    # Probar: siempre hasta el láser (sin Material).
     feed_payload["mode"] = "laser"
-    feed_payload["timeout_ms"] = 60000  # Probar individual: no usa el tope de ciclo (4 s)
+    feed_payload["timeout_ms"] = 60000
     feed_sent = _cycle_motion_send(feed_payload, timeout_s=65.0)
     found, feed_ok, error_name, feed, _warn = _read_feed_stage(feed_sent)
     _set_machine_ui(feed=feed)
@@ -12457,7 +12234,6 @@ def _purge_feed_side() -> str | None:
         return sides
     if sides in ("LR", "RL"):
         return None
-    # Sin máscara de listos: usar el parámetro de producción.
     fs = _feed_sides_of(_load_cycle_params())
     return fs if fs in ("R", "L") else None
 
@@ -12512,7 +12288,6 @@ def _auto_purge_core(*, dual: bool = False) -> bool:
     _enable_feeder_for_purga("LR" if dual else None)
     label, aviso = _purga_continuar_banner()
     _set_routine_ui(estado_label=label, mensaje=aviso, rutina_manos=True)
-    # Automática: home (no Park). _purge_cut también parte de home.
     if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
         return False
     if not _purga_close_holder() or _ROUTINE["stop"].is_set():
@@ -12530,7 +12305,6 @@ def _auto_purge_core(*, dual: bool = False) -> bool:
         _push_event(f"Purga automática: error en corte ({exc}).", "error")
         return False
     if bool(ok_cut) and not _ROUTINE["stop"].is_set():
-        # Misma regla que tras corte: ON heredado no cuenta; OFF→ON mide la pieza.
         _FEED_EDGE_NEXT = True
         return True
     return False
@@ -12586,10 +12360,8 @@ def _apply_purge_feed_speed(payload: dict) -> dict:
 
 def _feed_laser():
     """Purga: lados activos (feed_sides) hasta su láser. Sin encoder ni compensación."""
-    # Por si quedó un hold/async clean ignorando láser.
     _send_motion_urgent(['{"op":"feeder_stop"}'])
     side = _purge_feed_side()
-    # with_tune para poder fijar 30 rpm constantes en este tramo.
     payload = _feed_stage_payload(side, with_tune=True)
     _apply_purge_feed_speed(payload)
     payload["mode"] = "laser"
@@ -12676,7 +12448,6 @@ def _purga_finish(cancelled: bool) -> None:
             return
     _ROUTINE["soft_stop"] = False
     _ROUTINE.pop("checklist_dual", None)
-    # Corta cualquier feed async que siga corriendo al salir de purga.
     _send_motion_urgent(['{"op":"feeder_stop"}'])
     _feed_prime_clear()
     off_confirmed = True
@@ -12717,13 +12488,9 @@ def _purga_finish(cancelled: bool) -> None:
             )
             return
     else:
-        # Checklist legado / helper: solo marca purga_ok si la revisión lo pidió.
-        if (_MACHINE_STATE.get("checklist") or {}).get("awaiting_purga"):
-            _checklist_update(purga_ok=True, awaiting_purga=False)
         _push_event("Purga terminada.")
         msg = "Purga terminada."
         if recovery:
-            # Sin paso 4: cierra recuperación, banner en pausa; Andon apaga solo.
             with _STATE_LOCK:
                 _MACHINE_STATE["post_error_purga"] = False
             _recovery_clear()
@@ -12741,7 +12508,6 @@ def _purga_finish(cancelled: bool) -> None:
                         ciclo_error="",
                     )
                 else:
-                    # Pieza incompleta: se reintenta desde el 1. cycles_done intacto.
                     _rearm_piece("")
             else:
                 _set_machine_ui(
@@ -12811,7 +12577,6 @@ def _purga_start(_data=None, *, checklist: bool = False) -> tuple[bool, str]:
     if not ready:
         return False, err
     def on_claim():
-        # Tras un error se conserva el paso pausado.
         recovery = bool(_MACHINE_STATE.get("post_error_purga"))
         _ROUTINE["checklist_dual"] = bool(not recovery and (checklist or _checklist_dual_active()))
         _ROUTINE["from_lote"] = bool(_MACHINE_STATE.get("ciclo_en_curso")) and not recovery
@@ -12946,7 +12711,6 @@ def _purge_cut(side: str | None = None) -> bool:
     if not _routine_move_lm_mm(0.0) or _ROUTINE["stop"].is_set():
         return False
 
-    # Banner fijo durante cero / corte / descarga / home.
     _set_routine_ui(estado_label=label, mensaje=aviso)
     ok_g, code_g = _plc_accept_valve(
         _cycle_plc_send({"op": "valve", "name": "gripper", "on": True}),
@@ -12956,7 +12720,6 @@ def _purge_cut(side: str | None = None) -> bool:
         if code_g:
             _push_event(error_codes.format_message(code_g), "error")
         return False
-    # Cerrar holder+encoder antes del corte y dejarlos cerrados al terminar.
     ok_hw, code = _plc_accept_valve(
         _cycle_plc_send(
             {
@@ -12990,7 +12753,13 @@ def _purge_cut(side: str | None = None) -> bool:
         return False
 
     _set_routine_ui(estado_label=label, mensaje=aviso)
-    if not _routine_move_lm_mm(PURGE_DEPOSIT_MM):
+    # Purga: después del corte va al depósito scrap fijo (absoluto).
+    scrap_mm = _scrap_deposit_mm(params)
+    ok_travel, travel_err = _lm_within_travel(scrap_mm, label="Depósito scrap")
+    if not ok_travel:
+        _push_event(travel_err or "Depósito scrap fuera de carrera.", "error")
+        return False
+    if not _routine_move_lm_mm(scrap_mm):
         return False
     if not _routine_sleep_ms(int(params["ms_lm_at_discharge"])):
         return False
@@ -13161,7 +12930,6 @@ def _purga_limpiar_action(data=None) -> tuple[bool, str]:
         return False, "La purga no está en espera."
     if side not in ("R", "L"):
         side = None
-    # Expulsar necesita Enable del lado que se va a mover.
     _enable_feeder_for_purga(side or None)
     ok, err = _start_routine(lambda: _purga_limpiar_run(side))
     if not ok:
@@ -13234,7 +13002,6 @@ def _purga_detener_action(_data=None) -> tuple[bool, str]:
     ):
         return False, "No hay movimiento de purga en curso."
     helper = bool(_ROUTINE.get("helper_only"))
-    # segura: salir de purga (aún sin menú). alimentar/limpiar/corte: soft → espera.
     if fase in ("alimentar", "limpiar", "corte"):
         _ROUTINE["soft_stop"] = True
     else:
@@ -13249,7 +13016,6 @@ def _purga_detener_action(_data=None) -> tuple[bool, str]:
 
 def _posicion_inicial_run() -> None:
     in_purge = _MACHINE_STATE.get("rutina") == "purga"
-    # Home invalida material adelantado: el siguiente Start debe alimentar.
     _feed_prime_clear()
     if not in_purge:
         _set_routine_ui(rutina="posicion_inicial", rutina_fase="", rutina_manos=False, mensaje="Posición inicial.")
@@ -13356,14 +13122,11 @@ def _motion_hw_init_fail_message(sent: dict) -> str:
 def _feeder_init_now() -> tuple[bool, str]:
     ok_link, code = _check_module_link("motion")
     if not ok_link:
-        # Checklist: no devolver E041/E043 aquí — evita enclavar Reset/COM.
         if code == "E041":
             return False, "Sin puerto de Motion. Elígelo en Conexión y reintenta."
         if code == "E042":
             return False, "El puerto no es Motion. Corrige Conexión y reintenta."
         return False, "Motion no respondió. Revisa el puerto y reintenta."
-    # Siempre correr motion_hw_init: el MCU hace probe/adopt. No saltar por
-    # flags sticky (falso Online con drives apagados).
     tune = _load_motion_tune()
     lines = _build_motion_lines("motion_hw_init", tune, {})[1]
     _actuators_set("initializing", "feeder")
@@ -13402,7 +13165,6 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
                     _prefeeder_mark_com_result(False, detail)
                 _enter_machine_error(primary, detail, en_curso=False)
                 return False, detail
-            # Sin falla ni COM: no enclavar error de máquina.
         return False, msg
     global _pf_last_fault_sig, _PF_ERROR_LATCH
     _pf_last_fault_sig = ()
@@ -13459,17 +13221,6 @@ def _checklist_empezar(data) -> tuple[bool, str]:
     return True, "Revisión iniciada."
 
 
-def _checklist_nueva(_data=None) -> tuple[bool, str]:
-    """Conservado por compatibilidad; la HMI ya no ofrece reiniciar tras completar."""
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    _checklist_update(**_checklist_blank())
-    _force_sides_ambos_startup(reason="revisión reiniciada")
-    _set_machine_ui(mensaje="Revisión de arranque reiniciada.")
-    return True, "Revisión reiniciada."
-
-
 def _checklist_prefeeder_side_map(status: dict | None) -> dict:
     """En el checklist ambos enlaces son requeridos, independientemente de producción."""
     out: dict = {}
@@ -13495,7 +13246,6 @@ def _checklist_com_probe_one(which: str) -> dict:
             "sides": _checklist_prefeeder_side_map(None),
         }
     if which == "prefeeder":
-        # Maestro por COM y esclavos R/L por separado (maestro OK ≠ lados OK).
         if not port:
             msg = "Sin puerto asignado para prefeeder."
             try:
@@ -13707,7 +13457,6 @@ def _checklist_com_init(_data=None) -> tuple[bool, str]:
         _actuators_set("offline")
         _checklist_update(hw_init_ok=False)
         return False, err
-    # Igual que Posición inicial: LM en home + aire/PLC apagado.
     if _serial_port("plc"):
         ok_plc, code_plc = _check_module_link("plc")
         if not ok_plc:
@@ -13726,7 +13475,7 @@ def _checklist_com_init(_data=None) -> tuple[bool, str]:
             _checklist_update(hw_init_ok=False)
             return False, err_pf
     _force_sides_ambos_startup(reason="home en checklist")
-    _checklist_update(hw_init_ok=True, alimentador_ok=True, eje_ok=True)
+    _checklist_update(hw_init_ok=True)
     _push_event("Checklist: Motion inicializado (CAN + LM home) y PLC all_off.")
     return True, "Inicialización lista."
 
@@ -13804,7 +13553,6 @@ def _checklist_aire_run() -> None:
             ),
         )
         return
-    # Publica ON antes del settle para que el poll muestre Encendido durante los 2 s.
     _checklist_aire_publish(True, True)
     _set_routine_ui(
         rutina="checklist",
@@ -13927,249 +13675,6 @@ def _checklist_holgura(_data=None) -> tuple[bool, str]:
     return True, "Holgura y material confirmados."
 
 
-def _checklist_actuadores_reset_progress() -> None:
-    _checklist_update(
-        actuadores_deposit_ok=False,
-        actuadores_max_ok=False,
-        actuadores_confirm_deposit=False,
-        actuadores_confirm_max=False,
-        actuadores_max_pending=False,
-        actuadores_mm_l=None,
-        actuadores_mm_r=None,
-    )
-
-
-def _checklist_actuadores_mm_ok(mm) -> bool:
-    try:
-        val = float(mm)
-    except (TypeError, ValueError):
-        return False
-    return abs(val - CHECKLIST_ACT_IDEAL_MM) <= CHECKLIST_ACT_TOL_MM + 1e-9
-
-
-def _checklist_actuadores_run() -> None:
-    """Alimenta ambos lados (como Probar) y hace purga/depósito normal."""
-    _checklist_actuadores_reset_progress()
-    _set_routine_ui(
-        rutina="checklist",
-        rutina_fase="actuadores",
-        rutina_manos=True,
-        mensaje="Alimentando L y R hasta el láser.",
-    )
-    if not _purga_close_holder():
-        _set_routine_ui(
-            rutina="",
-            rutina_fase="",
-            rutina_manos=False,
-            mensaje="No se cerró holder y encoder. La prueba queda pendiente.",
-        )
-        return
-    if _ROUTINE["stop"].is_set():
-        _send_motion_urgent(['{"op":"feeder_stop"}'])
-        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
-        return
-    _set_routine_ui(mensaje="Alimentando L y R hasta el láser.")
-    ok_feed, code, _feed = _feed_laser()
-    if _ROUTINE["stop"].is_set():
-        _send_motion_urgent(['{"op":"feeder_stop"}', '{"op":"lmguide_stop"}'])
-        _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False)
-        return
-    if not ok_feed:
-        _push_event(error_codes.format_message(code), "error")
-        _set_routine_ui(
-            rutina="",
-            rutina_fase="",
-            rutina_manos=False,
-            mensaje="La alimentación no llegó al láser. La prueba queda pendiente.",
-        )
-        return
-    _set_routine_ui(
-        mensaje="Material listo. Purga: corte y depósito.",
-    )
-    ok_cut = False
-    try:
-        ok_cut = _purge_cut()
-    except Exception as exc:
-        _push_event(f"Prueba de actuadores: error en depósito ({exc}).", "error")
-        ok_cut = False
-    if _ROUTINE["stop"].is_set():
-        _send_motion_urgent(
-            ['{"op":"feeder_stop"}', '{"op":"lmguide_stop"}', '{"op":"blower_off"}']
-        )
-        _set_routine_ui(
-            rutina="",
-            rutina_fase="",
-            rutina_manos=False,
-            mensaje="Prueba cancelada.",
-        )
-        return
-    if not ok_cut:
-        _set_routine_ui(
-            rutina="",
-            rutina_fase="",
-            rutina_manos=False,
-            mensaje="El depósito no se completó. La prueba queda pendiente.",
-        )
-        return
-    _checklist_update(actuadores_deposit_ok=True)
-    _set_routine_ui(
-        rutina="",
-        rutina_fase="",
-        rutina_manos=False,
-        mensaje=(
-            f"Piezas depositadas. Mide L y R: "
-            f"{CHECKLIST_ACT_IDEAL_MM:.0f} ± {CHECKLIST_ACT_TOL_MM} mm."
-        ),
-    )
-
-
-def _checklist_actuadores(_data=None) -> tuple[bool, str]:
-    if _checklist_now().get("paso") != 5:
-        return False, "La prueba de actuadores no corresponde a este paso."
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    ready, err = _require_links()
-    if not ready:
-        return False, err
-    ok, err = _start_routine(_checklist_actuadores_run)
-    if not ok:
-        return False, err
-    return True, "Prueba en curso: alimentación y depósito."
-
-
-def _checklist_actuadores_continuar(data=None) -> tuple[bool, str]:
-    ch = _checklist_now()
-    if ch.get("paso") != 5:
-        return False, "Este paso no está activo."
-    if not ch.get("actuadores_deposit_ok"):
-        return False, "Primero realiza la prueba."
-    raw = data or {}
-    try:
-        mm_l = float(raw.get("mm_l", ch.get("actuadores_mm_l")))
-        mm_r = float(raw.get("mm_r", ch.get("actuadores_mm_r")))
-    except (TypeError, ValueError):
-        return False, "Ingresa la medida de L y R en mm."
-    if not (
-        _checklist_actuadores_mm_ok(mm_l) and _checklist_actuadores_mm_ok(mm_r)
-    ):
-        return False, (
-            f"Las medidas deben quedar en "
-            f"{CHECKLIST_ACT_IDEAL_MM:.0f} ± {CHECKLIST_ACT_TOL_MM} mm."
-        )
-    _checklist_update(
-        actuadores_deposit_ok=True,
-        actuadores_confirm_deposit=True,
-        actuadores_confirm_max=True,
-        actuadores_mm_l=round(mm_l, 1),
-        actuadores_mm_r=round(mm_r, 1),
-        paso=6,
-    )
-    return True, "Medidas validadas."
-
-
-def _checklist_home_run() -> None:
-    """Legado: referencia LM aislada (ya cubierta por motion_hw_init en paso 2)."""
-    _set_routine_ui(rutina="checklist", mensaje="Buscando la referencia mecánica del eje.")
-    # Acercamiento viaje + torque: mismo presupuesto que motion_hw_init.
-    sent = _cycle_motion_send({"op": "lmguide_home"}, timeout_s=120.0)
-    if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(sent, "lmguide_home"):
-        _set_routine_ui(rutina="", mensaje="La referencia del eje no se completó.")
-        return
-    _checklist_update(eje_ok=True)
-    _set_routine_ui(rutina="", mensaje="Eje en referencia.")
-
-
-def _checklist_home(_data=None) -> tuple[bool, str]:
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    ok_link, code = _check_module_link("motion")
-    if not ok_link:
-        return False, error_codes.format_message(code)
-    _force_sides_ambos_startup(reason="home en checklist")
-    ok, err = _start_routine(_checklist_home_run)
-    if not ok:
-        return False, err
-    return True, "Buscando referencia del eje."
-
-
-def _checklist_recorrido_run() -> None:
-    """Legado: recorrido a descarga + home."""
-    _set_routine_ui(rutina="checklist", mensaje="Recorrido del eje.")
-    params = _load_cycle_params()
-    pos = _lm_cut_and_discharge(params)
-    if pos is not None:
-        _cut_mm, disc = pos
-        tune = _load_motion_tune()
-        puu = _mm_to_puu(disc)
-        payload = {
-            "op": "lmguide_move",
-            "puu": puu,
-            "move_id": _next_lm_move_id(),
-        }
-        payload.update(_lm_cmd_fields(tune, for_cut=False))
-        move = _cycle_motion_send(payload, timeout_s=40.0)
-        if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(move, "lmguide_move"):
-            _set_routine_ui(rutina="", mensaje="El recorrido no se completó.")
-            return
-        if not _routine_sleep_ms(int(params["ms_lm_at_discharge"])):
-            _set_routine_ui(rutina="", mensaje="Recorrido detenido.")
-            return
-    else:
-        _push_event("Sin longitud suficiente para la descarga. El recorrido solo regresa a cero.", "warn")
-    home = {
-        "op": "lmguide_move",
-        "target": "home",
-        "move_id": _next_lm_move_id(),
-        **_lm_cmd_fields(_load_motion_tune(), for_cut=False),
-    }
-    home = _cycle_motion_send(home, timeout_s=40.0)
-    if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(home, "lmguide_move"):
-        _set_routine_ui(rutina="", mensaje="El eje no regresó a cero.")
-        return
-    _checklist_update(recorrido_ok=True)
-    _set_routine_ui(rutina="", mensaje="Recorrido listo.")
-
-
-def _checklist_recorrido(_data=None) -> tuple[bool, str]:
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    ok, err = _start_routine(_checklist_recorrido_run)
-    if not ok:
-        return False, err
-    return True, "Recorrido en curso."
-
-
-def _checklist_eje_listo(_data=None) -> tuple[bool, str]:
-    return False, "Paso sustituido por COM/inicialización y actuadores."
-
-
-def _checklist_preparar(_data=None) -> tuple[bool, str]:
-    """Compat: redirige a inicialización del paso 2."""
-    return _checklist_com_init(_data)
-
-
-def _checklist_purga(_data=None) -> tuple[bool, str]:
-    """Purga normal reusable; no avanza el checklist de 8 pasos."""
-    blocked = _checklist_motion_free()
-    if blocked:
-        return False, blocked
-    _checklist_update(awaiting_purga=True, purga_ok=False)
-    ok, msg = _purga_start(checklist=True)
-    if not ok:
-        _checklist_update(awaiting_purga=False)
-    return ok, msg
-
-
-def _checklist_purga_hecha(_data=None) -> tuple[bool, str]:
-    ch = _checklist_now()
-    if not ch.get("purga_ok"):
-        return False, "Primero termina la purga."
-    return True, "Purga de revisión lista."
-
-
 def _checklist_push_target_length(mm: float) -> bool:
     """Publica target_length a Motion sin marcar fallo de ciclo de producción."""
     _MOTION_DATA["target_length_mm"] = float(mm)
@@ -14197,7 +13702,6 @@ def _checklist_piezas_run() -> None:
                 mensaje="Piezas de prueba detenidas.",
             )
             return
-        # Primero purga; luego las piezas de prueba, todo en automático.
         if not _auto_purge_core(dual=True):
             _set_routine_ui(
                 rutina="",
@@ -14236,15 +13740,11 @@ def _checklist_piezas_run() -> None:
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
         _set_machine_ui(ciclo_error="", feed={"R": None, "L": None})
-        # _run_sides() fuerza LR en checklist, pero el corte usa SIDE_READY.
-        # Sin esto se alimenta/mueve y se omiten ambos cortadores (lado no listo).
         for s in ("R", "L"):
             _SIDE_READY[s] = True
             _SIDE_READY["need_purge_" + s] = False
             _SIDE_READY["purge_ok_" + s] = False
         _SIDE_READY["both_empty_lock"] = False
-        # Una sola pasada R+L. Si quedó un lote de producción active, el worker
-        # seguiría con más ciclos y acreditaría piezas de 200 mm al pedido.
         saved_lot = {
             "active": bool(_LOT.get("active")),
             "tray_wait": bool(_LOT.get("tray_wait")),
@@ -14256,7 +13756,6 @@ def _checklist_piezas_run() -> None:
         _LOT["purge_before"] = False
         _LOT["home_before"] = False
         try:
-            # _run_sides() fuerza LR con rutina=checklist → 1 pieza R + 1 pieza L.
             _cycle_worker(0)
         finally:
             _LOT["active"] = saved_lot["active"]
@@ -14282,7 +13781,6 @@ def _checklist_piezas_run() -> None:
         _checklist_update(piezas_cortadas=True)
         _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False, mensaje="")
     finally:
-        # Restaura la longitud del modelo; la prueba no debe dejar 200 mm en Motion.
         restore = prev_len
         if restore is None:
             try:
@@ -14295,7 +13793,6 @@ def _checklist_piezas_run() -> None:
                     "Checklist: no se restauró la longitud del modelo en Motion.",
                     "warn",
                 )
-        # Deja el Prefeeder estabilizado/bloqueado; evita quedar desbloqueado tras el checklist.
         if _prefeeder_required():
             ok_pf, msg_pf = _prefeeder_stabilize_and_lock()
             _prefeeder_refresh_cache()
@@ -14428,7 +13925,6 @@ def _recovery_confirm_piezas(_data=None) -> tuple[bool, str]:
     if not _recovery_lasers_clear_now():
         _recovery_set(sensors_confirmed=False)
         return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
-    # Paso 2 confirma láseres OFF y arranca purga; paso 3 = purgando (manos fuera).
     _recovery_set(lm_at_park=False, sensors_confirmed=True)
     return _recovery_start_auto_purga()
 
@@ -14670,7 +14166,6 @@ def _recovery_material_purga_run():
         return
     _gripper_holding_set(False)
     _set_routine_ui(estado_label=label, mensaje=aviso)
-    # Automática: home (Park solo en purga manual).
     if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
         _recovery_auto_purga_fail("No se alcanzó home en la purga.", code="E044")
         return
@@ -14729,7 +14224,6 @@ def _recovery_material_purga_run():
     if not ok_en:
         _recovery_auto_purga_fail(en_err or "No se pudieron habilitar los lados.")
         return
-    # Igual que recuperación normal: cierra purga/recuperación y deja pausa para el operador.
     _purga_finish(False)
 
 
@@ -14844,7 +14338,6 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
         return
     fail_code = str(code or "").strip().upper()
     fail_msg = str(msg or "").strip()
-    # Si el fallo de purga trae código propio, actualizar el recuadro de error.
     if fail_code:
         try:
             fail_msg = error_codes.format_message(fail_code)
@@ -14862,7 +14355,6 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
         if fail_msg:
             fields["mensaje"] = fail_msg
         _recovery_set(**fields)
-    # INSTRUCCIONES: solo la acción; el diagnóstico queda en el recuadro.
     _recovery_set_guide(
         _purga_error_action_guide(
             fail_code,
@@ -14893,7 +14385,6 @@ def _recovery_auto_purga_run() -> None:
     _recovery_set_guide("")
     _set_machine_ui(mensaje=_recovery_banner_hint())
 
-    # Tiempo para leer el aviso antes de mover.
     if not _routine_sleep_ms(500):
         _recovery_auto_purga_fail("Purga cancelada.")
         return
@@ -14909,13 +14400,11 @@ def _recovery_auto_purga_run() -> None:
         )
         return
     _gripper_holding_set(False)
-    # Banner fijo durante toda la limpia automática.
     _set_routine_ui(estado_label=label, mensaje=aviso)
     if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(0.0):
         _recovery_auto_purga_fail("No se alcanzó home en la purga.", code="E044")
         return
 
-    # Misma secuencia que Alimentar + Continuar de la purga manual (sin Park).
     if _ROUTINE["stop"].is_set():
         _recovery_auto_purga_fail("Purga cancelada.")
         return
@@ -15062,7 +14551,6 @@ def _recovery_retry_purga(_data=None) -> tuple[bool, str]:
         return _recovery_material_continue(_data)
     if rec.get("step") != "purga_error":
         return False, "Retry aplica cuando la purga automática falló."
-    # Error de purga → regresa al paso 2 (sensores + confirmar).
     _recovery_set(step="piezas", busy=False, sensors_confirmed=False)
     _recovery_set_guide(
         "1. Retira el material hasta apagar ambos sensores láser. "
@@ -15083,7 +14571,6 @@ def _recovery_cancel_purga(_data=None) -> tuple[bool, str]:
     if _MACHINE_STATE.get("rutina") == "purga":
         _ROUTINE["purga_user_cancel"] = True
         fase = str(_MACHINE_STATE.get("rutina_fase") or "")
-        # Misma lógica segura que purga_detener: soft en movimiento, hard en segura.
         if fase in ("alimentar", "limpiar", "corte"):
             _ROUTINE["soft_stop"] = True
         else:
@@ -15162,7 +14649,6 @@ def _recovery_skip(data=None) -> tuple[bool, str]:
     _prod_log_error_outcome("skip")
     with _STATE_LOCK:
         _MACHINE_STATE["post_error_purga"] = False
-    # Skip cierra la recuperación: no dejar error/código colgado en el banner.
     _gripper_holding_set(False)
     _recovery_clear()
     keep = bool(
@@ -15215,7 +14701,6 @@ def _recovery_done(data=None) -> tuple[bool, str]:
     if rec.get("step") not in allowed:
         return False, "La recuperación aún no termina."
     if rec.get("step") != "listo":
-        # Salir del popup (X) está permitido; no borra ni reanuda.
         return True, "Puedes volver cuando quieras."
     if _cycle_error_active():
         return False, "Hay un error activo. No se puede reanudar."
@@ -15246,19 +14731,12 @@ _ROUTINE_ACTIONS = {
     ),
     "posicion_inicial": _posicion_inicial,
     "checklist_empezar": _checklist_empezar,
-    "checklist_nueva": _checklist_nueva,
     "checklist_com_probar": _checklist_com_probar,
     "checklist_com_init": _checklist_com_init,
     "checklist_com_continuar": _checklist_com_continuar,
     "checklist_aire": _checklist_aire,
     "checklist_aire_continuar": _checklist_aire_continuar,
     "checklist_holgura": _checklist_holgura,
-    "checklist_home": _checklist_home,
-    "checklist_recorrido": _checklist_recorrido,
-    "checklist_eje_listo": _checklist_eje_listo,
-    "checklist_preparar": _checklist_preparar,
-    "checklist_purga": _checklist_purga,
-    "checklist_purga_hecha": _checklist_purga_hecha,
     "checklist_piezas": _checklist_piezas,
     "checklist_medicion": _checklist_medicion,
     "checklist_ciclos_confirmar": _checklist_ciclos_confirmar,
@@ -15345,7 +14823,8 @@ def api_gross_time():
                 if row:
                     parsed.append(row)
             rows = parsed[-limit:]
-            rows.reverse()  
+            rows.reverse()
+    except OSError as exc:
         return jsonify({"ok": False, "error": str(exc), "rows": [], "open": {}}), 500
     return jsonify({
         "ok": True,
@@ -15582,7 +15061,6 @@ def cycle_config():
         if k in patch
     }
     for key in _DEFAULT_CYCLE_PARAMS:
-        # deposit_max_travel_mm es fijo en cycle.json (no editable por HMI).
         if key in patch and patch[key] is not None and key not in (
             "cut_comp_mode",
             "deposit_max_travel_mm",
@@ -15605,15 +15083,17 @@ def cycle_config():
     params["cut_comp_l_mm"] = comps["cut_comp_l_mm"]
     params["cut_offset_mm"] = 0.0
     for key in (
+        "deposit_scrap_mm",
+        "deposit_work_gap_mm",
         "deposit_stack_gap_mm",
         "gripper_clearance_mm",
     ):
         params[key] = _num(params.get(key), _DEFAULT_CYCLE_PARAMS[key])
+    params.pop("deposit_scrap_gap_mm", None)
+    params.pop("deposit_work_mm", None)
     params["cut_comp_dual_mm"] = comps["cut_comp_dual_mm"]
     params["cut_comp_r_mm"] = comps["cut_comp_r_mm"]
     params["cut_comp_l_mm"] = comps["cut_comp_l_mm"]
-    # Legado: duración por longitud / retardo HMI ya no aplican (ON al arrancar home).
-    # Tolerancia ±3 mm es solo referencia visual; no se configura en ciclo.
     params.pop("blower_ms_per_mm", None)
     params.pop("blower_ms_min", None)
     params.pop("ms_blower_delay", None)
@@ -15657,7 +15137,6 @@ def cycle_config():
         or "cut_comp_r_mm" in patch
         or "cut_comp_l_mm" in patch
     ) and _LOT.get("active"):
-        # Se guarda siempre; el lote aplica al Reanudar (o al próximo Iniciar).
         lot_comp_changed = _sync_active_lot_cut_comp(params)
         if lot_comp_changed:
             _push_event(
@@ -15863,7 +15342,6 @@ def motion_cmd():
         return jsonify(result)
 
     if op == "lmguide_calibrate":
-        # Un punto: mm pedido vs mm real → nueva escala. Sin Serial.
         try:
             cal = _calibrate_lm_steps_per_mm(tune, body.get("mm_cmd"), body.get("mm_real"))
         except (TypeError, ValueError) as exc:
@@ -15899,7 +15377,6 @@ def motion_cmd():
             _save_motion_tune(tune)
         except OSError:
             return jsonify({"ok": False, "error": "No se pudo guardar Motion.json"}), 500
-        # lmguide_move solo mueve; no ensuciar el log con la pos de jog.
         _log_motion_tune_save(
             skip_keys={"lmguide.pos_puu"} if op == "lmguide_move" else None
         )
@@ -15931,7 +15408,6 @@ def motion_cmd():
             command_ok = bool(reply.get("ok", True))
             break
     if op == "motion_hw_init":
-        # None = aún sin reply definitivo: no marcar Offline y pisar "initializing".
         if command_ok is True:
             _actuators_set("online")
         elif command_ok is False:
@@ -15973,7 +15449,6 @@ def motion_data():
         if key in patch:
             _MOTION_DATA[key] = patch[key]
     if "measure_comp_mm" in patch:
-        # Campo legado del protocolo Motion; ya no alimenta el plan de corte HMI.
         try:
             comp = float(patch["measure_comp_mm"])
         except (TypeError, ValueError):
@@ -15995,7 +15470,6 @@ def motion_data():
 @app.route("/api/plc/status", methods=["GET"])
 def plc_status():
     status = _plc_status_get()
-    # Blower vive en Motion; se fusiona para la UI del panel manual.
     if isinstance(status, dict):
         status = dict(status)
         status["blower"] = bool(_MOTION_BLOWER_ON)
@@ -16015,7 +15489,6 @@ def plc_status():
 def plc_cmd():
     body = request.get_json(silent=True) or {}
     op = (body.get("op") or "").strip()
-    # Blower: MCU Motion (UI del panel PLC sigue usando este endpoint).
     if op in ("blower_on", "blower_off"):
         sent = _motion_blower_send({"op": op, **body}, push_log=False)
         packed = _compact(sent.get("last_payload") or {"op": op})
@@ -16085,7 +15558,6 @@ def prefeeder_tune():
         return jsonify({"ok": False, "error": "No se pudo leer PreFeeder.json"}), 500
 
     if request.method == "GET":
-        # Leer actuales del maestro (NVS). PreFeeder.json solo es espejo local.
         st = None
         if _serial_port("prefeeder"):
             st = _prefeeder_status_get() or _PF_CACHED_STATUS
@@ -16115,7 +15587,6 @@ def prefeeder_tune():
             merged[side] = {**(tune.get(side) or {}), **patch[side]}
     next_tune = _canonical_prefeeder_tune(merged)
 
-    # Guardar = escribir al maestro. El JSON local solo espeja lo confirmado.
     push = {"L": False, "R": False}
     applied: dict[str, bool | None] = {"L": None, "R": None}
     if not _serial_port("prefeeder"):
@@ -16149,13 +15620,11 @@ def prefeeder_tune():
                 )
         if live is not None:
             next_tune[side] = live
-    # Espejo local = lo que quedó en el maestro.
     try:
         _save_prefeeder_tune(next_tune)
     except OSError:
         return jsonify({"ok": False, "error": "No se pudo guardar PreFeeder.json"}), 500
     try:
-        # Solo lados tocados en el patch (Guardar L / Guardar R).
         before_pf = {
             s: tune.get(s)
             for s in ("L", "R")
@@ -16181,7 +15650,6 @@ def prefeeder_status():
     force = request.args.get("force") == "1"
     status = None
     if port_ok and (force or _prefeeder_comm_active()):
-        # Solo refrescar espejo; el watcher de fallas corre en su hilo (evita doble raise).
         status = _prefeeder_refresh_cache()
     elif _PF_CACHED_STATUS:
         status = _PF_CACHED_STATUS
@@ -16203,8 +15671,6 @@ def prefeeder_cmd():
         state = _public_machine_state()
         stop_view = _prefeeder_operator_stop_view()
         if ok:
-            # Congela la confirmación del comando aunque un refresh concurrente
-            # deje el espejo incompleto un instante.
             stop_view = {
                 **stop_view,
                 "latched": True,
@@ -16276,7 +15742,6 @@ def prefeeder_cmd():
             _prefeeder_watch_once()
         threading.Thread(target=after_release, daemon=True).start()
     return jsonify({"ok": True, "op": "set_force_feed", "side": side, "on": on})
-
 
 
 @app.route("/api/serial", methods=["GET", "POST"])
@@ -16364,7 +15829,6 @@ def serial_module_test():
     which = str(body.get("module") or "").strip().lower()
     if which not in ("motion", "plc", "andon", "prefeeder"):
         return jsonify({"ok": False, "error": "Módulo no reconocido."}), 400
-    # Motion: presupuesto acotado (candado + status + 1 reapertura). HMI alineada.
     probe_timeout = (
         max(1.0, _MOTION_DIAG_TEST_TIMEOUT_MS / 1000.0 - 2.0)
         if which == "motion"
@@ -16377,7 +15841,6 @@ def serial_module_test():
     timeout_ms = _MOTION_DIAG_TEST_TIMEOUT_MS if which == "motion" else None
     if not ok:
         err = error_codes.format_message(code)
-        # PreAlimentador: puede fallar L y R a la vez — mostrar ambos.
         if which == "prefeeder" and code in ("E094", "E097"):
             side_codes = _prefeeder_side_link_codes(_PF_CACHED_STATUS)
             if side_codes:
@@ -16470,9 +15933,6 @@ def _action_rejected(err: str):
                 _MACHINE_STATE.get("estado") == "error"
                 or bool(str(_MACHINE_STATE.get("ciclo_error") or "").strip())
             )
-        # Si ya hay error/recuperación, no relatchear otro código (p. ej. Reset fallido
-        # por COM que devolvía E019 y dejaba al operador atrapado).
-        # Tampoco pisar una recuperación material activa (Liberar→E017 la borraba).
         if already_error or material_rec:
             _set_machine_ui(mensaje=err)
         else:
@@ -16721,14 +16181,10 @@ def _harden_wsgi_bind() -> None:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         return _orig_bind(self)
 
-    BaseWSGIServer.server_bind = _bind_exclusive  # type: ignore[method-assign]
+    BaseWSGIServer.server_bind = _bind_exclusive
 
 
 if __name__ == "__main__":
-    # Sin una línea por cada GET de sondeo del HMI (~400–800 ms).
-    # use_reloader=False: el reloader mata el hilo del ciclo a mitad de un
-    # lmguide_move / feed_stage y al reiniciar deja la HMI en «En espera»
-    # sin código de error (estado en RAM se pierde).
     _hmi_host = "0.0.0.0"
     _hmi_port = _pick_hmi_port(_hmi_host, preferred=5000)
     _harden_wsgi_bind()

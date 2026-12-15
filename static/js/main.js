@@ -5,7 +5,6 @@
   const STORAGE_PLC_BLOWER_MS = "dmat_plc_blower_ms";
   const PARAMS_PASSWORD = "R&D26";
   const ACTUATOR_STAGE_ORDER = ["feeder", "lmguide", "home", "ready"];
-  // Errores de enlace/COM: banner sin solución; Abrir → Parámetros / Conexión.
   const LINK_COM_ERROR_CODES = {
     E010: 1,
     E017: 1,
@@ -193,7 +192,7 @@
   let motionStepsPerMm = 770 / 45;
   let motionPuuSign = -1;
   let motionMmRes = 0.1;
-  let motionFeedShaftIncPerRev = 10000;  // DSY 6091:02
+  let motionFeedShaftIncPerRev = 10000;
   let motionEncPollTimer = null;
   let motionEncPollBusy = false;
   let motionCommandInFlight = false;
@@ -210,7 +209,6 @@
   let processActionInFlight = null;
   let processStopInFlight = false;
   let processStopGeneration = 0;
-  /** Evita doble POST mientras /api/action aún no responde. */
   const uiActionBusy = Object.create(null);
   let purgeActionBusy = false;
   let empleadoConfirmBusy = false;
@@ -235,7 +233,6 @@
   let checklistAirError = "";
   let cycleStepsCatalog = [];
   let plcPollTimer = null;
-  /** Último espejo PLC del /api/state (para Liberar en purga). */
   let lastPlcOutputs = null;
   let lastPrefeederStatus = null;
   let lastMotionSnap = { lm_homed: null, encoder: null };
@@ -258,7 +255,6 @@
   let recoveryMaterialChoice = "";
   let recoveryMaterialSubmitting = false;
   let recoveryMaterialReadingSince = 0;
-  /** "conexion" | "recovery" | "checklist" — destino del botón Abrir del banner. */
   let bannerOpenTarget = "recovery";
   let lastBannerErrorCode = "";
 
@@ -326,7 +322,6 @@
   }
 
   function piecesPerCycle(state) {
-    // Mismo criterio que tiempo restante: pedido Ambos → 2 pza/ciclo.
     const sidesEl = document.querySelector("[data-cycle-param='feed_sides']");
     const raw = String(
       (state && (state.lote_lados || state.feed_sides)) ||
@@ -347,7 +342,6 @@
     const t = Number(cycleS);
     if (!Number.isFinite(t) || t <= 0) return "—";
     const pcs = Math.max(1, Number(pcsPerCycle) || 1);
-    // pza por ventana = ventana / (ciclo / piezas_por_ciclo)
     const rate = perSeconds / (t / pcs);
     if (!Number.isFinite(rate) || rate <= 0) return "—";
     const digits = rate >= 100 ? 0 : rate >= 10 ? 1 : 2;
@@ -398,7 +392,6 @@
 
   function syncModeButtons(state) {
     const mode = currentAppMode(state);
-    // Solo bloquear con ciclo/lote vivo. Charola llena no debe impedir cambiar modo.
     const busyLot = !!(state && (state.ciclo_en_curso || state.lote_activo));
     const loteTerminado = !!(state && state.lote_terminado);
     const modeBlocked = modeSwitching || busyLot || ordenRefreshing || loteTerminado;
@@ -451,7 +444,6 @@
       try {
         localStorage.removeItem(STORAGE_MODEL);
       } catch (e) {
-        /* ignore */
       }
     }
     if (els.ordenStatus) {
@@ -470,7 +462,6 @@
       }
     }
     const develop = currentAppMode(state) === "develop";
-    // Modelo siempre es salida: viene de la orden (producción) o del trial (develop).
     if (els.selectModelo) {
       els.selectModelo.readOnly = true;
       els.selectModelo.classList.add("is-readonly");
@@ -498,7 +489,6 @@
     if (modeSwitching || ordenRefreshing) return;
     const want = mode === "develop" ? "develop" : "produccion";
     if (currentAppMode() === want) {
-      // Ya estamos en ese modo: solo alinear botones (evita “no cambia” por UI desfasada).
       syncModeButtons(latestProcessState);
       return;
     }
@@ -531,7 +521,6 @@
         aborted ? "Timeout al cambiar el modo." : "Error al cambiar el modo.",
         "error"
       );
-      // El servidor pudo haber cambiado igual: re-sincronizar.
       try { await fetchState(); } catch (e) { /* ignore */ }
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
@@ -716,7 +705,6 @@
           if (!stale) applyState(data.state);
           if (request.revision === kanbanEditRevision && !kanbanQueued &&
               readKanbanInput() === request.cantidad) {
-            // Do not apply a snapshot superseded by another action; check live state instead.
             if (stale) await fetchState();
             kanbanUnconfirmed = !latestProcessState ||
               Number(latestProcessState.cantidad) !== request.cantidad ||
@@ -774,14 +762,12 @@
       try {
         localStorage.setItem(STORAGE_MODEL, modelo);
       } catch (e) {
-        /* ignore */
       }
       syncModelSelect(modelo);
     } else {
       try {
         localStorage.removeItem(STORAGE_MODEL);
       } catch (e) {
-        /* ignore */
       }
       syncModelSelect("");
     }
@@ -876,13 +862,11 @@
   }
 
   async function maybeRestoreModelFromLocal() {
-    // En producción el modelo solo viene de la orden API. No resucitar uno viejo.
     if (currentAppMode(latestProcessState) !== "develop") return;
     let saved = "";
     try {
       saved = localStorage.getItem(STORAGE_MODEL) || "";
     } catch (e) {
-      /* ignore */
     }
     if (!saved) return;
     if (els.selectModelo && String(els.selectModelo.value || "").trim()) return;
@@ -898,7 +882,6 @@
     try {
       localStorage.setItem(STORAGE_EVENTS, visible ? "1" : "0");
     } catch (e) {
-      /* ignore */
     }
     if (visible) {
       renderProdLog(pendingProdLog);
@@ -916,7 +899,6 @@
     try {
       localStorage.setItem(STORAGE_THEME, next);
     } catch (e) {
-      /* ignore */
     }
     if (els.themeToggle) {
       els.themeToggle.setAttribute(
@@ -938,13 +920,11 @@
         return;
       }
     } catch (e) {
-      /* ignore */
     }
     applyTheme("light");
   }
 
   function loadEventsPreference() {
-    // Off por defecto; solo enciende si el usuario lo dejó activo.
     let on = false;
     try {
       on = localStorage.getItem(STORAGE_EVENTS) === "1";
@@ -970,7 +950,6 @@
     if (source !== "poll") actionStateGeneration += 1;
     latestProcessState = state;
 
-    // Arranque/checklist fuerza Ambos: alinear el select sin pisar edición en curso.
     if (!cycleParamsDirty && state.feed_sides) {
       const sidesSel = document.querySelector("[data-cycle-param='feed_sides']");
       if (sidesSel && document.activeElement !== sidesSel) {
@@ -1018,8 +997,6 @@
     } else {
       els.statusBannerLabel.textContent = state.estado_label || "En espera";
     }
-    // Detalle: sin duplicar poco material / catch-up (van solo en statusBannerLowMat).
-    // Durante recuperación: solo el error en el label + botón Abrir.
     if (els.statusBannerDetail) {
       const recoveryUi =
         recoveryErrorActive || estado === "error" || !!state.post_error_purga;
@@ -1080,11 +1057,9 @@
     syncModelSelect(state.numero_modelo || "");
     syncModeloDesc(state);
     els.metricLongitud.textContent = formatMm(state.longitud_modelo_mm);
-    // Tolerancia de referencia visual ±3 mm (no es parámetro de ciclo).
     if (els.metricTolerancia) {
       els.metricTolerancia.textContent = "±3";
     }
-    // Cantidad solo es input en develop; en producción es salida de la orden.
     const develop = currentAppMode(state) === "develop";
     setCantidadInput(
       state.cantidad,
@@ -1132,7 +1107,6 @@
 
     syncProcessControls(state);
     syncCycleStepTestControls(state);
-    // Espejo PLC antes de pintar recuperación (Liberar/Bloquear tubo del helper).
     if (state.plc_outputs && state.plc_outputs.known) {
       lastPlcOutputs = {
         known: true,
@@ -1146,7 +1120,6 @@
     syncRoutine(state);
     if (typeof syncCalFeederBusy === "function") syncCalFeederBusy(state);
     syncRecovery(state);
-    // Tras recrear botones del modal, reaplicar etiqueta según estado actuado.
     if (lastPlcOutputs) syncPlcHolderEncoderButton(lastPlcOutputs);
     syncChecklistBanner(state);
     renderCycleSteps(
@@ -1440,7 +1413,6 @@
       return;
     }
     if (btn.hasAttribute("data-plc-op")) {
-      // Holder/encoder: Liberar tubo si ON (van a OFF); Bloquear tubo si OFF (van a ON).
       if (
         btn.getAttribute("data-plc-name") === "holder_encoder" &&
         btn.hasAttribute("data-plc-keep-label")
@@ -1469,7 +1441,6 @@
     );
   }
 
-  /** true=cerrados (ON), false=abiertos, null=sin lectura fiable. */
   function plcHolderEncoderEngaged(status) {
     if (!status) return null;
     if (status.known === false) return null;
@@ -1477,7 +1448,6 @@
     const encoderOn = status.encoder === true;
     const holderOff = status.holder === false;
     const encoderOff = status.encoder === false;
-    // Cualquiera ON → ocupan Liberar tubo (no exigir ambos; evita etiqueta Bloquear a medias).
     if (holderOn || encoderOn) return true;
     if (holderOff && encoderOff) return false;
     return null;
@@ -1540,7 +1510,6 @@
       .trim();
   }
 
-  /** Quita instrucciones embebidas: banner/caja solo muestran el fallo. */
   function stripErrorInstructions(desc) {
     return String(desc || "")
       .replace(/\s*Abre el aviso para continuar\.?/gi, "")
@@ -1558,7 +1527,6 @@
     const raw = String(mensaje || "").trim();
     const fallbackCode = String(code || "").trim();
     const items = [];
-    // Estándar: "Error E043 Motion: …" (también acepta legado sin "Error ").
     const re = /(?:Error\s+)?([A-Z]?\d+)\s+([^:]+):\s*/gi;
     const starts = [];
     let m;
@@ -1622,7 +1590,6 @@
       const moduleName = String((it && it.module) || "").trim() || "Main";
       let desc = String((it && it.desc) || "").trim();
       if (!desc) desc = "La máquina se detuvo.";
-      // Quitar prefijo legado "Error E090…" si el texto ya lo traía.
       desc = desc.replace(/^(?:Error\s+)?[A-Z]?\d+\s+[^:]+:\s*/i, "").trim() || desc;
       if (isLinkComError(code)) {
         desc = stripLinkComSolution(desc) || desc;
@@ -1763,7 +1730,6 @@
         if (mode === "material") syncRecoveryMaterialReading();
       }
     } catch (e) {
-      /* ignore */
     } finally {
       recoveryPollBusy = false;
     }
@@ -1794,7 +1760,6 @@
         pill.disabled = busy || !recoveryMaterialAllowed(pill.value, right, left);
       });
     }
-    // Una lectura ausente o un lado OFF no cambia la elección del operador.
     const ok = !busy && !!selector && recoveryMaterialAllowed(selector.value, right, left);
     if (cont) cont.disabled = !ok;
     return ok;
@@ -1860,7 +1825,6 @@
     const raw = String(text || "").trim();
     if (!raw) return "";
 
-    // 1. ... 2. ...
     const numbered = raw
       .split(/\s*(?=\d+\.\s)/)
       .map(function (part) {
@@ -1871,7 +1835,6 @@
       return recoveryInstructionListHtml(numbered);
     }
 
-    // Varias oraciones → lista.
     const sentences = raw
       .split(/\.\s+/)
       .map(function (part, idx, arr) {
@@ -1885,7 +1848,6 @@
       return recoveryInstructionListHtml(sentences);
     }
 
-    // Secuencia A → B → C
     const arrows = raw
       .split(/\s*(?:→|->)\s*/)
       .map(function (part) {
@@ -1901,7 +1863,6 @@
     );
   }
 
-  /** Hint de paso del checklist: título + lista enumerada (siempre). */
   function setChecklistStepHint(el, paso, total, items) {
     if (!el) return;
     const steps = (Array.isArray(items) ? items : [items])
@@ -1982,8 +1943,6 @@
       }
     }
     if (idx < 0) return "";
-    // error y liberar comparten el paso 1 en material.
-    // Común: piezas/manguera = 2; purga/purga_error = 3 (último).
     const num =
       material && (step === "error" || step === "liberar")
         ? 1
@@ -2027,7 +1986,6 @@
     ) {
       return true;
     }
-    // Purga: solo en límites (antes de rutina o ya terminada). No mientras rutina=="purga".
     if (step === "purga" && String(rutina || "") !== "purga") return true;
     return false;
   }
@@ -2078,7 +2036,7 @@
       btn.value = opt[0];
       btn.textContent = opt[1];
       btn.setAttribute("data-side-value", opt[0]);
-      btn.disabled = true; // hasta confirmar una lectura válida
+      btn.disabled = true;
       if (pref === opt[0]) {
         btn.classList.add("is-selected");
         btn.setAttribute("aria-pressed", "true");
@@ -2099,7 +2057,6 @@
       });
       sel.appendChild(btn);
     });
-    // Valor virtual para compatibilidad con onRecoveryAction.
     Object.defineProperty(sel, "value", {
       configurable: true,
       get: function () {
@@ -2154,7 +2111,6 @@
           "btn-start",
           "liberar_continue"
         );
-        // Continuar: liberado + ambos láseres apagados (syncRecoveryLaserReading).
         cont.disabled = true;
         required.appendChild(openBtn);
         required.appendChild(cont);
@@ -2226,7 +2182,6 @@
         "btn-start",
         "piezas"
       );
-      // Habilita el poll cuando ambos láseres estén Apagado; arranca purga.
       conf.disabled = true;
       required.appendChild(conf);
       els.recoveryActions.appendChild(required);
@@ -2234,7 +2189,6 @@
     }
     if (step === "purga") {
       if (recoverySkipAvailable(step, rutina)) {
-        // Skip visible arriba; aquí solo Detener.
       }
       els.recoveryActions.appendChild(
         recoveryPrimaryButton("Detener", "btn-stop", "purga_cancel")
@@ -2287,7 +2241,6 @@
       }
     }
 
-    // COM/enlace: no popup de recuperación; Abrir lleva a Conexión.
     if (linkCom && enError) {
       setRecoveryPoll(false);
       recoveryWantOpen = false;
@@ -2442,7 +2395,6 @@
       }
     }
 
-    // Error original solo al inicio; nuevos errores en purga_error.
     const showErrorBox =
       viewStep === "error" ||
       viewStep === "liberar" ||
@@ -2480,7 +2432,6 @@
         : "Sensor láser izquierdo";
     }
 
-    // Material liberar: láseres (como paso 2 común). Seleccionar: sensores material.
     const showHolguraGuide =
       kind === "holgura" && (viewStep === "error" || viewStep === "liberar");
     const showSensors =
@@ -2750,7 +2701,6 @@
     delete uiActionBusy[key];
   }
 
-  /** Feedback inmediato en el botón; el candado de red lo pone sendAction. */
   async function runBusyClick(btn, key, work) {
     if (key && isActionBusy(key)) return { ok: false, busy: true };
     if (btn && btn.getAttribute("aria-busy") === "true") return { ok: false, busy: true };
@@ -2774,7 +2724,6 @@
     const known = Number.isFinite(rev);
     if (known && rev < eventsRev) return;
     if (known && rev === eventsRev && !state.prod_log.length && pendingProdLog.length) {
-      // Misma rev con vista vacía tras Borrar: no reinyectar buffer viejo.
       return;
     }
     if (known) eventsRev = rev;
@@ -2833,7 +2782,6 @@
   }
 
   function pushLocalEvent(texto, tipo) {
-    // Desactivado: sin panel de avisos internos. Reactivar si se pide.
     return;
   }
 
@@ -2981,7 +2929,6 @@
           if (saved) localStorage.setItem(STORAGE_MODEL, saved);
           else localStorage.removeItem(STORAGE_MODEL);
         } catch (e) {
-          /* ignore */
         }
       }
       if (data.state) applyState(data.state);
@@ -3089,7 +3036,6 @@
     if (!Number.isFinite(mm)) return "";
     const snapped = motionSnapMm(mm);
     if (!Number.isFinite(snapped)) return "";
-    // Siempre un decimal: 500 → "500.0" (evita stepMismatch del input).
     return snapped.toFixed(1);
   }
 
@@ -3345,7 +3291,6 @@
       } else if (data && data.command_ok === false) {
         applyActuatorsStatus({ state: "offline", stage: "" });
       }
-      // command_ok null: deja initializing; /api/state confirma Online/Offline.
       fetchState();
       return;
     }
@@ -3399,7 +3344,6 @@
   }
 
   function motionShowEncoder(encoder) {
-    // Poll de sensores Motion (láser/material). Sin lectura de encoder OM.
     ["R", "L"].forEach(function (side) {
       const laserLed = document.getElementById(side === "R" ? "laserLedR" : "laserLedL");
       const materialLed = document.getElementById(
@@ -3448,13 +3392,6 @@
           }
         }
         if (data.actuators) applyActuatorsStatus(data.actuators);
-        if (document.getElementById("checklistLmIndicators")) {
-          const ch = (lastChecklistState && lastChecklistState.checklist) || {};
-          syncChecklistLmIndicators(lastMotionSnap, ch);
-        }
-        if (document.getElementById("checklistLaserIndicators")) {
-          syncChecklistLaserIndicators(data.encoder);
-        }
       } else {
         motionShowEncoder(null);
       }
@@ -4108,7 +4045,6 @@
       opt.textContent = port.label;
       select.appendChild(opt);
     });
-    // COM asignado pero temporalmente ausente: conservar y etiquetar.
     if (current && !portIsPresent(current)) {
       const ghost = document.createElement("option");
       ghost.value = current;
@@ -4151,7 +4087,6 @@
       }
       return;
     }
-    // Asignación conservada con COM temporalmente ausente.
     if (!portIsPresent(assign)) {
       const online = serialUi.online[mod.key];
       setModuleLinkState(
@@ -4238,7 +4173,6 @@
     serialUi.assign.plc = payload.plc;
     serialUi.assign.andon = payload.andon;
     serialUi.assign.prefeeder = payload.prefeeder;
-    // Al cambiar un puerto se invalida su prueba anterior.
     ["motion", "plc", "andon", "prefeeder"].forEach(function (key) {
       if (prev[key] !== serialUi.assign[key]) delete serialUi.online[key];
     });
@@ -4292,8 +4226,6 @@
 
   function closeSettings(opts) {
     els.settingsModal.hidden = true;
-    // Si se abre otro modal encima, no devolver el foco a Configuración
-    // (rompe el overlay nuevo y puede cerrarlo al instante).
     if (opts && opts.skipFocus) return;
     if (els.btnAppSettings) els.btnAppSettings.focus();
   }
@@ -4303,7 +4235,6 @@
   if (els.selectAndonPort) els.selectAndonPort.addEventListener("change", saveSerialPorts);
   if (els.selectPrefeederPort) els.selectPrefeederPort.addEventListener("change", saveSerialPorts);
 
-  // Alineado con app._MOTION_DIAG_TEST_TIMEOUT_MS (candado + status + reapertura).
   const MOTION_COM_TEST_MS = 22000;
   const DEFAULT_COM_TEST_MS = 16000;
 
@@ -4829,12 +4760,6 @@
         extra.mm_l = left ? left.value : "";
         extra.mm_r = right ? right.value : "";
       }
-      if (op === "checklist_actuadores_continuar") {
-        const inL = document.getElementById("checkActMmL");
-        const inR = document.getElementById("checkActMmR");
-        extra.mm_l = inL ? inL.value : "";
-        extra.mm_r = inR ? inR.value : "";
-      }
       if (op === "checklist_com_init") {
         applyActuatorsStatus({ state: "initializing", stage: "feeder" });
         setStatePoll(true);
@@ -4990,7 +4915,6 @@
         motionTuneDirty = true;
       }
     }
-    // checkbox dispara change; number/text también input
     els.motionTuneForm.addEventListener("input", markMotionTuneDirty);
     els.motionTuneForm.addEventListener("change", markMotionTuneDirty);
   }
@@ -5154,7 +5078,6 @@
     });
   }
 
-  /* Calibración alimentadores: Probar → Revisar piezas → medir 55 ± 0.5 → OK */
   const CAL_FEED_IDEAL_MM = 55.0;
   const CAL_FEED_TOL_MM = 0.5;
 
@@ -5330,12 +5253,10 @@
   async function runPlcButton(btn) {
     const op = btn.getAttribute("data-plc-op");
     if (!op) return;
-    // Un click enciende y se mantiene; otro click apaga. No hace falta sostener.
     if (btn.dataset.plcBusy === "1") return;
     flashButton(btn);
     if (op === "valve") {
       const name = btn.getAttribute("data-plc-name");
-      // Liberar/Bloquear tubo: espejo PLC si es fiable; si no, aria-pressed.
       let on = btn.getAttribute("aria-pressed") !== "true";
       if (name === "holder_encoder") {
         const engaged = plcHolderEncoderEngaged(lastPlcOutputs);
@@ -5348,7 +5269,6 @@
       if (!data || data.command_ok !== true) {
         setPlcPressed(btn, !on);
       } else if (data.status) {
-        // sendPlcOp ya aplicó status; reforzar Liberar por si el reply fue parcial.
         syncPlcHolderEncoderButton(data.status);
       }
       return;
@@ -5396,7 +5316,6 @@
       const data = await res.json();
       if (data.ok && data.status) applyPlcStatus(data.status);
     } catch (err) {
-      /* sin puerto: se conserva el estado de los botones */
     }
   }
 
@@ -5461,8 +5380,6 @@
       const data = await res.json();
       const stopView = prefeederStopViewFromPayload(data);
       if (data && data.state) applyState(data.state);
-      // El backend solo pone ok=true tras ACK + ambos lados. No exigir también
-      // stopView.confirmed: un espejo incompleto justo después no debe tapar Detenido.
       const confirmed = !!(res.ok && data && data.ok === true);
       if (!confirmed) {
         const message = prefeederStopNoteText(
@@ -5573,7 +5490,6 @@
       pfPaintSensor(document.getElementById("pfTens" + side), !!sen.tension, true);
       if (block && block.cfg) tuneFromMaster[side] = block.cfg;
     });
-    // No pisar valores que el operador está editando o aún no guardó.
     if (els.prefeederTuneForm && Object.keys(tuneFromMaster).length) {
       prefeederFormFromTune(tuneFromMaster);
     }
@@ -5658,7 +5574,6 @@
     try {
       localStorage.setItem(STORAGE_PLC_BLOWER_MS, String(Math.round(ms)));
     } catch (err) {
-      /* ignore */
     }
   }
 
@@ -5722,7 +5637,6 @@
   }
 
   function isOrdenSetupLocked() {
-    // Sin catálogo local: el modelo no se edita a mano (orden API o trial).
     return true;
   }
 
@@ -5733,7 +5647,6 @@
       try {
         els.selectModelo.select();
       } catch (e) {
-        /* ignore */
       }
       renderModelComboList("", true);
     });
@@ -5803,12 +5716,10 @@
         const current = String(
           (latestProcessState && latestProcessState.numero_modelo) || ""
         ).trim();
-        // Orden/API u override con longitud: conserva el valor del estado.
         if (typed && typed === current) {
           syncModeloDesc(latestProcessState);
           return;
         }
-        // Texto vacío o inválido (p. ej. "00"): vuelve a Sin selección.
         clearModeloSelection(true);
       }, 120);
     });
@@ -5878,7 +5789,6 @@
     if (!btn) return;
     btn.classList.toggle("is-active", !!on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
-    /* flashButton puede dejar is-vivid si is-active llega antes del timeout */
     btn.classList.remove("is-vivid");
   }
 
@@ -5992,7 +5902,6 @@
       setButtonOn(home, rutina === "posicion_inicial");
     }
     if (els.statusBannerActions) {
-      // Helpers de purga solo en rutina=purga. Material usa los del popup.
       const singleSide = String(state.single_side_active || "")
         .trim()
         .toUpperCase();
@@ -6001,7 +5910,6 @@
         state.recovery.active &&
         state.recovery.step !== "listo"
       );
-      // Un lado activo (poco material) o ambos vacíos (Sin material).
       const showEnableSide =
         ((singleSide === "R" || singleSide === "L") || !!state.sin_material) &&
         !purga &&
@@ -6015,9 +5923,7 @@
           fase === "limpiar" ||
           fase === "corte");
       purgeLaserSides = purgeSidesMask(state);
-      // Continuar exige láser ON de los lados de purga (poll solo en espera).
       setPurgeLaserPoll(!!(purga && purgeIdle && !recoveryActiveUi), purgeLaserSides);
-      // Durante recuperación, controles de purga solo en el popup.
       const showPurge = purga && !recoveryActiveUi;
       const showTray = !!state.charola_llena;
       const habilitarGroup = els.statusBannerActions.querySelector(
@@ -6081,7 +5987,6 @@
           } else if (liberarBtn) {
             btn.disabled = false;
           } else if (continuarBtn) {
-            // Idle + láseres ON de los lados activos (syncPurgeContinuarButton).
             const contBusy =
               purgeActionBusy ||
               isActionBusy(actionBusyKey("operacion_manual", "purga_continuar"));
@@ -6095,7 +6000,6 @@
             btn.disabled = !purgeIdle || actBusy;
           }
         });
-      // Liberar/Bloquear tubo sigue al espejo PLC (banner + helper de recuperación).
       const outs = state.plc_outputs;
       if (outs && outs.known) {
         lastPlcOutputs = {
@@ -6138,7 +6042,6 @@
   function renderChecklistLog(state) {
     const section = checklistSection("Últimas revisiones");
     const rows = Array.isArray(state.checklist_log) ? state.checklist_log.slice() : [];
-    // Más recientes primero; solo las últimas 5.
     rows.reverse();
     const latest = rows.slice(0, 5);
     if (!latest.length) {
@@ -6232,7 +6135,6 @@
     const ch = (view && view.checklist) || {};
     const sample = ch.aire_sample;
     const outs = (view && view.plc_outputs) || {};
-    // Salida activa → espejo en vivo; si no, última captura de la prueba.
     if (outs && outs.known && (outs.holder === true || outs.encoder === true)) {
       return outs;
     }
@@ -6307,7 +6209,6 @@
   }
 
   function syncChecklistStepPolls(paso) {
-    // 2=COM+init (Motion+PF), 3=aire (PLC), 4=holgura (Motion+PF), 5=piezas
     const wantPlc = paso === 3;
     const wantPf = paso === 2 || paso === 4;
     const wantMotion = paso === 2 || paso === 4 || paso === 5;
@@ -6367,7 +6268,6 @@
     const ref = document.createElement("figure");
     ref.className = "checklist-holgura__ref";
     const img = document.createElement("img");
-    // Fuente única: foto real en static/img/checklist-holgura.jpg
     img.src = "/static/img/checklist-holgura.jpg?v=2";
     img.alt = "Límite de holgura: 17 cm sobre el piso (Prefeeder R/L)";
     img.loading = "eager";
@@ -6488,9 +6388,7 @@
     }
     const msg = String((view && view.mensaje) || "").trim();
     if (!msg) return "";
-    // Durante una rutina del checklist sí mostrar progreso.
     if (view && view.rutina) return msg;
-    // Sin rutina: nada de comentarios de éxito; solo fallas / avisos útiles.
     if (
       /correcto|listo|continúa|confirmado|completa|ya se puede|posici[oó]n inicial|eje en cero|medidas guardadas|com correctos|inicializaci[oó]n lista/i.test(
         msg
@@ -6517,7 +6415,6 @@
         el.textContent = "Sin enlace";
         el.classList.add("is-err");
       } else {
-        // Sin muestra aún: conserva el texto de la última prueba COM.
         return;
       }
     });
@@ -6770,10 +6667,6 @@
     }
   }
 
-  function syncChecklistActuadoresIndicators(_ch) {
-    /* Paso 5: medidas L/R; sin LEDs. */
-  }
-
   function syncChecklistHolguraIndicators(status) {
     const st = status || lastPrefeederStatus || {};
     const holgR = !!(st.R && st.R.sensors && st.R.sensors.holgura);
@@ -6829,46 +6722,6 @@
     btn.classList.toggle("is-ready", ready);
   }
 
-  function syncChecklistLmIndicators(snap, ch) {
-    const homed = !!(snap && snap.lm_homed === true);
-    const ejeOk = !!(ch && ch.eje_ok);
-    const recOk = !!(ch && ch.recorrido_ok);
-    paintChecklistLed(
-      document.getElementById("checkLmHome"),
-      homed,
-      "En home",
-      "Fuera de home"
-    );
-    paintChecklistLed(
-      document.getElementById("checkLmRef"),
-      ejeOk,
-      "Listo",
-      "Pendiente"
-    );
-    paintChecklistLed(
-      document.getElementById("checkLmTravel"),
-      recOk,
-      "Listo",
-      "Pendiente"
-    );
-  }
-
-  function syncChecklistLaserIndicators(encoder) {
-    const enc = encoder || (lastMotionSnap && lastMotionSnap.encoder) || {};
-    paintChecklistLed(
-      document.getElementById("checkLaserR"),
-      !!(enc.R && enc.R.laser === true),
-      "Detectado",
-      "Sin detección"
-    );
-    paintChecklistLed(
-      document.getElementById("checkLaserL"),
-      !!(enc.L && enc.L.laser === true),
-      "Detectado",
-      "Sin detección"
-    );
-  }
-
   function pfHoldSide(btn) {
     return btn.getAttribute("data-pf-hold") || btn.getAttribute("data-check-pf-hold");
   }
@@ -6917,7 +6770,6 @@
   }
 
   async function finishPfManualHold(hold) {
-    // Lock the gesture until OFF resolves so an old release cannot race a new start.
     if (hold.finishing) return;
     hold.finishing = true;
     hold.wanted = false;
@@ -6947,7 +6799,6 @@
       await postPfManual(hold.side, true, renew);
       if (hold.wanted) setPfManualStatus(hold.side, "on");
     } catch (err) {
-      // Never re-arm automatically after a missed renewal or ambiguous reply.
       if (hold.wanted) {
         const msg = "PreAlimentador " + hold.side + ": " + (err.message || "no se confirmó alimentación manual.");
         pushLocalEvent(msg, "error");
@@ -7011,9 +6862,6 @@
       ch.com_ok,
       ch.hw_init_ok,
       ch.aire_ok,
-      ch.actuadores_deposit_ok,
-      ch.actuadores_mm_l,
-      ch.actuadores_mm_r,
       ch.piezas_cortadas,
       ch.mm_l,
       ch.mm_r,
@@ -7031,7 +6879,6 @@
     const live = document.getElementById("checklistLive");
     const airPanel = document.getElementById("checklistAirIndicators");
     const holgPanel = document.getElementById("checklistHolguraIndicators");
-    const actPanel = document.getElementById("checklistActuadoresIndicators");
     const initPanel = document.getElementById("checklistInitStages");
     const comPanel = document.getElementById("checklistComResults");
     const pasoNow = ch.ok ? 0 : ch.paso || 1;
@@ -7039,19 +6886,17 @@
       live.textContent = checklistLiveText(view);
       if (airPanel) syncChecklistAirIndicators(view);
       if (holgPanel) syncChecklistHolguraIndicators(lastPrefeederStatus);
-      if (actPanel) syncChecklistActuadoresIndicators(ch);
       if (initPanel) syncChecklistInitStages(view.actuators, ch);
       if (comPanel) syncChecklistComPrefeederSides(lastPrefeederStatus);
       syncChecklistStepPolls(pasoNow);
       return;
     }
-    // Si solo cambió el espejo PLC / muestra de aire, actualiza LEDs sin rearmar el paso.
     const baseKey = key.split("|").slice(0, -2).join("|");
     const prevBase = checklistViewKey
       ? checklistViewKey.split("|").slice(0, -2).join("|")
       : "";
     if (
-      (airPanel || holgPanel || actPanel || initPanel || comPanel) &&
+      (airPanel || holgPanel || initPanel || comPanel) &&
       live &&
       baseKey &&
       baseKey === prevBase
@@ -7060,7 +6905,6 @@
       live.textContent = checklistLiveText(view);
       if (airPanel) syncChecklistAirIndicators(view);
       if (holgPanel) syncChecklistHolguraIndicators(lastPrefeederStatus);
-      if (actPanel) syncChecklistActuadoresIndicators(ch);
       if (initPanel) syncChecklistInitStages(view.actuators, ch);
       if (comPanel) syncChecklistComPrefeederSides(lastPrefeederStatus);
       syncChecklistStepPolls(pasoNow);
@@ -7175,7 +7019,6 @@
       );
       step.appendChild(hint);
       step.appendChild(renderChecklistComPanel(ch));
-      // Tras un fallo debe poder reintentarse; no bloquear por comReady.
       actions.appendChild(
         checkButton("Probar conexión", "checklist_com_probar", busy)
       );
@@ -7278,7 +7121,7 @@
             ]
       );
       const measures = document.createElement("div");
-      measures.className = "checklist-actuadores__measures";
+      measures.className = "checklist-measures";
       const left = document.createElement("label");
       left.className = "modal-field";
       left.textContent = "Medida L (mm)";
@@ -7468,7 +7311,6 @@
   async function loadGrossLog() {
     if (!els.grossLogView) return;
     const seq = ++grossLoadSeq;
-    // Si ya hay datos, no vaciar a «Cargando…» (se siente lento).
     if (!grossRowsCache || !grossRowsCache.length) {
       clearGrossTableBody();
       appendGrossRow(["Cargando…"], { empty: true });
@@ -7497,10 +7339,8 @@
   }
 
   function openGrossModal() {
-    // Evita que el mismo click que abrió el modal lo cierre en el overlay.
     grossOverlayGuardUntil = Date.now() + 400;
     if (els.grossModal) els.grossModal.hidden = false;
-    // Pintar caché al instante; luego refrescar en segundo plano.
     if (grossRowsCache && grossRowsCache.length) {
       renderGrossRows(grossRowsCache);
     }
@@ -7889,7 +7729,6 @@
       setButtonBusy(els.empleadoConfirm, false);
     }
     els.empleadoModal.hidden = false;
-    // Tras Skip: quedar encima de Recuperación y enfocar el campo.
     requestAnimationFrame(function () {
       if (els.empleadoInput && els.empleadoModal && !els.empleadoModal.hidden) {
         els.empleadoInput.focus();
@@ -7901,7 +7740,6 @@
   }
 
   function closeEmpleado() {
-    // Cerrar con X cancela el pedido de empleado; no ejecuta Skip.
     empleadoWait = null;
     empleadoConfirmBusy = false;
     if (els.empleadoConfirm) setButtonBusy(els.empleadoConfirm, false);
@@ -8101,7 +7939,6 @@
     try {
       btn.setPointerCapture(ev.pointerId);
     } catch (err) {
-      // Document-level pointerup/cancel and lease expiry still cover release.
     }
     const uncertainSide = ["R", "L"].find(function (key) {
       return pfManualStatus[key] === "unknown";
@@ -8109,7 +7946,6 @@
     const hold = {side: uncertainSide || side, btn: btn, pointerId: ev.pointerId, wanted: true};
     pfManualHold = hold;
     if (uncertainSide) {
-      // This press confirms OFF only, not a restart after an uncertain release.
       finishPfManualHold(hold);
       return;
     }
@@ -8128,7 +7964,6 @@
   document.querySelectorAll("[data-block]").forEach(function (container) {
     const block = container.dataset.block;
     container.querySelectorAll("[data-action]").forEach(function (btn) {
-      // Evita doble handler si hay data-block anidados (p. ej. purga dentro de proceso).
       if (btn.closest("[data-block]") !== container) return;
       btn.addEventListener("click", function () {
         if (btn.disabled || btn.hasAttribute("data-pf-hold")) return;

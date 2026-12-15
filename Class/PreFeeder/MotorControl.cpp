@@ -9,7 +9,6 @@ float motorUiToDriveRpm(float uiSignedShaftRpm)
 
 float motorClampGearRatio(float ratio)
 {
-  // !(ratio >= 1) también atrapa NaN
   if (!(ratio >= 1.0f)) return 1.0f;
   if (ratio > MOTOR_CTRL_GEAR_MAX) return MOTOR_CTRL_GEAR_MAX;
   return ratio;

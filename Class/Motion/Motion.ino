@@ -27,12 +27,12 @@ static EncoderPCNT gEncoders;
 
 static uint32_t gLastEncoderPollMs = 0;
 static bool gFeedStageBusy = false;
-static bool gFeedTickable = false;   // begin terminó; tick puede avanzar
-static bool gFeedAsync = false;      // solape: reply al completar tick (no bloquea LM)
+static bool gFeedTickable = false;
+static bool gFeedAsync = false;
 static bool gReleasePartBusy = false;
-static bool gInFeedTick = false;     // evita reentrada feedStageTick vía feederPoll
-static uint32_t gFeedBeginMs = 0;    // watchdog absoluto del feed (async/solape)
-static uint8_t gSerialPollDepth = 0; // pollSerial anidado (SDO/CAN → feederPoll)
+static bool gInFeedTick = false;
+static uint32_t gFeedBeginMs = 0;
+static uint8_t gSerialPollDepth = 0;
 static char gDeferredSerialLine[512];
 static bool gDeferredSerialPending = false;
 static volatile bool gLmAbortRequested = false;
@@ -72,8 +72,8 @@ struct FeedStageRequest {
   bool useR;
   bool useL;
   bool ignoreLaser;
-  bool ignoreMaterial;  // purga: material puede seguir ausente
-  bool waitNewEdge;     // solape tras corte: ON heredado no cuenta
+  bool ignoreMaterial;
+  bool waitNewEdge;
   uint32_t laserTimeoutMs;
 };
 
@@ -114,7 +114,6 @@ static bool jsonReadBool(const char* json, const char* key, bool defVal) {
   return defVal;
 }
 
-/* "cut" → PR1; cualquier otro / ausente → travel (PR2). */
 static LmMoveProfile jsonReadLmProfile(const char* json, LmMoveProfile defVal) {
   const char* p = nullptr;
   if (!jsonFindKey(json, "profile", &p)) return defVal;
@@ -176,17 +175,16 @@ static bool laserIsOn(MotionSide side) {
   return level == LOW;
 }
 
-static volatile bool gMaterialOn[MOTION_SIDE_COUNT] = {false, false};  // ON = presente
-static volatile bool gMaterialGoneEvent[MOTION_SIDE_COUNT] = {false, false};  // latch ON→OFF
+static volatile bool gMaterialOn[MOTION_SIDE_COUNT] = {false, false};
+static volatile bool gMaterialGoneEvent[MOTION_SIDE_COUNT] = {false, false};
 static uint32_t gMaterialEdgeMs[MOTION_SIDE_COUNT] = {0, 0};
 static bool gMaterialInited = false;
 
-// Avisos Serial diferidos (la tarea FreeRTOS no escribe Serial).
 static volatile bool gNotifyMaterialOff[MOTION_SIDE_COUNT] = {false, false};
 static TaskHandle_t gSensorTaskHandle = nullptr;
 
 static bool materialRawOn(MotionSide side) {
-  if (!PARAM_MATERIAL_SENSOR_ENABLE) return true;  // sin sensor: siempre presente
+  if (!PARAM_MATERIAL_SENSOR_ENABLE) return true;
   int pin = (side == MOTION_SIDE_R) ? MATERIAL_PIN_R : MATERIAL_PIN_L;
   int level = digitalRead(pin);
   if (MATERIAL_ACTIVE_HIGH) return level == HIGH;
@@ -237,7 +235,6 @@ static void materialPoll(uint32_t nowMs) {
         gMaterialGoneEvent[i] = true;
         gNotifyMaterialOff[i] = true;
       } else if (!wasOn && raw) {
-        // Material de vuelta: un flanco viejo no debe seguir como “terminado”.
         gMaterialGoneEvent[i] = false;
       }
     }
@@ -336,40 +333,33 @@ static FeedStageError feedStageWarnToError(FeedStageSideWarn wR, FeedStageSideWa
   return FEED_STAGE_OK;
 }
 
-/* Estado del FeedStage en curso (bloqueante o solape async con release_part). */
 static FeedStageRequest gFeedReq;
 static FeedStageResult gFeedOut;
 static bool gFeedSideStopped[MOTION_SIDE_COUNT];
 static bool gFeedSideValidated[MOTION_SIDE_COUNT];
 static bool gFeedRunR = false;
 static bool gFeedRunL = false;
-/* Alimentación normal: ON al arrancar = ya en posición (no mueve ese lado).
- * waitNewEdge (solape): ON heredado no cuenta; V1 arranca igual; stop solo tras OFF→ON.
- * rawCount: referencia de movimiento V1→V2 (no afectada por setZero de medición). */
 static bool gFeedLaserEdgeArmed[MOTION_SIDE_COUNT] = {true, true};
 static FeedStageError gFeedFail = FEED_STAGE_OK;
-static uint32_t gFeedT0 = 0;  // primer TX V1 (timeout láser / skew)
-static uint32_t gFeedSideTxMs[MOTION_SIDE_COUNT] = {0, 0};  // TX V1 por lado
-static uint32_t gFeedSideT0[MOTION_SIDE_COUNT] = {0, 0};  // inicio de movimiento real (V1→V2)
+static uint32_t gFeedT0 = 0;
+static uint32_t gFeedSideTxMs[MOTION_SIDE_COUNT] = {0, 0};
+static uint32_t gFeedSideT0[MOTION_SIDE_COUNT] = {0, 0};
 static bool gFeedSideStarted[MOTION_SIDE_COUNT] = {false, false};
 static bool gFeedV1Confirmed[MOTION_SIDE_COUNT] = {false, false};
 static int64_t gFeedMotionRefRaw[MOTION_SIDE_COUNT] = {0, 0};
-static bool gFeedStartLPending = false;  // L espera skew tras V1 de R
+static bool gFeedStartLPending = false;
 static uint32_t gFeedStartLAt = 0;
 static FeedStageSideWarn gFeedSideWarn[MOTION_SIDE_COUNT] = {
     FEED_WARN_NONE, FEED_WARN_NONE};
-/* Latch del perfil PV del feed en curso (set_tune no altera el movimiento actual). */
 static bool gFeedDualSpeed = false;
-static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};  // independiente R/L
-static uint32_t gFeedLaserDebounceMs = 0;  // ON continuo antes de paro
-static uint32_t gFeedLaserOnSince[MOTION_SIDE_COUNT] = {0, 0};  // 0 = sin ventana
+static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};
+static uint32_t gFeedLaserDebounceMs = 0;
+static uint32_t gFeedLaserOnSince[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel1Pps[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel2Pps[MOTION_SIDE_COUNT] = {0, 0};
 static bool gFeedSpeed2Sent[MOTION_SIDE_COUNT] = {false, false};
-/* Re-StartPv si V1 no genera movimiento (solape/CAN); una vez por lado. */
 static bool gFeedMotionKickDone[MOTION_SIDE_COUNT] = {false, false};
 static const uint32_t FEED_MOTION_KICK_MS = 250u;
-/* Diagnóstico compacto por lado (una línea al cerrar). */
 struct FeedSideDiag {
   uint32_t tRecv;
   uint32_t tPrepDone;
@@ -394,16 +384,13 @@ struct FeedSideDiag {
 };
 static FeedSideDiag gFeedDiag[MOTION_SIDE_COUNT] = {};
 static uint32_t gFeedLastTickMs = 0;
-/* Confirmaciones SDO de 0x60FF en curso (no bloquean arranque L ni V2). */
 static CanSdoPending gFeedVelSdo[MOTION_SIDE_COUNT] = {};
 static uint32_t gFeedVelSdoDeadline[MOTION_SIDE_COUNT] = {0, 0};
 static uint8_t gFeedVelSdoAttempts[MOTION_SIDE_COUNT] = {0, 0};
-static uint8_t gFeedVelSdoPhase[MOTION_SIDE_COUNT] = {0, 0};  // 1=V1, 2=V2
+static uint8_t gFeedVelSdoPhase[MOTION_SIDE_COUNT] = {0, 0};
 static int32_t gFeedVelSdoCmd[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVelSdoTTx[MOTION_SIDE_COUNT] = {0, 0};
 
-/* Durante feed async no tirar ACK SDO: canServiceRxDrain los descarta y el
- * solape se queda sin V2/timeout (release_part / loop). */
 static void canRxService() {
   if (gFeedStageBusy && gFeedTickable) {
     feederVelPendService(gFeedVelSdo, MOTION_SIDE_COUNT);
@@ -415,7 +402,6 @@ static void canRxService() {
 static bool feedStageHealthyDone(MotionSide side) {
   if (side == MOTION_SIDE_R && !gFeedReq.useR) return false;
   if (side == MOTION_SIDE_L && !gFeedReq.useL) return false;
-  // Warn de material es informativo: si el láser llegó, el lado cuenta como hecho.
   return gFeedSideValidated[side] && gFeedOut.side[side].laserOn;
 }
 
@@ -433,7 +419,6 @@ static int64_t feedEncoderRaw(MotionSide side) {
   return (side == MOTION_SIDE_R) ? gEncoders.right().rawCount : gEncoders.left().rawCount;
 }
 
-/* 0x6064 posición actual del servo CAN. Timeout corto: no alargar el paro por láser. */
 static bool feedReadServoPos(MotionSide side, int32_t* out) {
   return canReadSdoI32(feederNode(side), SERVO_OD_POSITION_ACTUAL, 0, out, 80);
 }
@@ -680,9 +665,6 @@ static void feedVelSdoArm(MotionSide side, int32_t cmd, uint8_t phase, uint32_t 
   gFeedVelSdoTTx[i] = tTx;
 }
 
-/* Emite 0x60FF (PDO 1-frame o SDO). PDO: confirmado al TX; SDO: ack async.
- * phase 1 (V1): permite arrancar un lado aún marcado stopped (skew L).
- * phase 2 (V2): no escribe si ese lado ya paró. */
 static bool feedVelFire(MotionSide side, int32_t cmd, uint8_t phase, uint32_t* tTxOut) {
   int i = (int)side;
   if (phase == 2 && gFeedSideStopped[i]) return false;
@@ -708,7 +690,7 @@ static void feedVelSdoService() {
     if (!gFeedVelSdo[i].active) continue;
     MotionSide side = (MotionSide)i;
     if (gFeedSideStopped[i]) {
-      feedVelSdoClear(side);  // no rearmar velocidad tras paro
+      feedVelSdoClear(side);
       continue;
     }
     if (gFeedVelSdo[i].done) {
@@ -744,7 +726,7 @@ static void feedVelSdoService() {
         gFeedVelSdo[i].ok = false;
         gFeedVelSdoDeadline[i] = tTx + FEEDER_SDO_CONFIRM_MS;
         gFeedVelSdoAttempts[i] = 2;
-        gFeedVelSdoTTx[i] = tTx;  // reintento: no reinicia gFeedSideT0
+        gFeedVelSdoTTx[i] = tTx;
         continue;
       }
     }
@@ -767,7 +749,6 @@ static FeedStageRequest feedStageDefaultRequest() {
 
 static void printFeedStageResultJson(const FeedStageResult& r);
 
-/* Un solo reintento inmediato, sin reiniciar el timeout ni volver a V1. */
 static bool feedStageResumeSide(MotionSide side) {
   int i = (int)side;
   int32_t cmd = feederSignedVelocityPps(side, gFeedVel2Pps[i]);
@@ -785,13 +766,11 @@ static bool feedStageResumeSide(MotionSide side) {
   return true;
 }
 
-/* Paro por láser (begin o tick). false = fallo de paro (gFeedFail seteado). */
 static bool feedStageStopForLaser(MotionSide side) {
   int i = (int)side;
   if (gFeedSideStopped[i]) return true;
   gFeedLaserOnSince[i] = 0;
   feedLaserLogStop(side);
-  // Recoger confirms SDO pendientes (fallback) antes del paro.
   feederVelPendService(gFeedVelSdo, MOTION_SIDE_COUNT);
   feedVelSdoClear(side);
   gFeedSideStopped[i] = true;
@@ -801,7 +780,6 @@ static bool feedStageStopForLaser(MotionSide side) {
     return false;
   }
   feedLaserLogAfter(side);
-  // La marca solo vale si el láser de ese lado sigue ON al terminar la parada.
   if (!laserIsOn(side)) {
     if (gLmAbortRequested || gFeedAbortRequested || safetyIsActive()) {
       gFeedFail = safetyIsActive() ? FEED_STAGE_ERR_SAFETY : FEED_STAGE_ERR_STOP;
@@ -827,7 +805,6 @@ static bool feedStageStopForLaser(MotionSide side) {
   return true;
 }
 
-/** Latch de warn de material: no detiene el feeder; el lazo de láser intenta completar. */
 static void feedStageWarnSide(MotionSide side, FeedStageSideWarn warn) {
   int i = (int)side;
   if (gFeedSideWarn[i] != FEED_WARN_NONE) return;
@@ -841,8 +818,6 @@ static void feedStageFinish() {
   feedVelSdoClear(MOTION_SIDE_R);
   feedVelSdoClear(MOTION_SIDE_L);
   if (!feederStopAll() && gFeedFail == FEED_STAGE_OK) gFeedFail = FEED_STAGE_ERR_FEEDER;
-  // Muestreo solo para log; no invalidar un lado ya validado si el láser cae
-  // mientras espera al otro.
   const int rawEnd[] = {laserRawLevel(MOTION_SIDE_R), laserRawLevel(MOTION_SIDE_L)};
   if (gFeedFail == FEED_STAGE_OK && (gLmAbortRequested || gFeedAbortRequested))
     gFeedFail = FEED_STAGE_ERR_STOP;
@@ -861,7 +836,6 @@ static void feedStageFinish() {
 
 static bool feedStageStartSideNow(MotionSide side);
 
-/* true = arrancó (tickable). false = error inmediato en gFeedOut. */
 static bool feedStageBegin(FeedStageRequest req) {
   gFeedOut = {};
   gFeedAbortRequested = false;
@@ -919,7 +893,6 @@ static bool feedStageBegin(FeedStageRequest req) {
     gFeedVel1Pps[i] = gTune.feeder[i].profileVelocityPps;
     gFeedVel2Pps[i] = gTune.feeder[i].secondaryVelocityPps;
     if (gFeedVel2Pps[i] > gFeedVel1Pps[i]) gFeedVel2Pps[i] = gFeedVel1Pps[i];
-    // dual OFF: sin cambio V1→V2 (evita arrastre a 5 rpm con latch viejo).
     if (!gFeedDualSpeed) {
       gFeedVel2Pps[i] = gFeedVel1Pps[i];
       gFeedSpeedSwitchMs[i] = 0;
@@ -927,8 +900,6 @@ static bool feedStageBegin(FeedStageRequest req) {
     gFeedSpeed2Sent[i] = false;
   }
 
-  // Alimentación normal: láser ya ON = material en posición. Ese lado no se mueve.
-  // Solape (waitNewEdge): ON heredado no detiene; V1 arranca igual; stop tras OFF→ON.
   bool positioned[MOTION_SIDE_COUNT] = {false, false};
   if (!req.ignoreLaser && !req.waitNewEdge) {
     if (req.useR) positioned[MOTION_SIDE_R] = laserIsOn(MOTION_SIDE_R);
@@ -936,7 +907,6 @@ static bool feedStageBegin(FeedStageRequest req) {
   }
   if (req.useR) feedLaserLogSample(MOTION_SIDE_R, true);
   if (req.useL) feedLaserLogSample(MOTION_SIDE_L, true);
-  // waitNewEdge + láser ON: no armado (falta OFF). No retrasa V1.
   gFeedLaserEdgeArmed[MOTION_SIDE_R] =
       !req.useR || req.ignoreLaser || !req.waitNewEdge || !laserIsOn(MOTION_SIDE_R);
   gFeedLaserEdgeArmed[MOTION_SIDE_L] =
@@ -949,7 +919,6 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedSideValidated[MOTION_SIDE_R] = !req.useR;
   gFeedSideValidated[MOTION_SIDE_L] = !req.useL;
 
-  // No heredar latches viejos si el material ya está presente al arrancar.
   if (req.useR && materialIsOn(MOTION_SIDE_R)) {
     gMaterialGoneEvent[MOTION_SIDE_R] = false;
   }
@@ -969,7 +938,6 @@ static bool feedStageBegin(FeedStageRequest req) {
     if (!positioned[i]) continue;
     gFeedOut.side[i].laserOn = true;
     gFeedSideValidated[i] = true;
-    // Sin movimiento: deltas en cero para el log (mismo formato que paro por láser).
     MotionSide side = (MotionSide)i;
     gEncoders.update();
     int64_t raw = feedEncoderRaw(side);
@@ -1008,8 +976,6 @@ static bool feedStageBegin(FeedStageRequest req) {
   }
   gFeedDiag[MOTION_SIDE_R].tPrepDone = millis();
   gFeedDiag[MOTION_SIDE_L].tPrepDone = gFeedDiag[MOTION_SIDE_R].tPrepDone;
-  // Misma lógica normal/paralelo: V1 al arrancar (PDO/SDO 60FF; sin Halt).
-  // Warn de material no impide intentar llegar al láser.
   const bool fireR = gFeedRunR;
   const bool fireL = gFeedRunL;
   if (gFeedFail == FEED_STAGE_OK && (fireR || fireL)) {
@@ -1020,7 +986,7 @@ static bool feedStageBegin(FeedStageRequest req) {
         gFeedFail = FEED_STAGE_ERR_FEEDER;
         feederStopAll();
       } else {
-        gFeedSideStopped[MOTION_SIDE_L] = true;  // L aún no alimenta
+        gFeedSideStopped[MOTION_SIDE_L] = true;
         gFeedSideStarted[MOTION_SIDE_L] = false;
         gFeedStartLPending = true;
         gFeedStartLAt = gFeedSideTxMs[MOTION_SIDE_R] + PARAM_FEED_DUAL_START_SKEW_MS;
@@ -1043,7 +1009,6 @@ static bool feedStageBegin(FeedStageRequest req) {
     return false;
   }
 
-  // Ambos lados ya cerrados (láser al inicio/probe y/o warn): cerrar ya.
   if (gFeedSideValidated[MOTION_SIDE_R] && gFeedSideValidated[MOTION_SIDE_L]) {
     bool anyHealthy = feedStageHealthyDone(MOTION_SIDE_R) || feedStageHealthyDone(MOTION_SIDE_L);
     if (!anyHealthy) {
@@ -1054,7 +1019,7 @@ static bool feedStageBegin(FeedStageRequest req) {
       gFeedOut.error = FEED_STAGE_OK;
     }
     feedStageFinish();
-    return false;  // terminó en begin; caller usa gLastFeedStage / gFeedOut
+    return false;
   }
 
   gFeedTickable = true;
@@ -1063,7 +1028,6 @@ static bool feedStageBegin(FeedStageRequest req) {
 
 static bool feedStageStartSideNow(MotionSide side) {
   int i = (int)side;
-  // Referencia de movimiento justo antes de V1 (rawCount; setZero de medición no la pisa).
   gEncoders.update();
   gFeedMotionRefRaw[i] = feedEncoderRaw(side);
   gFeedDiag[i].encRef = gFeedMotionRefRaw[i];
@@ -1081,7 +1045,6 @@ static bool feedStageStartSideNow(MotionSide side) {
   int32_t cmd = feederSignedVelocityPps(side, gFeedVel1Pps[i]);
   uint32_t tTx = 0;
   gFeedSideStopped[i] = false;
-  // Una consigna V1 (PDO preferente).
   if (!feederSetPvVelocityTx(side, cmd, &tTx)) {
     gFeedSideStopped[i] = true;
     return false;
@@ -1101,7 +1064,6 @@ static bool feedStageStartSideNow(MotionSide side) {
   return true;
 }
 
-/* Reafirma V1 + nueva ref encoder. Solape edge: al ver OFF, o si V1 no movió el eje. */
 static bool feedStageKickPv(MotionSide side, bool markRetry) {
   int i = (int)side;
   if (gFeedSideStopped[i]) return true;
@@ -1125,7 +1087,6 @@ static bool feedStageKickPv(MotionSide side, bool markRetry) {
   gFeedSideStarted[i] = true;
   gFeedDiag[i].tV1Tx = now;
   gFeedDiag[i].tV1Ack = now;
-  // No reinicia sideTx: el timeout láser sigue desde el primer TX.
   if (markRetry) gFeedDiag[i].retried = true;
   return true;
 }
@@ -1134,7 +1095,6 @@ static bool feedStageStartLNow() {
   return feedStageStartSideNow(MOTION_SIDE_L);
 }
 
-/* T0 V1→V2: tras V1 confirmado, ≥8 counts vs referencia previa al TX. */
 static void feedStageArmMotionT0(uint32_t nowMs) {
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
     if (!gFeedSideStarted[i] || gFeedSideStopped[i] || gFeedSideT0[i]) continue;
@@ -1149,7 +1109,6 @@ static void feedStageArmMotionT0(uint32_t nowMs) {
   }
 }
 
-/* Un paso del lazo láser. true = sigue; false = terminó (gLastFeedStage listo). */
 static bool feedStageTick() {
   if (!gFeedStageBusy || !gFeedTickable) return false;
   if (gInFeedTick) return true;
@@ -1174,7 +1133,6 @@ static bool feedStageTick() {
   }
 
   if (gLmAbortRequested || gFeedAbortRequested) {
-    // Si el abort fue por material OFF, reportar material_* (no "stopped"/E045).
     FeedStageError matErr = feedStageWarnToError(
         gFeedSideWarn[MOTION_SIDE_R], gFeedSideWarn[MOTION_SIDE_L], gFeedReq.useR,
         gFeedReq.useL);
@@ -1199,7 +1157,6 @@ static bool feedStageTick() {
              !materialIsOn(MOTION_SIDE_L) && gMaterialGoneEvent[MOTION_SIDE_L]) {
     feedStageWarnSide(MOTION_SIDE_L, FEED_WARN_MATERIAL);
   } else if (gFeedFail == FEED_STAGE_OK) {
-    // Arranque L programado (skew desde TX de R); no espera confirm SDO de R.
     if (gFeedStartLPending && gFeedRunL && !gFeedSideStarted[MOTION_SIDE_L] &&
         (int32_t)(nowMs - gFeedStartLAt) >= 0) {
       if (!feedStageStartLNow()) {
@@ -1208,12 +1165,9 @@ static bool feedStageTick() {
       }
     }
 
-    // El arranque de L puede bloquear en CAN. No restar un TX posterior a nowMs.
     nowMs = millis();
-    // T0 V1→V2 independiente por lado (ref raw previa a V1 + confirm SDO).
     feedStageArmMotionT0(nowMs);
 
-    // Solape/async: si V1 ack pero el encoder no arranca, rearmar PV una vez.
     if (gFeedFail == FEED_STAGE_OK) {
       for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
         if (gFeedMotionKickDone[i] || !gFeedSideStarted[i] || gFeedSideStopped[i] ||
@@ -1231,8 +1185,6 @@ static bool feedStageTick() {
       }
     }
 
-    // Prioridad: láser/parada → cambio V2 → continuar.
-    // clean/expulsar: sin láser; cierra por timeout y marca lados usados.
     if (gFeedFail == FEED_STAGE_OK && gFeedReq.ignoreLaser) {
       uint32_t feedRef = gFeedT0 ? gFeedT0 : gFeedBeginMs;
       if (feedRef && (nowMs - feedRef >= gFeedReq.laserTimeoutMs)) {
@@ -1256,13 +1208,10 @@ static bool feedStageTick() {
 
         feedLaserLogSample(side, false);
         bool laserOn = laserIsOn(side);
-        // Solape: ON heredado no cuenta. OFF arma el flanco. V1 ya corre.
         if (gFeedReq.waitNewEdge && !gFeedLaserEdgeArmed[i]) {
           if (!laserOn) {
             gFeedLaserEdgeArmed[i] = true;
             if (!gFeedDiag[i].tLaserOff) gFeedDiag[i].tLaserOff = nowMs;
-            // Rules: cuenta del tramo desde OFF. Rearma V1 por si el eje
-            // no generó movimiento con el ON heredado.
             if (gFeedSideStarted[i] && !gFeedSideStopped[i]) {
               if (!feedStageKickPv(side, true)) {
                 gFeedFail = FEED_STAGE_ERR_FEEDER;
@@ -1272,7 +1221,6 @@ static bool feedStageTick() {
               gFeedMotionKickDone[i] = true;
             }
           }
-          // Timeout también mientras se espera OFF (material atascado).
           uint32_t sideTx = gFeedSideTxMs[i] ? gFeedSideTxMs[i] : gFeedT0;
           if (gFeedSideStarted[i] && sideTx &&
               (nowMs - sideTx >= gFeedReq.laserTimeoutMs)) {
@@ -1282,7 +1230,6 @@ static bool feedStageTick() {
           }
           continue;
         }
-        // Debounce: ON continuo >= laser_debounce_ms antes de parar (0 = inmediato).
         if (!gFeedSideStopped[i] && gFeedLaserEdgeArmed[i]) {
           if (laserOn) {
             if (!gFeedLaserOnSince[i]) gFeedLaserOnSince[i] = nowMs;
@@ -1297,7 +1244,6 @@ static bool feedStageTick() {
         }
 
         if (!gFeedSideStarted[i]) continue;
-        // Timeout láser desde TX de ese lado (no desde T0 de movimiento).
         uint32_t sideTx = gFeedSideTxMs[i] ? gFeedSideTxMs[i] : gFeedT0;
         if (!gFeedSideStopped[i] && sideTx && (nowMs - sideTx >= gFeedReq.laserTimeoutMs)) {
           gFeedFail =
@@ -1307,7 +1253,6 @@ static bool feedStageTick() {
       }
     }
 
-    // V2 por lado: T0 de movimiento (encoder) + switch_ms de ese lado.
     if (gFeedFail == FEED_STAGE_OK && gFeedDualSpeed) {
       for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
         if (gFeedSideStopped[i] || !gFeedSideStarted[i] || gFeedSpeed2Sent[i] ||
@@ -1355,7 +1300,6 @@ static bool feedStageTick() {
     return false;
   }
 
-  // Watchdog absoluto: cubre lado stopped sin validar / tick irregular en solape.
   {
     uint32_t feedRef = gFeedT0 ? gFeedT0 : gFeedBeginMs;
     if (feedRef && (nowMs - feedRef >= gFeedReq.laserTimeoutMs)) {
@@ -1385,7 +1329,6 @@ static FeedStageResult FeedStage(FeedStageRequest req) {
   return gLastFeedStage;
 }
 
-/* Avanza feed async del solape sin bloquear release_part / LM. */
 static void feedStageServiceAsync() {
   if (!gFeedAsync || !gFeedTickable || !gFeedStageBusy) return;
   if (feedStageTick()) return;
@@ -1444,7 +1387,6 @@ static void printFeedStageResultJson(const FeedStageResult& r) {
   Serial.println(F("}}"));
 }
 
-// Solo en fallo: 1 lectura P0.001. Alarma pisa cut_paths si el drive está en fault.
 static void printLmAlarmErrorFields() {
   uint16_t alarm = 0;
   if (lmguideReadAlarmCode(&alarm) && alarm != 0) {
@@ -1457,7 +1399,6 @@ static void printLmAlarmErrorFields() {
   }
 }
 
-// Ack de movimiento con estado útil (evita status aparte tras lmguide_move).
 static void printLmguideMoveResult(bool ok, bool setDataApplied, long moveId,
                                  int32_t requestedPuu) {
   Serial.print(F("{\"op\":\"lmguide_move\",\"ok\":"));
@@ -1518,14 +1459,11 @@ static void initBlowerHw() {
   gBlowerOn = false;
 }
 
-// Home a PUU 0 con blower: delay → ON → OFF solo al llegar a home (o abort).
-// blowerMs > 0 = usar blower (compat; la duración por timer no aplica aquí).
-// delay 0 = ON inmediato. Si ya está en home, omite blower.
 static void blowerHoldOn() {
   digitalWrite(PARAM_PIN_BLOWER, HIGH);
   gBlowerOn = true;
   gBlowerT0 = millis();
-  gBlowerMs = 0xFFFFFFFFu;  // sin apagado por tiempo; solo blowerOff()
+  gBlowerMs = 0xFFFFFFFFu;
 }
 
 static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs) {
@@ -1552,7 +1490,6 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   uint32_t t0 = millis();
   bool blowerStarted = false;
 
-  // delay 0: GPIO ON al arrancar el regreso, sin esperar pollSerial/Modbus.
   if (useBlower && blowerDelayMs == 0) {
     blowerHoldOn();
     blowerStarted = true;
@@ -1561,7 +1498,6 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   while ((uint32_t)(millis() - t0) < PARAM_LM_MOVE_DONE_TIMEOUT_MS) {
     uint32_t elapsed = (uint32_t)(millis() - t0);
 
-    // delay > 0: ON en cuanto vence; permanece hasta home.
     if (!blowerStarted && useBlower && elapsed >= blowerDelayMs) {
       blowerHoldOn();
       blowerStarted = true;
@@ -1583,15 +1519,12 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
       continue;
     }
 
-    // En movimiento solo se lee el estado. La posición se lee con el eje detenido.
-    // Al cumplir tolerancia y paro, se acepta sin otra lectura.
     if ((dwo & ASDA_DO_BIT_ZSPD) != 0) {
       int32_t pos = 0;
       if (modbusReadReg32(ASDA_REG_P5_016, &pos) &&
           lmPositionWithinTol(pos, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
         gRt.lmguideHomed = true;
         gRt.lmguideServoOn = true;
-        // Llegó a home antes de vencer el delay → omitir blower (rules §4.8).
         if (blowerStarted) blowerOff();
         return true;
       }
@@ -1602,7 +1535,6 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   return false;
 }
 
-/* Hold manual: PV adelante a RPM fijo hasta feeder_run off / feeder_stop. */
 static int32_t feederHoldVelocityFromRpm(MotionSide side, float rpm) {
   if (rpm < 1.0f) rpm = 1.0f;
   if (rpm > (float)PARAM_FEED_MAX_RPM) rpm = (float)PARAM_FEED_MAX_RPM;
@@ -1675,7 +1607,6 @@ static void applyLmRampFromJson(const char* json) {
       jsonReadLong(json, "lm_travel_accel_ms", (long)gTune.lmguide.travelAccelMs));
   gTune.lmguide.travelDecelMs = lmClampRampMs(
       jsonReadLong(json, "lm_travel_decel_ms", (long)gTune.lmguide.travelDecelMs));
-  // Compat App antigua: lm_pr_* sin lm_travel_* → copiar a travel.
   if (!strstr(json, "lm_travel_pr_speed_rpm") && strstr(json, "lm_pr_speed_rpm")) {
     gTune.lmguide.travelPrSpeedRpm = gTune.lmguide.prSpeedRpm;
     gTune.lmguide.travelAccelMs = gTune.lmguide.accelMs;
@@ -1684,8 +1615,6 @@ static void applyLmRampFromJson(const char* json) {
 }
 
 static void releasePartRun(const char* line) {
-  // Viaje (PR2). Con perfiles aplicados no reescribe rampas; el feed del solape
-  // ya no pisa P5.020/060 porque cut/travel son paths distintos.
   gReleasePartBusy = true;
   if (!lmguideProfilesApplied()) applyLmRampFromJson(line);
 
@@ -1793,7 +1722,6 @@ static void printStatusJson() {
   Serial.print(gData.modeloId);
   Serial.print(F("\"}"));
 
-  // Clave legada enc_*: sensores por lado (sin telemetría de encoder OM).
   const char* sideTag[] = {"R", "L"};
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
     MotionSide side = (MotionSide)i;
@@ -1866,7 +1794,6 @@ static void applyTuneFromJson(const char* json) {
   }
   gTune.lmguide.posPuu = (int32_t)jsonReadLong(json, "lm_pos_puu", gTune.lmguide.posPuu);
   gTune.dualSpeedEnable = jsonReadBool(json, "feed_dual_speed_enable", gTune.dualSpeedEnable);
-  // Preferente por lado; feed_speed_switch_ms legado aplica a ambos si no vienen R/L.
   long swLegacy = jsonReadLong(json, "feed_speed_switch_ms", -1);
   long swR = jsonReadLong(json, "feed_r_speed_switch_ms", -1);
   long swL = jsonReadLong(json, "feed_l_speed_switch_ms", -1);
@@ -1887,7 +1814,6 @@ static void applyTuneFromJson(const char* json) {
 
 static void applyDataFromJson(const char* json) {
   gData.targetLengthMm = jsonReadFloat(json, "target_length_mm", gData.targetLengthMm);
-  // Legado: tolerancia solo referencia visual HMI (±3 mm); no valida encoder.
   gData.toleranceMm = jsonReadFloat(json, "tolerance_mm", gData.toleranceMm);
   gData.measureCompMm = jsonReadFloat(json, "measure_comp_mm", gData.measureCompMm);
 
@@ -2073,7 +1999,7 @@ static void handleSerialLine(char* line) {
     else if (strstr(line, "\"side\":\"R\"")) req.useL = false;
     if (strstr(line, "\"mode\":\"clean\"")) {
       req.ignoreLaser = true;
-      req.ignoreMaterial = true;   // purga: material puede seguir ausente
+      req.ignoreMaterial = true;
       req.laserTimeoutMs = 3000u;
     } else if (strstr(line, "\"mode\":\"laser\"")) {
       req.ignoreMaterial = true;
@@ -2082,15 +2008,12 @@ static void handleSerialLine(char* line) {
     if (strstr(line, "\"ignore_material\":true") || strstr(line, "\"ignore_material\": true")) {
       req.ignoreMaterial = true;
     }
-    // Solape tras cortadores: solo "edge" pide OFF→ON. async no implica edge
-    // (hold/clean async no debe heredar waitNewEdge ni pasar el láser).
     if (strstr(line, "\"edge\":true") || strstr(line, "\"edge\": true")) {
       req.waitNewEdge = true;
     }
     long timeoutMs = jsonReadLong(line, "timeout_ms", (long)req.laserTimeoutMs);
     if (timeoutMs >= 500 && timeoutMs <= 60000) req.laserTimeoutMs = (uint32_t)timeoutMs;
 
-    // Solape: arrancar y volver. El reply sale al cerrar el flanco.
     // REVERTIR arranque en descarga: dejar solo gReleasePartBusy (el feed
     // async existía únicamente dentro de release_part, sin "async":true).
     if (gReleasePartBusy || strstr(line, "\"async\":true") || strstr(line, "\"async\": true")) {
@@ -2200,7 +2123,6 @@ static void handleSerialLine(char* line) {
     long cutPath = jsonReadLong(line, "cut_path", 0);
     if (cutPath == 1 || cutPath == 3) lmguideSetCutPathRequest((uint8_t)cutPath);
     else lmguideSetCutPathRequest(0);
-    // Compat: rampas embebidas sin perfiles aplicados (App antigua).
     if (!lmguideProfilesApplied() &&
         (strstr(line, "lm_pr_speed_rpm") || strstr(line, "lm_accel_ms") ||
          strstr(line, "lm_travel_pr_speed_rpm"))) {
@@ -2299,7 +2221,6 @@ static void pollSerialDispatchLine(char* line) {
       gLmAbortRequested = true;
       return;
     }
-    // Hold manual: soltar durante prepare no debe dejar el eje en marcha.
     if (strstr(line, "\"op\":\"feeder_run\"") &&
         (strstr(line, "\"on\":false") || strstr(line, "\"on\": false"))) {
       gFeedAbortRequested = true;
@@ -2399,8 +2320,6 @@ void setup() {
   modbusBeginHw();
   sensorTaskStart();
 
-  // Feeders y LM Guide no se inicializan en boot: solo con motion_hw_init
-  // (Parámetros / Motion → Inicializar) o feeder_init / lmguide_* explícitos.
 
   Serial.println(F("{\"op\":\"boot\",\"mcu\":\"motion\"}"));
   printStatusJson();
@@ -2408,7 +2327,6 @@ void setup() {
 
 void loop() {
   pollSerial();
-  // Solape: el feed async debe avanzar aunque no haya tráfico serial nuevo.
   if (gFeedAsync && gFeedStageBusy && gFeedTickable && !gInFeedTick) {
     feedStageServiceAsync();
   }

@@ -40,10 +40,9 @@ static const uint32_t PARAM_MS_LM_AT_DISCHARGE    = 100;
 static const uint32_t PARAM_MS_CUTTER_ON          = 50;
 static const uint32_t PARAM_MS_AFTER_CUTTER       = 100;
 static const uint32_t PARAM_MS_AFTER_GRIP_RELEASE = 100;
-static const uint32_t PARAM_MS_BLOWER_DELAY       = 0;  // ON al arrancar home
+static const uint32_t PARAM_MS_BLOWER_DELAY       = 0;
 static const uint32_t PARAM_MS_AT_HOME_END        = 50;
 
-/* Legado NVS/set_data. No es parámetro de ciclo; HMI muestra ±3 mm solo visual. */
 static const float PARAM_DATA_TOLERANCE_MM_DEFAULT = 3.0f;
 
 // ── [A] Blower Dual (GPIO en Motion; pin provisional, cableable) ───────────
@@ -53,7 +52,6 @@ static const uint32_t PARAM_BLOWER_MAX_MS    = 300000;
 static const uint32_t PARAM_BLOWER_DEFAULT_MS = 2000;
 
 // ── [A] Encoder OM (pines; lógica en Encoder.h / EncoderPCNT) + láser + material ─
-// Joint: solo GPIO reservados (sin lectura ni lógica).
 
 static const uint32_t PARAM_ENC_POLL_MS = 80;
 static const uint32_t PARAM_ENC_GLITCH_FILTER_NS = 5000;
@@ -72,7 +70,7 @@ static const int   PARAM_PIN_JOINT_L        = 13;
 static const bool  PARAM_MATERIAL_SENSOR_ENABLE = true;
 static const int   PARAM_PIN_MATERIAL_R       = 39;
 static const int   PARAM_PIN_MATERIAL_L       = 36;
-static const bool  PARAM_MATERIAL_ACTIVE_HIGH = false;  // ON = material presente
+static const bool  PARAM_MATERIAL_ACTIVE_HIGH = false;
 static const uint32_t PARAM_MATERIAL_DEBOUNCE_ON_MS  = 5;
 static const uint32_t PARAM_MATERIAL_DEBOUNCE_OFF_MS = 25;
 static const uint32_t PARAM_SENSOR_TASK_PERIOD_MS = 1;
@@ -82,17 +80,13 @@ static const int   PARAM_PIN_SAFETY         = 26;
 
 // ── [A] FeedStage (solo firmware) ─────────────────────────────────────────
 
-/* Alimentación real ~1.5–2 s a Vel típica; 4 s detecta falta de láser sin falso positivo. */
 static const uint32_t PARAM_FEED_STAGE_LASER_TIMEOUT_MS = 4000u;
 static const bool     PARAM_FEED_DUAL_SPEED_ENABLE       = true;
 static const uint32_t PARAM_FEED_SPEED_SWITCH_MS_DEFAULT = 800u;
 static const uint32_t PARAM_FEED_SPEED_SWITCH_MS_MAX     = 15000u;
-/* ON continuo antes de paro por láser. 0 = flanco inmediato. UI/Motion.json. */
 static const uint32_t PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT = 5u;
 static const uint32_t PARAM_FEED_LASER_DEBOUNCE_MS_MAX     = 50u;
-/* Prueba Purga/ciclo: desfase de arranque R→L (no bloqueante). Probar individual no lo usa. */
 static const uint32_t PARAM_FEED_DUAL_START_SKEW_MS = 50u;
-/* Counts de encoder para dar por iniciado el movimiento (T0 V1→V2 por lado). */
 static const int32_t  PARAM_FEED_MOTION_START_COUNTS = 8;
 
 // ── [A] Feeder CAN (CiA402) ────────────────────────────────────────────────
@@ -113,7 +107,6 @@ static const uint32_t PARAM_CAN_NMT_OPERATIONAL_MS = 500;
 static const uint32_t PARAM_CAN_CIA402_STEP_MS    = 200;
 static const uint32_t PARAM_CAN_CIA402_SHORT_MS   = 50;
 
-/* DSY 6091:01=1, 6091:02=10000 → 0x60FF = RPM * 10000 / 60 */
 static const uint32_t PARAM_FEED_SHAFT_INC_PER_REV = 10000u;
 static const int8_t   PARAM_FEED_CMD_SIGN_R       = 1;
 static const int8_t   PARAM_FEED_CMD_SIGN_L       = -1;
@@ -129,7 +122,6 @@ static const uint32_t PARAM_FEED_HALT_DECEL_PP           = 8000000u;
 static const uint32_t PARAM_FEED_MAX_PPS =
     (uint32_t)((uint64_t)PARAM_FEED_MAX_RPM * PARAM_FEED_SHAFT_INC_PER_REV / 60u);
 
-/* PV hold manual (Helpers Alimentar L/R): velocidad constante mientras se pulsa. */
 static const float    PARAM_FEED_HOLD_RPM_DEFAULT = 60.0f;
 
 // ── [A] LM Guide Modbus (ASDA-B3) ─────────────────────────────────────────
@@ -149,15 +141,10 @@ static const uint16_t PARAM_LM_RAMP_MS_MAX        = 65500;
 static const int32_t  PARAM_LM_JOG_DELTA_PUU      = 2000;
 static const uint32_t PARAM_LM_SERVO_ON_SETTLE_MS = 2000;
 
-// Validación LM Guide (ASDA PUU vs objetivo; fábrica ServoLMGuide.h [7]).
-// Misma magnitud que LMGUIDE_MM_RES en app.py (snap de consignas = tol. llegada).
 static const float    PARAM_LM_MOVE_TOLERANCE_MM  = 0.10f;
 static const float    PARAM_LM_HOME_TOLERANCE_MM  = 1.0f;
-/* Carrera útil jog/manual; igual que LMGUIDE_MAX_TRAVEL_MM en app.py. */
 static const float    PARAM_LM_MAX_TRAVEL_MM      = 1460.0f;
-/* Tope del tramo de torque: misma carrera útil (antes 120 mm cortaba el home lejos). */
 static const float    PARAM_LM_HOME_MAX_TRAVEL_MM = PARAM_LM_MAX_TRAVEL_MM;
-/* Trabajo = PUU negativo (app LMGUIDE_PUU_SIGN). Home = 0. */
 static const int8_t   PARAM_LM_WORK_PUU_SIGN     = -1;
 static const uint32_t PARAM_LM_MOVE_DONE_TIMEOUT_MS = 2000;
 static const uint8_t  PARAM_LM_MOVE_MAX_ATTEMPTS  = 1;
@@ -167,7 +154,6 @@ static const uint16_t PARAM_LM_HOME_TIME_MS       = 150;
 static const float    PARAM_LM_HOME_SPEED_RPM     = 10.0f;
 static const uint16_t PARAM_LM_HOME_METHOD_FWD    = 0x0029;
 static const uint16_t PARAM_LM_HOME_METHOD_REV    = 0x002A;
-/* Tramo largo a 10 RPM: host lmguide_home / motion_hw_init = 120 s. */
 static const uint32_t PARAM_LM_HOME_DONE_TIMEOUT_MS = 60000;
 
 static const uint32_t PARAM_SERIAL_BAUD         = 115200;
@@ -179,21 +165,20 @@ enum MotionSide : uint8_t { MOTION_SIDE_R = 0, MOTION_SIDE_L = 1, MOTION_SIDE_CO
 struct MotionFeederSideTune {
   uint32_t profileVelocityPps;
   uint32_t secondaryVelocityPps;
-  uint32_t speedSwitchMs;  // V1→V2 desde movimiento de ese lado
+  uint32_t speedSwitchMs;
   int32_t targetPositionCounts;
 };
 
 struct MotionLMGuideTune {
-  float prSpeedRpm;       // corte — PR1 / P5.060
-  uint16_t accelMs;       // corte — PR1 / P5.020
-  uint16_t decelMs;       // corte — PR1 / P5.021
-  float travelPrSpeedRpm; // viaje — PR2 / P5.061
-  uint16_t travelAccelMs; // viaje — PR2 / P5.022
-  uint16_t travelDecelMs; // viaje — PR2 / P5.023
+  float prSpeedRpm;
+  uint16_t accelMs;
+  uint16_t decelMs;
+  float travelPrSpeedRpm;
+  uint16_t travelAccelMs;
+  uint16_t travelDecelMs;
   int32_t posPuu;
 };
 
-/* Perfil LM Guide para disparo PR (cut=PR1, travel=PR2). */
 enum LmMoveProfile : uint8_t { LM_PROFILE_CUT = 0, LM_PROFILE_TRAVEL = 1 };
 
 struct MotionTune {

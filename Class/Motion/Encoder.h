@@ -14,9 +14,8 @@
 
     class EncoderPCNT {
 public:
-    // Encoder de 2000 P/R. En X4 se cuentan 4 flancos por pulso.
     static constexpr uint32_t PULSES_PER_REV = 2000;
-    static constexpr uint32_t COUNTS_PER_REV = PULSES_PER_REV * 4;  // 8000
+    static constexpr uint32_t COUNTS_PER_REV = PULSES_PER_REV * 4;
     static_assert(COUNTS_PER_REV == 8000, "Se esperan 8000 cuentas por vuelta");
     enum class Direction : int8_t {
         REVERSE = -1,
@@ -26,13 +25,12 @@ public:
     struct Pins {
         int pinA;
         int pinB;
-        int pinZ;       // -1 para deshabilitar el índice Z
+        int pinZ;
     };
     struct Config {
         Pins right = {18, 19, 21};
         Pins left  = {22, 23, 25};
         uint32_t glitchFilterNs = 1000;
-        // Límites del contador PCNT de 16 bits (highLimit > 0, lowLimit < 0).
         int highLimit = 32767;
         int lowLimit  = -32768;
         uint8_t inputMode = INPUT_PULLUP;
@@ -41,12 +39,12 @@ public:
         uint32_t stopTimeoutUs = 100000;
     };
     struct Reading {
-        int64_t count = 0;          // Cuentas relativas al cero lógico
-        int64_t rawCount = 0;       // Cuentas acumuladas desde begin()/reset
-        float speedCps = 0.0f;      // Cuentas por segundo
+        int64_t count = 0;
+        int64_t rawCount = 0;
+        float speedCps = 0.0f;
         Direction direction = Direction::STOPPED;
-        uint32_t indexCount = 0;    // Pulsos Z desde begin()/reset
-        bool ready = false;         // Unidad configurada y contando
+        uint32_t indexCount = 0;
+        bool ready = false;
     };
     EncoderPCNT() = default;
     ~EncoderPCNT() {
@@ -132,7 +130,7 @@ private:
         float speedCps = 0.0f;
         Direction direction = Direction::STOPPED;
         bool firstUpdate = true;
-        bool unitStarted = false;   // false si un reset no pudo reiniciar el conteo
+        bool unitStarted = false;
         bool ready = false;
         mutable portMUX_TYPE dataMux = portMUX_INITIALIZER_UNLOCKED;
         bool unitEnabled = false;
@@ -142,7 +140,7 @@ private:
     SideState _right;
     SideState _left;
     bool _started = false;
-    SemaphoreHandle_t _mutex = nullptr;   // Serializa update() y reset*()
+    SemaphoreHandle_t _mutex = nullptr;
     esp_err_t _lastError = ESP_OK;
     esp_err_t _recoveryError = ESP_OK;
     mutable portMUX_TYPE _errMux = portMUX_INITIALIZER_UNLOCKED;
@@ -205,12 +203,10 @@ private:
         unitConfig.high_limit = _config.highLimit;
         unitConfig.low_limit = _config.lowLimit;
 
-        // ESP-IDF 5.x: bit en flags (acumula overflow del contador 16-bit).
         unitConfig.flags.accum_count = 1;
 
         if (!check(pcnt_new_unit(&unitConfig, &side.unit))) return false;
 
-        // Con invertDirection se intercambian INCREASE y DECREASE.
         const pcnt_channel_edge_action_t inc =
             _config.invertDirection ? PCNT_CHANNEL_EDGE_ACTION_DECREASE
                                     : PCNT_CHANNEL_EDGE_ACTION_INCREASE;
@@ -218,7 +214,6 @@ private:
             _config.invertDirection ? PCNT_CHANNEL_EDGE_ACTION_INCREASE
                                     : PCNT_CHANNEL_EDGE_ACTION_DECREASE;
 
-        // Canal A: flancos de A, nivel de B.
         pcnt_chan_config_t channelAConfig = {};
         channelAConfig.edge_gpio_num = pins.pinA;
         channelAConfig.level_gpio_num = pins.pinB;
@@ -240,7 +235,6 @@ private:
             return false;
         }
 
-        // Canal B: flancos de B, nivel de A (completa la decodificación X4).
         pcnt_chan_config_t channelBConfig = {};
         channelBConfig.edge_gpio_num = pins.pinB;
         channelBConfig.level_gpio_num = pins.pinA;
@@ -262,7 +256,6 @@ private:
             return false;
         }
 
-        // El driver exige configurar el filtro antes de habilitar la unidad.
         if (_config.glitchFilterNs > 0) {
             pcnt_glitch_filter_config_t filterConfig = {};
             filterConfig.max_glitch_ns = _config.glitchFilterNs;
@@ -273,8 +266,6 @@ private:
             }
         }
 
-        // Con accum_count, el driver solo acumula el desbordamiento si hay
-        // watch points en ambos límites.
         if (!check(pcnt_unit_add_watch_point(
                 side.unit, _config.highLimit))) {
             return false;
@@ -356,7 +347,6 @@ private:
         side.pins = {-1, -1, -1};
     }
 
-    // Llamar con _mutex tomado.
     void updateSide(SideState& side) {
         if (!side.ready) return;
 
@@ -378,9 +368,6 @@ private:
             return;
         }
 
-        // pcnt_unit_get_count() suma el acumulado del driver al registro de
-        // hardware. La resta modular extiende un posible rollover de 32 bits
-        // a int64_t, siempre que no ocurran 2^31 o más cuentas entre llamadas.
         const uint32_t modularDelta =
             static_cast<uint32_t>(driverCount) -
             static_cast<uint32_t>(side.lastDriverCount);
@@ -393,7 +380,6 @@ private:
         side.totalCount += delta;
         side.lastDriverCount = driverCount;
 
-        // La velocidad se recalcula al completar la ventana mínima.
         const uint32_t elapsedUs = now - side.lastUpdateUs;
 
         if (elapsedUs >= _config.speedWindowUs) {
@@ -411,7 +397,6 @@ private:
                 side.direction = Direction::REVERSE;
                 side.lastMoveUs = now;
             } else if ((now - side.lastMoveUs) >= _config.stopTimeoutUs) {
-                // Se conserva la última dirección hasta pasar el timeout.
                 side.direction = Direction::STOPPED;
                 side.speedCps = 0.0f;
             }

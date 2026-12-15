@@ -31,7 +31,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include "StepperRMT.h"   // mismo folder del sketch PreFeeder
+#include "StepperRMT.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -48,7 +48,7 @@
 #define MOTOR_CTRL_RPM_MIN 1.0f
 #endif
 #ifndef MOTOR_CTRL_RPM_MAX
-#define MOTOR_CTRL_RPM_MAX 3000.0f  // límite del eje motor (tras reductor)
+#define MOTOR_CTRL_RPM_MAX 3000.0f
 #endif
 #ifndef MOTOR_CTRL_GEAR_MAX
 #define MOTOR_CTRL_GEAR_MAX 100.0f
@@ -65,37 +65,34 @@
 
 struct MotorCtrl {
   const char* name;
-  uint8_t id;       // 0 = A (loop), 1 = B (tarea)
+  uint8_t id;
   int pinStep;
-  int pinDir;       // -1 = sin DIR GPIO (solo PUL)
-  int taskCore;     // solo B (recomendado: 1)
-  float gearRatio;  // 1.0 = directo; 15.0 = reductor 15:1
+  int pinDir;
+  int taskCore;
+  float gearRatio;
 
   StepperRMT* driver;
   TaskHandle_t taskHandle;
 
-  volatile float commandedRpm;  // RPM de salida pedida/aplicada
-  volatile float requestRpm;    // pedido de salida (solo B)
+  volatile float commandedRpm;
+  volatile float requestRpm;
   volatile bool requestPending;
   volatile bool abortRequested;
   volatile bool running;
 };
 
-// Utilidades
 float motorUiToDriveRpm(float uiSignedShaftRpm);
 float motorClampGearRatio(float ratio);
 float motorGearRatio(const MotorCtrl* mc);
 float motorOutputToShaftRpm(const MotorCtrl* mc, float outputSigned);
 float motorShaftToOutputRpm(const MotorCtrl* mc, float shaftSigned);
 float motorClampOutputRpm(const MotorCtrl* mc, float outputSigned);
-float motorClampSignedRpm(float signedShaftRpm);  // clamp directo de eje
+float motorClampSignedRpm(float signedShaftRpm);
 float motorCurrentOutputRpm(const MotorCtrl* mc);
 
-// MotorA — dueño: loop
 bool motorABegin(MotorCtrl* mc);
-bool motorARun(MotorCtrl* mc, float signedOutputRpm);  // 0 = stop
+bool motorARun(MotorCtrl* mc, float signedOutputRpm);
 
-// MotorB — dueño: tarea FreeRTOS
 bool motorBBegin(MotorCtrl* mc, const char* taskName = "motorB_task");
 void motorBRequestRpm(MotorCtrl* mc, float signedOutputRpm);
 void motorBRequestStop(MotorCtrl* mc);

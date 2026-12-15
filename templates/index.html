@@ -341,10 +341,16 @@
                   <option value="LR">Ambos</option>
                 </select>
               </label>
+              <label class="motion-field" title="Posición fija absoluta. Purga/checklist: corta y deposita aquí (ej. 280 mm).">Depósito scrap fijo (mm).
+                <input type="number" step="0.01" data-cycle-param="deposit_scrap_mm">
+              </label>
+              <label class="motion-field" title="Primer batch bueno = scrap fijo + largo de pieza + este gap.">Gap primer batch desde scrap (mm).
+                <input type="number" step="0.01" data-cycle-param="deposit_work_gap_mm">
+              </label>
               <label class="motion-field">Cantidad de piezas por batch.
                 <input type="number" min="1" step="1" data-cycle-param="deposit_batch_size">
               </label>
-              <label class="motion-field">Separacion entre batches.
+              <label class="motion-field" title="A partir del primer batch de trabajo: separación entre montones.">Separacion entre batches.
                 <input type="number" step="0.01" data-cycle-param="deposit_stack_gap_mm">
               </label>
               <label class="motion-field">Despeje de grippers despues de abrir (mm).

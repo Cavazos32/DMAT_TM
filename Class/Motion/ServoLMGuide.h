@@ -39,9 +39,8 @@ static const uint32_t ASDA_SERVO_ON_SETTLE_MS      = 2000;
 static const int32_t ASDA_JOG_DELTA_PUU = 2000;
 #endif
 
-// Pines UART: Parameters.h (PARAM_PIN_MODBUS_RX / TX).
 
-static const uint16_t ASDA_REG_P0_001 = 0x0002;  // alarm code; write 0 = DI.ARST
+static const uint16_t ASDA_REG_P0_001 = 0x0002;
 static const uint16_t ASDA_REG_P0_046 = 0x005C;
 static const uint16_t ASDA_REG_P1_087 = 0x01AE;
 static const uint16_t ASDA_REG_P1_088 = 0x01B0;
@@ -51,31 +50,27 @@ static const uint16_t ASDA_REG_P5_005 = 0x050A;
 static const uint16_t ASDA_REG_P5_006 = 0x050C;
 static const uint16_t ASDA_REG_P5_007 = 0x050E;
 static const uint16_t ASDA_REG_P5_016 = 0x0520;
-static const uint16_t ASDA_REG_P5_020 = 0x0528;  // Accel time #0 (cut)
-static const uint16_t ASDA_REG_P5_021 = 0x052A;  // Decel time #1 (cut)
-static const uint16_t ASDA_REG_P5_022 = 0x052C;  // Accel time #2 (travel)
-static const uint16_t ASDA_REG_P5_023 = 0x052E;  // Decel time #3 (travel)
-static const uint16_t ASDA_REG_P5_060 = 0x0578;  // Speed #0 (cut)
-static const uint16_t ASDA_REG_P5_061 = 0x057A;  // Speed #1 (travel)
-// PATH bitfield: AUTO|DLY|SPD|DEC|ACC|OPT|TYPE — TYPE=SINGLE(2)
-// PR1 cut:    ACC=#0 P5.020, DEC=#1 P5.021, SPD=#0 P5.060
+static const uint16_t ASDA_REG_P5_020 = 0x0528;
+static const uint16_t ASDA_REG_P5_021 = 0x052A;
+static const uint16_t ASDA_REG_P5_022 = 0x052C;
+static const uint16_t ASDA_REG_P5_023 = 0x052E;
+static const uint16_t ASDA_REG_P5_060 = 0x0578;
+static const uint16_t ASDA_REG_P5_061 = 0x057A;
 static const uint32_t ASDA_PR1_PATH_DEF = 0x00001002u;
-// PR2 travel: ACC=#2 P5.022, DEC=#3 P5.023, SPD=#1 P5.061
 static const uint32_t ASDA_PR2_PATH_DEF = 0x00013202u;
 static const uint16_t ASDA_REG_P6_000 = 0x0600;
 static const uint16_t ASDA_REG_P6_001 = 0x0602;
-static const uint16_t ASDA_REG_P6_002 = 0x0604;  // PR1 property
-static const uint16_t ASDA_REG_P6_003 = 0x0606;  // PR1 position
-static const uint16_t ASDA_REG_P6_004 = 0x0608;  // PR2 property
-static const uint16_t ASDA_REG_P6_005 = 0x060A;  // PR2 position
-static const uint16_t ASDA_REG_P6_006 = 0x060C;  // PR3 property
-static const uint16_t ASDA_REG_P6_007 = 0x060E;  // PR3 position
+static const uint16_t ASDA_REG_P6_002 = 0x0604;
+static const uint16_t ASDA_REG_P6_003 = 0x0606;
+static const uint16_t ASDA_REG_P6_004 = 0x0608;
+static const uint16_t ASDA_REG_P6_005 = 0x060A;
+static const uint16_t ASDA_REG_P6_006 = 0x060C;
+static const uint16_t ASDA_REG_P6_007 = 0x060E;
 
 static const uint16_t ASDA_DO_BIT_ZSPD = 0x0004;
-static const uint16_t ASDA_DO_BIT_TPOS = 0x0010;  // P0.046 bit4 — target position reached
+static const uint16_t ASDA_DO_BIT_TPOS = 0x0010;
 static const uint16_t ASDA_DO_BIT_HOME = 0x0100;
 
-// Fábrica 770 PUU / 45 mm; campo: 550 mm pedido → 548 mm reales (app.py igual).
 static const float ASDA_FACTORY_STEPS_PER_MM = (770.0f / 45.0f) * (550.0f / 548.0f);
 
 static HardwareSerial ModbusSerial(2);
@@ -87,7 +82,7 @@ static MotionYieldFn gLmYield = nullptr;
 static MotionPollFn gLmPoll = nullptr;
 static MotionSafetyFn gLmSafety = nullptr;
 static bool gLmProfilesApplied = false;
-static uint16_t gLmModbusWrites = 0;  // contador por movimiento (medición)
+static uint16_t gLmModbusWrites = 0;
 static int32_t gLmLastTargetPuu = 0;
 static int32_t gLmLastActualPuu = 0;
 static bool gLmLastActualValid = false;
@@ -171,7 +166,6 @@ static bool modbusParseRxOk(const uint8_t* tx, size_t txLen, const uint8_t* rx, 
 
 static bool modbusTxRx(const uint8_t* tx, size_t txLen, uint8_t* rx, size_t* rxLen, size_t rxCap) {
   while (ModbusSerial.available()) ModbusSerial.read();
-  // Poll breve: feed async del solape debe tickear entre TX Modbus.
   lmPoll();
   delay(5);
   lmPoll();
@@ -292,7 +286,6 @@ static bool lmguideCutPathFault() {
   return gLmCutPathFault;
 }
 
-/* P0.001: código de alarma ASDA. Solo al fallar / tras ARST (sin sondeo de ciclo). */
 static bool lmguideReadAlarmCode(uint16_t* out) {
   uint16_t code = 0;
   if (!modbusReadReg16(ASDA_REG_P0_001, &code)) {
@@ -438,7 +431,6 @@ static bool lmPositionWithinTol(int32_t posPuu, int32_t targetPuu, float tolMm) 
   return d <= lmTolPuuFromMm(tolMm);
 }
 
-/* Escribe perfiles cut (PR1) y travel (PR2) una vez. No escribe posición ni trigger. */
 static bool lmguideApplyProfiles() {
   if (!gLmTune) return false;
   float cutRpm = lmClampSpeedRpm(gLmTune->lmguide.prSpeedRpm);
@@ -466,7 +458,6 @@ static bool lmguideApplyProfiles() {
   return true;
 }
 
-/* Emite movimiento. Con perfiles aplicados: solo posición + trigger (2 escrituras). */
 static bool lmguideIssueMove(int32_t targetPuu, LmMoveProfile profile) {
   if (!gLmTune) return false;
   const bool cut = (profile == LM_PROFILE_CUT);
@@ -485,7 +476,6 @@ static bool lmguideIssueMove(int32_t targetPuu, LmMoveProfile profile) {
     return true;
   }
 
-  // Fallback legacy: reescribe rampas del path pedido (App antigua / config inválida).
   float rpm = lmClampSpeedRpm(cut ? gLmTune->lmguide.prSpeedRpm
                                   : gLmTune->lmguide.travelPrSpeedRpm);
   uint16_t accelMs = lmClampRampMs(
@@ -516,11 +506,6 @@ static void lmguideWaitRetry() {
   }
 }
 
-// Corte: estado mientras se mueve; una lectura de posición detenida en destino.
-// Exige tolerancia, eje detenido y correspondencia con el PUU pedido.
-// No aceptar la posición de partida.
-// Viaje: estado mientras se mueve; una lectura de posición detenida en destino.
-// Lectura Modbus fallida: reintentar hasta timeout.
 static bool lmguideWaitForTarget(int32_t targetPuu, float tolMm, uint32_t timeoutMs,
                                  int32_t startPuu, bool haveStart,
                                  LmMoveProfile profile) {
@@ -626,8 +611,6 @@ static bool lmguideMove(int32_t targetPuu, LmMoveProfile profile) {
   uint8_t pathReq = gLmCutPathReq;
   gLmCutPathReq = 0;
   if (targetPuu != 0) gLmRt->lmguideHomed = false;
-  // No saltar el comando por la tol de llegada (0.10 mm): un 2º corte dual con
-  // offset 0.25–0.7 mm debe moverse. Solo omitir si ya está en el PUU pedido.
   for (uint8_t attempt = 1; attempt <= PARAM_LM_MOVE_MAX_ATTEMPTS; attempt++) {
     int32_t startPuu = 0;
     bool haveStart = modbusReadReg32(ASDA_REG_P5_016, &startPuu);
@@ -706,14 +689,13 @@ static bool lmguideServoOff() {
   return true;
 }
 
-/* P0.001 = 0 ⇔ DI.ARST (flanco de reset de alarma ASDA-B3). */
 static bool lmguideAlarmReset() {
   if (!gLmRt) return false;
   if (!modbusWriteReg16(ASDA_REG_P0_001, 0)) return false;
   gLmRt->lmguideServoOn = false;
   gLmRt->lmguideHomed = false;
   lmguideInvalidateProfiles();
-  (void)lmguideReadAlarmCode(nullptr);  // alarm restante en gLmLastAlarm
+  (void)lmguideReadAlarmCode(nullptr);
   return true;
 }
 
@@ -723,7 +705,6 @@ static bool lmguideStop() {
   return modbusWriteReg16(ASDA_REG_P5_007, 1000);
 }
 
-/* Jog incremental: pos+delta, acotado a [home=0 .. carrera] en PUU de trabajo. */
 static int32_t lmguideClampJogTarget(int32_t pos, int32_t deltaPuu) {
   int32_t target = pos + deltaPuu;
   int32_t travelPuu = lmTolPuuFromMm(PARAM_LM_MAX_TRAVEL_MM);
@@ -761,14 +742,11 @@ static bool lmguideJogDelta(int32_t deltaPuu) {
 static bool lmguideHome() {
   if (!gLmRt || !gLmAbort) return false;
   *gLmAbort = false;
-  /* Pedido explícito de home: siempre buscar tope por torque.
-   * No adoptar HOME latcheado en un PUU 0 falso (queda “home donde sea”). */
   gLmRt->lmguideHomed = false;
   lmguideInvalidateCutConfirm();
   if (!lmguideServoOn()) return false;
   int32_t puuStart = 0;
   if (!modbusReadReg32(ASDA_REG_P5_016, &puuStart)) return false;
-  /* Único cambio vs home original: tope de búsqueda = carrera útil (antes 120 mm). */
   int32_t maxTravelPuu = lmTolPuuFromMm(PARAM_LM_HOME_MAX_TRAVEL_MM);
 
   if (!modbusWriteReg16(ASDA_REG_P1_087, ASDA_HOME_TORQUE_PCT_DEFAULT)) return false;
@@ -781,8 +759,6 @@ static bool lmguideHome() {
   if (!modbusWriteReg32(ASDA_REG_P6_001, 0)) return false;
   if (!modbusWriteReg16(ASDA_REG_P5_007, 0)) return false;
 
-  /* HOME+ZSPD pueden seguir latcheados del ciclo previo. Exigir que el home
-   * nuevo se mueva o que HOME baje, y solo entonces aceptar PUU≈0+HOME+ZSPD. */
   uint32_t t0 = millis();
   bool sawHomeLow = false;
   bool sawLeave = false;

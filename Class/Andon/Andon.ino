@@ -90,7 +90,6 @@ static int stateFromLine(const char* line) {
     size_t n = strlen(kStateName[i]);
     if (strncmp(p, kStateName[i], n) == 0 && p[n] == '"') return (int)i;
   }
-  /* Alias idle → simple */
   if (strncmp(p, "idle", 4) == 0 && p[4] == '"') return (int)ANDON_SIMPLE;
   return -1;
 }
@@ -112,7 +111,6 @@ static void applyIndicators() {
   } else if (gState == ANDON_JEFE) {
     buzz = true;
   } else if (gState == ANDON_TERMINADO) {
-    /* Tras ~10 s se apagan LED y buzzer; el estado latched sigue siendo terminado. */
     if ((millis() - gTerminadoSinceMs) < PARAM_TERMINADO_BUZZ_MS) {
       blink_green = true;
       buzz = true;
@@ -123,7 +121,6 @@ static void applyIndicators() {
   } else if (gState == ANDON_TRABAJANDO) {
     green = true;
   }
-  /* simple / idle: todo off */
 
   if (blink_green) {
     green = ((millis() / PARAM_BLINK_MS) & 1u) == 0u;
@@ -160,7 +157,6 @@ static void handleSerialLine(char* line) {
       return;
     }
     if ((uint8_t)next != gState) {
-      /* Mute persiste entre estados; solo mute_buzzer lo cambia. */
       if ((uint8_t)next == ANDON_TERMINADO) {
         gTerminadoSinceMs = millis();
       }
@@ -177,7 +173,6 @@ static void handleSerialLine(char* line) {
   if (strstr(line, "\"op\":\"mute_buzzer\"")) {
     bool on = false;
     if (!jsonReadBool(line, "on", &on)) {
-      /* Sin "on": toggle. */
       gBuzzerMuted = !gBuzzerMuted;
     } else {
       gBuzzerMuted = on;

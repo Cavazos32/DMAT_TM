@@ -381,7 +381,6 @@ static bool jsonReadOn(const char* json, bool* out) {
   return jsonReadBoolKey(json, "on", out);
 }
 
-// Una sola orden: aplica gripper/holder/encoder presentes en el JSON.
 static bool applyValveStates(const char* json) {
   bool any = false;
   bool want = false;
@@ -413,8 +412,6 @@ static void replyOk(const char* op, bool ok) {
 
 static void replyValveDone(bool ok) {
   bool grace = (uint32_t)(millis() - gBootMs) < PLC_BOOT_GRACE_MS;
-  /* Si el raw aún cambió (rebote al conmutar holder/encoder), no reportar
-   * fallas en este ack: evita E023 falso por flanco al conmutar. */
   uint8_t faults = 0;
   if (!grace && gStableValid && readSensorsRaw() == gStable) {
     faults = reportableFaults();
@@ -461,7 +458,6 @@ static void handleSerialLine(char* line) {
     bool hasName = jsonFindKey(line, "name", &name) && *name == '"' && jsonReadOn(line, &on);
     uint32_t ms = (uint32_t)jsonReadLong(line, "ms", 0);
     uint32_t settleMs = (uint32_t)jsonReadLong(line, "settle_ms", 0);
-    // Multi-estado (p. ej. pinzas + antes de jalar): sin "name", con bools.
     if (!hasName) {
       if (!applyValveStates(line)) {
         replyValveDone(false);

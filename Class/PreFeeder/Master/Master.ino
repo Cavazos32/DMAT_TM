@@ -1,6 +1,3 @@
-// Maestro: guarda y reparte parámetros (NVS).
-// Edición solo desde HMI (serial set_config). Persisten hasta el próximo Guardar.
-// Cada lado hace POST /api/status y GET /api/config de sus parámetros.
 
 #include <WiFi.h>
 #include <WebServer.h>
@@ -29,7 +26,7 @@ struct SideLive {
   bool autoControlSupported = false;
   uint32_t forceLinkId = 0;
   uint32_t forceLinkAt = 0;
-  bool clearFault = false;  // pulso one-shot hacia el lado (Reset HMI)
+  bool clearFault = false;
 };
 
 static WebServer server(80);
@@ -101,7 +98,6 @@ static void wifiPoll() {
 }
 
 static void clampSide(PfSideParams& p) {
-  // RPM de salida. Puller 10:1 → techo salida 300 (eje 3000).
   if (p.rpm < 1.0f) p.rpm = 1.0f;
   if (p.rpm > 3000.0f) p.rpm = 3000.0f;
   if (p.pullerRpm < 1.0f) p.pullerRpm = 1.0f;
@@ -180,7 +176,6 @@ static String slaveConfigJson(SideLive& live, uint32_t now) {
   j += String(remaining);
   j += ",\"clear_fault\":";
   j += live.clearFault ? "true" : "false";
-  // One-shot: se entrega en este GET y se apaga.
   if (live.clearFault) live.clearFault = false;
   j += "}";
   return j;
@@ -215,7 +210,6 @@ static bool sideOnline(const SideLive& s, uint32_t now) {
 
 static void appendSide(String& j, const char* name, const SideLive& s, uint32_t now) {
   const bool on = sideOnline(s, now);
-  // Offline: no exponer fault de campo stale (el host usa E094/E097).
   const uint8_t faultCode = on ? sideReportedFault(s) : (uint8_t)FAULT_NONE;
   const SystemFault fault = (SystemFault)faultCode;
   j += "\"";
@@ -373,7 +367,6 @@ static void handleStatusPost() {
   const int st = body.indexOf("\"state\":\"");
   if (st >= 0) {
     const String name = body.substring(st + 9, body.indexOf('"', st + 9));
-    // Compat: firmware viejo podía mandar "standby"; se trata como idle.
     if (name == "idle" || name == "busy" || name == "error" || name == "standby") {
       strncpy(live->state, name == "standby" ? "idle" : name.c_str(), sizeof(live->state) - 1);
       live->state[sizeof(live->state) - 1] = 0;
@@ -427,7 +420,6 @@ static void handleConfigGet() {
       if (end && !*end) linkId = (uint32_t)value;
     }
   }
-  // Cambio de enlace o firmware antiguo: una sesión nueva nunca retoma JOG.
   if (linkId != live->forceLinkId || !linkId) {
     live->forceFeed.cancel();
     live->autoRearm.cancel();
@@ -536,7 +528,6 @@ static void replySetForceSerial(const String& body, bool leased) {
     return;
   }
   bool on = false;
-  // An old host cannot begin an unrenewed hold. OFF remains compatible.
   if (!jsonBool(body, "on", on) || (on && !leased)) {
     printForceReply(op, false, 0, false);
     return;

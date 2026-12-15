@@ -3786,7 +3786,7 @@ output.prod-field__input--readonly {
   --btn-pastel-border: var(--btn-start-pastel-border);
 }
 
-.checklist-actuadores__measures {
+.checklist-measures {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.65rem;

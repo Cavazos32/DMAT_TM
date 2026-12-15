@@ -11,28 +11,28 @@
 
 // -------- User-tweakable defaults (compile-time) -----------------
 #ifndef STEPPERRMT_DEFAULT_MICROSTEP
-#define STEPPERRMT_DEFAULT_MICROSTEP   4      // 1/4 step default; DM556T supports 1–128
+#define STEPPERRMT_DEFAULT_MICROSTEP   4
 #endif
 #ifndef STEPPERRMT_DEFAULT_ACCEL_RPM_S
-#define STEPPERRMT_DEFAULT_ACCEL_RPM_S 3000  // RPM per second
+#define STEPPERRMT_DEFAULT_ACCEL_RPM_S 3000
 #endif
 #ifndef STEPPERRMT_DEFAULT_DECEL_RPM_S
-#define STEPPERRMT_DEFAULT_DECEL_RPM_S 3000  // RPM per second
+#define STEPPERRMT_DEFAULT_DECEL_RPM_S 3000
 #endif
 #ifndef STEPPERRMT_PULSE_US
-#define STEPPERRMT_PULSE_US            10    // STEP pulse width in microseconds
+#define STEPPERRMT_PULSE_US            10
 #endif
 #ifndef STEPPERRMT_BASE_STEPS_PER_REV
-#define STEPPERRMT_BASE_STEPS_PER_REV  200   // NEMA23 1.8° motor
+#define STEPPERRMT_BASE_STEPS_PER_REV  200
 #endif
 #ifndef STEPPERRMT_RMT_RES_HZ
-#define STEPPERRMT_RMT_RES_HZ          312500 // 80MHz/256 -> 3.2us ticks; valid divider
+#define STEPPERRMT_RMT_RES_HZ          312500
 #endif
 
 // -------- Driver selection --------------------------------------
 enum StepperDriverType : uint8_t {
-  DRIVER_DM556T = 0,  // opto driver; we assume ULN2003 sinking to PUL-/DIR-/ENA-
-  DRIVER_DRV8825 = 1  // direct STEP/DIR/EN pins (3.3V logic)
+  DRIVER_DM556T = 0,
+  DRIVER_DRV8825 = 1
 };
 
 class StepperRMT {
@@ -43,27 +43,18 @@ public:
 
   StepperRMT(StepperDriverType driver, const Pins& pins);
 
-  // Call once in setup()
   bool begin();
 
-  // Defaults: microstep (effective only for DRV8825), accel, decel
   void setDefault(uint16_t microstep, float accel_rpm_s, float decel_rpm_s);
 
-  // DRV8825 only; ignored for DM556T
   bool setMicrostep(uint16_t microstep);
 
-  // Set target speed in RPM (positive=CW, negative=CCW).
-  // Optional accel overrides defaults for this command (used for accel or decel).
-  // Returns false if a direction flip was requested while moving.
   bool setSpeed(float rpm, float accel_override_rpm_s = -1.0f);
 
-  // Immediate: speed=0, motor disabled (free to turn)
   void Stop();
 
-  // Immediate: speed=0, motor enabled and holding (brake)
   void Brake();
 
-  // Query
   float currentRPM() const { return _cur_rpm; }
   float targetRPM()  const { return _tgt_rpm; }
   float defaultAccel() const { return _accel_def; }
@@ -73,7 +64,6 @@ public:
   bool isEnabled() const { return _enabled; }
 
 private:
-  // Core control
   void _enable(bool on);
   void _setDirLevel(bool cw);
   void _applyMicrostepPins();     
@@ -82,7 +72,6 @@ private:
   static void _pulseTaskThunk(void* arg);
   void _pulseTask();             
 
-  // Timing helpers
   inline uint32_t _rpmToPeriodUs(float rpm) const {
     if (rpm <= 0) return 0;
     const float steps_per_rev = STEPPERRMT_BASE_STEPS_PER_REV * (float)_microstep_eff;
@@ -92,16 +81,13 @@ private:
     return (uint32_t)(period_us + 0.5f);
   }
 
-  // Config/stat
   StepperDriverType _driver;
   Pins _pins;
 
-  // Polarity assumptions (ULN2003 sinks => active-low edges to driver inputs)
   bool _step_active_high;
   bool _dir_active_high;
   bool _en_active_high;   
 
-  // Motion state
   volatile float _cur_rpm = 0.0f;
   volatile float _tgt_rpm = 0.0f;
   volatile float _accel_def = STEPPERRMT_DEFAULT_ACCEL_RPM_S;
@@ -111,16 +97,13 @@ private:
   volatile bool  _hold_on_zero = false;  
   volatile int   _dir_sign = +1;         
 
-  // Microstep
   uint16_t _microstep = STEPPERRMT_DEFAULT_MICROSTEP;  
   uint16_t _microstep_eff = STEPPERRMT_DEFAULT_MICROSTEP; 
 
-  // RMT
   rmt_channel_handle_t  _rmt = nullptr;
   rmt_encoder_handle_t  _enc = nullptr;
   rmt_transmit_config_t _txcfg = { .loop_count = 0 };
 
-  // Control infra
   esp_timer_handle_t _rampTimer = nullptr;
   TaskHandle_t       _pulseTaskHandle = nullptr;
   portMUX_TYPE       _mux = portMUX_INITIALIZER_UNLOCKED;
