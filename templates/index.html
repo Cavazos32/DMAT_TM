@@ -101,6 +101,13 @@
               <button type="button" class="btn btn-outline" data-action="posicion_inicial">Posición inicial</button>
             </div>
           </div>
+          <div class="proceso-helpers" aria-label="Recursos">
+            <h3 class="proceso-helpers__title">Recursos</h3>
+            <div class="btn-grid btn-grid--proceso">
+              <button type="button" class="btn btn-outline" data-action="calibracion_parametros" title="Calibración de parámetros">Calibración</button>
+              <button type="button" class="btn btn-outline" data-action="checklist">Checklist</button>
+            </div>
+          </div>
         </section>
       </aside>
 
@@ -254,43 +261,18 @@
   <div class="modal-overlay" id="settingsModal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal">
       <header class="modal__header">
-        <h2 id="settingsModalTitle">Configuración de la aplicación</h2>
+        <h2 id="settingsModalTitle">Configuración</h2>
         <button type="button" class="modal__close" id="settingsModalClose" aria-label="Cerrar">×</button>
       </header>
 
       <div class="modal__body" data-block="configuracion">
-        <p class="modal__hint">Parámetros, checklist, Gross Time y ajustes del equipo. Mtto está en Parámetros → Ciclo.</p>
+        <p class="modal__hint">Parámetros, Ingeniería, Mantenimiento y Develop.</p>
         <div class="btn-grid">
           <button type="button" class="btn btn-config" data-action="parametros">Parámetros</button>
-          <button type="button" class="btn btn-config" data-action="calibracion_parametros">Calibración de parámetros</button>
-          <button type="button" class="btn btn-config" data-action="checklist">Checklist</button>
-          <button type="button" class="btn btn-config" data-action="gross">Gross Time</button>
+          <button type="button" class="btn btn-config" data-action="gross">Ingeniería</button>
+          <button type="button" class="btn btn-config" data-action="mantenimiento">Mantenimiento</button>
+          <button type="button" class="btn btn-config" data-action="develop">Develop</button>
         </div>
-
-        <div class="settings-divider" role="separator"></div>
-
-        <div class="settings-mode" aria-label="Modo de operación">
-          <div class="settings-mode__text">
-            <strong>Modo</strong>
-            <small>Producción usa la API de orden. Develop carga un modelo trial editable.</small>
-          </div>
-          <div class="settings-mode__switch" role="group" aria-label="Producción o Develop">
-            <button type="button" class="settings-mode__btn is-active" id="btnModeProduccion" data-mode="produccion">Producción</button>
-            <button type="button" class="settings-mode__btn" id="btnModeDevelop" data-mode="develop">Develop</button>
-          </div>
-        </div>
-
-        <div class="settings-divider" role="separator"></div>
-
-        <label class="settings-toggle">
-          <input type="checkbox" id="toggleEventsPanel">
-          <span class="settings-toggle__switch" aria-hidden="true"></span>
-          <span class="settings-toggle__text">
-            <strong>Registro de producción</strong>
-            <small>Muestra el log de ciclo (cycle.log) en la pantalla principal</small>
-          </span>
-        </label>
-
       </div>
     </div>
   </div>
@@ -371,11 +353,6 @@
             </div>
             <button type="submit" class="btn btn-config">Guardar Parámetros</button>
           </form>
-          <div class="cycle-mtto" aria-label="Mantenimiento de navajas">
-            <h3 class="cycle-params__title">Mantenimiento</h3>
-            <p class="modal__hint">Contadores de ciclos por lado y registro de resets de navaja.</p>
-            <div id="mantBody" class="cycle-mtto__body"></div>
-          </div>
         </section>
         <section class="tab-panel" role="tabpanel" id="tabPanelCalibracion" aria-labelledby="tabBtnCalibracion" data-tab-panel="calibracion" hidden>
           <div class="cal-helper" aria-label="Helper global de compensaciones">
@@ -873,7 +850,7 @@
   <div class="modal-overlay" id="grossModal" hidden role="dialog" aria-modal="true" aria-labelledby="grossModalTitle">
     <div class="modal modal--wide">
       <header class="modal__header">
-        <h2 id="grossModalTitle">Gross Time</h2>
+        <h2 id="grossModalTitle">Reporte de ingeniería</h2>
         <button type="button" class="modal__close" id="grossModalClose" aria-label="Cerrar">×</button>
       </header>
       <div class="modal__body gross-body">
@@ -892,6 +869,52 @@
             <span role="columnheader">CT promedio</span>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay modal-overlay--fullscreen" id="mantenimientoModal" hidden role="dialog" aria-modal="true" aria-labelledby="mantenimientoModalTitle">
+    <div class="parametros-shell">
+      <header class="modal__header parametros-shell__header">
+        <button type="button" class="modal__back" id="mantenimientoModalBack" aria-label="Volver a configuración">←</button>
+        <h2 id="mantenimientoModalTitle">Mantenimiento</h2>
+        <button type="button" class="modal__close" id="mantenimientoModalClose" aria-label="Cerrar">×</button>
+      </header>
+      <div class="parametros-shell__body">
+        <p class="modal__hint">Contadores de navaja, resets y historial de errores de máquina.</p>
+        <div class="cycle-mtto cycle-mtto--modal" aria-label="Mantenimiento">
+          <div id="mantBody" class="cycle-mtto__body"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay modal-overlay--fullscreen" id="developModal" hidden role="dialog" aria-modal="true" aria-labelledby="developModalTitle">
+    <div class="parametros-shell">
+      <header class="modal__header parametros-shell__header">
+        <button type="button" class="modal__back" id="developModalBack" aria-label="Volver a configuración">←</button>
+        <h2 id="developModalTitle">Develop</h2>
+        <button type="button" class="modal__close" id="developModalClose" aria-label="Cerrar">×</button>
+      </header>
+      <div class="parametros-shell__body">
+        <div class="settings-mode" aria-label="Modo de operación">
+          <div class="settings-mode__text">
+            <strong>Modo</strong>
+            <small>Producción usa la API de orden. Develop carga un modelo trial editable.</small>
+          </div>
+          <div class="settings-mode__switch" role="group" aria-label="Producción o Develop">
+            <button type="button" class="settings-mode__btn is-active" id="btnModeProduccion" data-mode="produccion">Producción</button>
+            <button type="button" class="settings-mode__btn" id="btnModeDevelop" data-mode="develop">Develop</button>
+          </div>
+        </div>
+        <label class="settings-toggle">
+          <input type="checkbox" id="toggleEventsPanel">
+          <span class="settings-toggle__switch" aria-hidden="true"></span>
+          <span class="settings-toggle__text">
+            <strong>Registro de producción</strong>
+            <small>Muestra el log de ciclo (cycle.log) en la pantalla principal</small>
+          </span>
+        </label>
       </div>
     </div>
   </div>

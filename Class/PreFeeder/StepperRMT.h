@@ -76,11 +76,11 @@ private:
   // Core control
   void _enable(bool on);
   void _setDirLevel(bool cw);
-  void _applyMicrostepPins();     // DRV8825 only
+  void _applyMicrostepPins();     
   static void _rampTimerThunk(void* arg);
-  void _rampTimerISR();           // esp_timer 5ms ISR-safe numeric update
+  void _rampTimerISR();           
   static void _pulseTaskThunk(void* arg);
-  void _pulseTask();              // generates pulses using RMT
+  void _pulseTask();             
 
   // Timing helpers
   inline uint32_t _rpmToPeriodUs(float rpm) const {
@@ -99,22 +99,21 @@ private:
   // Polarity assumptions (ULN2003 sinks => active-low edges to driver inputs)
   bool _step_active_high;
   bool _dir_active_high;
-  bool _en_active_high;     // both DM556T & DRV8825 typically enable on LOW => false
+  bool _en_active_high;   
 
   // Motion state
   volatile float _cur_rpm = 0.0f;
   volatile float _tgt_rpm = 0.0f;
   volatile float _accel_def = STEPPERRMT_DEFAULT_ACCEL_RPM_S;
   volatile float _decel_def = STEPPERRMT_DEFAULT_DECEL_RPM_S;
-  volatile float _accel_override = -1.0f; // one-shot accel override for setSpeed()
+  volatile float _accel_override = -1.0f; 
 
-  volatile bool  _hold_on_zero = false;  // behavior when target==0
-  volatile bool  _enabled = false;
-  volatile int   _dir_sign = +1;         // +1 = CW, -1 = CCW
+  volatile bool  _hold_on_zero = false;  
+  volatile int   _dir_sign = +1;         
 
   // Microstep
-  uint16_t _microstep = STEPPERRMT_DEFAULT_MICROSTEP;  // requested
-  uint16_t _microstep_eff = STEPPERRMT_DEFAULT_MICROSTEP; // effective
+  uint16_t _microstep = STEPPERRMT_DEFAULT_MICROSTEP;  
+  uint16_t _microstep_eff = STEPPERRMT_DEFAULT_MICROSTEP; 
 
   // RMT
   rmt_channel_handle_t  _rmt = nullptr;

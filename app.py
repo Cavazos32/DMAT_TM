@@ -52,6 +52,7 @@ GROSS_TIME_OPEN_PATH = DATA_DIR / "GrossTime.json"
 SERIAL_PATH = DATA_DIR / "serial.json"
 MANT_PATH = DATA_DIR / "mantenimiento.json"
 CHECKLIST_LOG_PATH = DATA_DIR / "checklist.json"
+_ERROR_HIST_MAX = 200
 
 
 def _migrate_logs_from_data() -> None:
@@ -292,6 +293,7 @@ _LOT = {
     "length_mm": 0.0,
     "gap_mm": 0.0,
     "clearance_mm": 0.0,
+    "cycle_params": {},  # snapshot UI (ms_*, despeje/gap/batch) — Iniciar/Reanudar
     "sides": "R",
     "cycle_sides": "R",
 }
@@ -778,6 +780,10 @@ def _prod_log_op(
     _prod_write(line)
 
 
+# Cadencia en Gripper OFF; Feed+COMPLETE se escriben al cerrar la pieza (tras STEP 08).
+_PROD_COMPLETE_PENDING: tuple[float, str] | None = None
+
+
 def _prod_log_complete(duration_s: float, kind: str) -> None:
     """kind: FIRST | NORMAL | INTERRUPTED (cadencia en Gripper OFF)."""
     _prod_flush_piece_close_lines()
@@ -786,6 +792,17 @@ def _prod_log_complete(duration_s: float, kind: str) -> None:
         _prod_write(f"COMPLETE | {duration_s:.3f} s")
     else:
         _prod_write(f"COMPLETE | {duration_s:.3f} s | {kind}")
+
+
+def _prod_emit_pending_piece_close() -> None:
+    """Escribe Feed diferido + COMPLETE pendiente (tras STEP 08 o en error)."""
+    global _PROD_COMPLETE_PENDING
+    pending = _PROD_COMPLETE_PENDING
+    _PROD_COMPLETE_PENDING = None
+    if pending is not None:
+        _prod_log_complete(pending[0], pending[1])
+    else:
+        _prod_flush_piece_close_lines()
 
 
 # Segmento de pieza en prod log: evita repetir header; al reanudar lleva el error.
@@ -872,6 +889,7 @@ def _cadence_on_gripper_off() -> None:
     """Cadencia productiva: Gripper OFF confirmado (paso 7). No usa el paso 8."""
     global _LAST_PIECE_S, _PREV_PIECE_END_T, _PIECE_TICK0
     global _PROD_CADENCE_SAMPLES, _CADENCE_INTERRUPTED, _CADENCE_RECORDED
+    global _PROD_COMPLETE_PENDING
     if _CADENCE_RECORDED:
         return
     now = time.perf_counter()
@@ -900,7 +918,8 @@ def _cadence_on_gripper_off() -> None:
     # Siguiente intervalo de estimación HMI parte de esta liberación.
     _PIECE_TICK0 = time.time()
     _set_machine_ui(tiempo_ciclo_s=round(_LAST_PIECE_S, 1))
-    _prod_log_complete(_LAST_PIECE_S, kind)
+    # Medir ya; escribir Feed+COMPLETE al cerrar la pieza (tras STEP 08).
+    _PROD_COMPLETE_PENDING = (_LAST_PIECE_S, kind)
 
 
 def _prod_log_summary(done: int, total: int, avg_cadence: float) -> None:
@@ -1018,6 +1037,39 @@ _OP_UI_PARAM_LABELS = {
     "gripper_clearance_mm": "Despeje pinzas mm",
 }
 
+# Motion.json / PreFeeder.json: rutas planas → etiqueta HMI.
+_OP_UI_NESTED_PARAM_LABELS = {
+    "feed_stage.laser_debounce_ms": "Debounce láser ms",
+    "feed_stage.dual_speed_enable": "Doble velocidad feed",
+    "feeder.R.profile_velocity_pps": "Feed R primaria RPM",
+    "feeder.R.secondary_velocity_pps": "Feed R secundaria RPM",
+    "feeder.R.speed_switch_ms": "Feed R cambio vel ms",
+    "feeder.R.target_position_counts": "Feed R target counts",
+    "feeder.L.profile_velocity_pps": "Feed L primaria RPM",
+    "feeder.L.secondary_velocity_pps": "Feed L secundaria RPM",
+    "feeder.L.speed_switch_ms": "Feed L cambio vel ms",
+    "feeder.L.target_position_counts": "Feed L target counts",
+    "lmguide.pr_speed_rpm": "LM vel corte RPM",
+    "lmguide.accel_ms": "LM accel corte ms",
+    "lmguide.decel_ms": "LM decel corte ms",
+    "lmguide.travel_pr_speed_rpm": "LM vel viaje RPM",
+    "lmguide.travel_accel_ms": "LM accel viaje ms",
+    "lmguide.travel_decel_ms": "LM decel viaje ms",
+    "lmguide.pos_puu": "LM pos mm",
+    "lmguide.steps_per_mm": "LM pasos/mm",
+    "L.rpm": "PreAlim L RPM",
+    "L.puller_rpm": "PreAlim L puller RPM",
+    "L.settle_ms": "PreAlim L settle ms",
+    "L.on_s": "PreAlim L on s",
+    "R.rpm": "PreAlim R RPM",
+    "R.puller_rpm": "PreAlim R puller RPM",
+    "R.settle_ms": "PreAlim R settle ms",
+    "R.on_s": "PreAlim R on s",
+    "target_length_mm": "Motion target length mm",
+    "modelo_id": "Motion modelo",
+    "measure_comp_mm": "Motion measure_comp mm",
+}
+
 
 def _op_ui_fmt_val(value) -> str:
     if isinstance(value, float):
@@ -1027,11 +1079,40 @@ def _op_ui_fmt_val(value) -> str:
     return str(value)
 
 
+def _op_ui_flatten(obj, prefix: str = "") -> dict:
+    """Dict anidado → claves con punto (feeder.R.speed_switch_ms)."""
+    out: dict = {}
+    if not isinstance(obj, dict):
+        return out
+    for raw_k, raw_v in obj.items():
+        key = f"{prefix}.{raw_k}" if prefix else str(raw_k)
+        if isinstance(raw_v, dict):
+            out.update(_op_ui_flatten(raw_v, key))
+        else:
+            out[key] = raw_v
+    return out
+
+
+def _op_ui_fmt_nested_val(key: str, value, *, steps_per_mm: float | None = None) -> str:
+    """Unidades HMI: feed PPS→RPM; LM pos PUU→mm."""
+    if key.endswith(".profile_velocity_pps") or key.endswith(".secondary_velocity_pps"):
+        try:
+            rpm = float(value) * 60.0 / float(FEED_SHAFT_INC_PER_REV)
+            return _op_ui_fmt_val(rpm)
+        except (TypeError, ValueError):
+            return _op_ui_fmt_val(value)
+    if key == "lmguide.pos_puu" and steps_per_mm and float(steps_per_mm) != 0:
+        try:
+            mm = float(value) / float(steps_per_mm) * float(LMGUIDE_PUU_SIGN)
+            return _op_ui_fmt_val(round(mm, 3))
+        except (TypeError, ValueError):
+            return _op_ui_fmt_val(value)
+    return _op_ui_fmt_val(value)
+
+
 def _op_ui_log_param_changes(changes: list[str]) -> None:
-    """Registra cambios de parámetros HMI (p.ej. compensaciones en pausa)."""
+    """Registra todo cambio de parámetros/ajustes guardado desde la HMI."""
     if not changes:
-        return
-    if not _op_ui_should_log():
         return
     parts: list[str] = []
     if _LOT.get("active") or _OP_UI_LOT_OPEN:
@@ -1044,6 +1125,23 @@ def _op_ui_log_param_changes(changes: list[str]) -> None:
     _op_ui_write(" | ".join(parts))
 
 
+def _op_ui_values_equal(old_v, new_v) -> bool:
+    if old_v == new_v:
+        return True
+    # Evita ruido 1 vs 1.0 (sin tratar bool como número).
+    if not isinstance(old_v, bool) and not isinstance(new_v, bool):
+        try:
+            if float(old_v) == float(new_v):
+                return True
+        except (TypeError, ValueError):
+            pass
+    elif _parse_bool(old_v, False) == _parse_bool(new_v, False) and isinstance(
+        old_v, (bool, int)
+    ) and isinstance(new_v, (bool, int)):
+        return True
+    return False
+
+
 def _op_ui_diff_params(before: dict, after: dict, keys) -> list[str]:
     out: list[str] = []
     for key in keys:
@@ -1051,21 +1149,47 @@ def _op_ui_diff_params(before: dict, after: dict, keys) -> list[str]:
             continue
         old_v = before.get(key)
         new_v = after.get(key)
-        if old_v == new_v:
-            continue
-        # Evita ruido 1 vs 1.0 (sin tratar bool como número).
-        if not isinstance(old_v, bool) and not isinstance(new_v, bool):
-            try:
-                if float(old_v) == float(new_v):
-                    continue
-            except (TypeError, ValueError):
-                pass
-        elif _parse_bool(old_v, False) == _parse_bool(new_v, False) and isinstance(
-            old_v, (bool, int)
-        ) and isinstance(new_v, (bool, int)):
+        if _op_ui_values_equal(old_v, new_v):
             continue
         lab = _OP_UI_PARAM_LABELS.get(key, key)
         out.append(f"{lab} {_op_ui_fmt_val(old_v)}→{_op_ui_fmt_val(new_v)}")
+    return out
+
+
+def _op_ui_diff_nested(
+    before: dict,
+    after: dict,
+    *,
+    labels: dict | None = None,
+    skip_keys: set | None = None,
+) -> list[str]:
+    """Diff de dicts anidados (Motion / PreFeeder / data) a líneas de operator.log."""
+    lab_map = labels if isinstance(labels, dict) else _OP_UI_NESTED_PARAM_LABELS
+    skip = skip_keys or set()
+    before_f = _op_ui_flatten(before)
+    after_f = _op_ui_flatten(after)
+    steps = None
+    try:
+        steps = float(
+            (after.get("lmguide") or {}).get("steps_per_mm")
+            if isinstance(after.get("lmguide"), dict)
+            else after_f.get("lmguide.steps_per_mm")
+        )
+    except (TypeError, ValueError):
+        steps = None
+    out: list[str] = []
+    for key in sorted(set(before_f) | set(after_f)):
+        if key in skip:
+            continue
+        old_v = before_f.get(key)
+        new_v = after_f.get(key)
+        if _op_ui_values_equal(old_v, new_v):
+            continue
+        lab = lab_map.get(key, key)
+        out.append(
+            f"{lab} {_op_ui_fmt_nested_val(key, old_v, steps_per_mm=steps)}"
+            f"→{_op_ui_fmt_nested_val(key, new_v, steps_per_mm=steps)}"
+        )
     return out
 
 
@@ -1099,12 +1223,15 @@ def _prod_log_step_context() -> tuple[int, str, float, bool]:
 
 
 def _prod_log_error(code: str, mensaje: str) -> None:
-    """Guarda el error para el separador de reanudación; no escribe STEP ERROR."""
+    """Escribe el error al caer; guarda texto para el cierre al reanudar/skip/abort."""
     global _PROD_LAST_ERROR
     _PROD_LAST_ERROR = str(mensaje or code or "").strip()
-    _prod_flush_piece_close_lines()
-    # Copia simple al log de UI para cruzar con la decisión del operador.
-    if _PROD_LAST_ERROR and (_op_ui_should_log() or _OP_UI_LOT_OPEN):
+    _prod_emit_pending_piece_close()
+    if not _PROD_LAST_ERROR:
+        return
+    # Mismo instante en cycle.log y operator.log.
+    _prod_write(f"-------- ERROR: {_PROD_LAST_ERROR}")
+    if _op_ui_should_log() or _OP_UI_LOT_OPEN:
         try:
             _op_ui_write(f"ERROR: {_PROD_LAST_ERROR}")
         except Exception:
@@ -2267,6 +2394,90 @@ def _cut_mm_of(length: float, params: dict | None = None) -> float:
     sides = "LR" if _MACHINE_STATE.get("rutina") == "checklist" else _feed_sides_of(src)
     plan = _build_cut_plan(length, src, sides)
     return float(plan["last_mm"])
+
+
+# Params de ciclo que el lote congela en Iniciar/Reanudar (no se releen por pieza).
+_CYCLE_LOT_PARAM_KEYS = (
+    "ms_holder_enc_stable",
+    "ms_after_feed",
+    "ms_lm_at_cut",
+    "ms_lm_at_discharge",
+    "ms_cutter_on",
+    "ms_after_cutter",
+    "ms_after_grip_release",
+    "ms_before_overlap_feed",
+    "ms_at_home_end",
+    "gripper_clearance_mm",
+    "deposit_stack_gap_mm",
+    "deposit_batch_size",
+)
+
+
+def _lot_snapshot_cycle_params(params: dict | None = None) -> dict:
+    """Copia los params UI de ciclo que el lote debe congelar."""
+    src = params if isinstance(params, dict) else _load_cycle_params()
+    out = {}
+    for key in _CYCLE_LOT_PARAM_KEYS:
+        default = _DEFAULT_CYCLE_PARAMS.get(key)
+        if key.startswith("ms_") or key == "deposit_batch_size":
+            out[key] = int(_num(src.get(key), default))
+        else:
+            out[key] = _num(src.get(key), default)
+    out["gripper_clearance_mm"] = abs(float(out["gripper_clearance_mm"]))
+    return out
+
+
+def _lot_runtime_params() -> dict:
+    """Params para el ciclo: snapshot del lote si activo; si no, cycle.json."""
+    base = _load_cycle_params()
+    if not _LOT.get("active"):
+        return base
+    snap = _LOT.get("cycle_params")
+    if not isinstance(snap, dict) or not snap:
+        return base
+    out = dict(base)
+    out.update(snap)
+    out["gripper_clearance_mm"] = float(_LOT.get("clearance_mm") or 0.0)
+    out["deposit_stack_gap_mm"] = float(_LOT.get("gap_mm") or 0.0)
+    out["deposit_batch_size"] = int(_LOT.get("batch_size") or 50)
+    out["cut_comp_dual_mm"] = float(_LOT.get("cut_comp_dual_mm") or 0.0)
+    out["cut_comp_r_mm"] = float(_LOT.get("cut_comp_r_mm") or 0.0)
+    out["cut_comp_l_mm"] = float(_LOT.get("cut_comp_l_mm") or 0.0)
+    return out
+
+
+def _apply_lot_ui_params(*, params: dict | None = None, reason: str = "apply") -> tuple[bool, str]:
+    """Aplica params UI al lote (Iniciar/Reanudar). No reinicia progreso ni cut_mm."""
+    if not _LOT.get("active"):
+        return False, "No hay lote activo."
+    src = params if isinstance(params, dict) else _load_cycle_params()
+    length = float(_LOT.get("length_mm") or 0.0)
+    if length <= 0:
+        length = float(_target_length_mm() or 0.0)
+    if length <= 0:
+        return False, "Sin longitud de lote."
+    plan_src = dict(src)
+    plan_src["cut_comp_dual_mm"] = _LOT.get(
+        "cut_comp_dual_mm", src.get("cut_comp_dual_mm")
+    )
+    plan_src["cut_comp_r_mm"] = _LOT.get("cut_comp_r_mm", src.get("cut_comp_r_mm"))
+    plan_src["cut_comp_l_mm"] = _LOT.get("cut_comp_l_mm", src.get("cut_comp_l_mm"))
+    plan, err = _tray_plan(length, plan_src)
+    if err or not plan:
+        return False, err or "Plan de montones inválido."
+    _LOT["cycle_params"] = _lot_snapshot_cycle_params(src)
+    _LOT["stacks"] = plan["stacks"]
+    _LOT["deposits_per_tray"] = plan["deposits"]
+    _LOT["batch_size"] = plan["batch_size"]
+    _LOT["gap_mm"] = plan["gap_mm"]
+    _LOT["clearance_mm"] = plan["clearance_mm"]
+    if plan.get("warn"):
+        _push_event(str(plan["warn"]), "warn")
+    _push_event(
+        f"Params UI aplicados ({reason}): despeje {_LOT['clearance_mm']:.1f} mm, "
+        f"gap {_LOT['gap_mm']:.1f} mm, batch {int(_LOT['batch_size'])}."
+    )
+    return True, ""
 
 
 def _sync_active_lot_cut_comp(params: dict | None = None) -> bool:
@@ -4708,6 +4919,7 @@ def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     if not ok_mat:
         return False, err_mat
     params = _load_cycle_params()
+    prev_sides = _feed_sides_of(params)
     params["feed_sides"] = want
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -4717,6 +4929,13 @@ def _sides_enable_manual(sides: str) -> tuple[bool, str]:
         )
     except OSError:
         return False, "No se pudo guardar feed_sides."
+    try:
+        if prev_sides != want:
+            _op_ui_log_param_changes(
+                [f"Lados feed {_op_ui_fmt_val(prev_sides)}→{_op_ui_fmt_val(want)}"]
+            )
+    except Exception:
+        pass
     for s in ("R", "L"):
         active = want == "LR" or want == s
         _SIDE_READY[s] = bool(active)
@@ -5388,6 +5607,10 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
         if need_recovery:
             _recovery_begin(existing_code or primary, existing_msg or msg)
         return
+    try:
+        _op_ui_write(f"ERROR: {msg}")
+    except Exception:
+        pass
     _push_event(msg, "error")
     _recovery_begin(primary, msg)
 
@@ -7738,6 +7961,8 @@ def _public_machine_state() -> dict:
         "pasos": 7,
     }
     state["mantenimiento_log"] = _mant_log_read()
+    state["error_history"] = _error_hist_read()  # desde Logs/operator.log
+    state["error_counts"] = _error_counts_read()
     state["prefeeder"] = _prefeeder_public_summary()
     state["plc_outputs"] = _plc_mirror_public()
     color_name, color_hex = _resolve_bom_color(state.get("modelo_color"))
@@ -8251,6 +8476,12 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
             _prod_log_error(code, msg)
         except Exception:
             pass
+    else:
+        # Misma fuente que Mtto: operator.log (también fuera de lote activo).
+        try:
+            _op_ui_write(f"ERROR: {msg}")
+        except Exception:
+            pass
     _lm_confirm_invalidate()
     _cycle_motion_halt_for_error()
     if _gripper_holding():
@@ -8359,8 +8590,10 @@ _PROD_CUT_LINES: dict[str, str] = {}  # side -> CYCLE CUT_OK
 
 
 def _prod_clear_piece_close_buffers() -> None:
+    global _PROD_COMPLETE_PENDING
     _PROD_FEED_LINES.clear()
     _PROD_CUT_LINES.clear()
+    _PROD_COMPLETE_PENDING = None
 
 
 def _prod_flush_piece_close_lines() -> None:
@@ -9331,6 +9564,7 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
             return False
         _gripper_holding_set(False)
         # Cadencia = mando de abrir + conteo local (no fin del paso 8).
+        # El log Feed+COMPLETE se emite al cerrar la pieza (tras STEP 08).
         _cadence_on_gripper_off()
         return True
 
@@ -9569,7 +9803,7 @@ def _feed_prime_prepare_after_segment() -> None:
         return
     if _cycle_should_stop() or _cycle_error_active():
         return
-    params = _load_cycle_params()
+    params = _lot_runtime_params()
     if _feed_prime_run(params):
         return
     _feed_prime_clear()
@@ -10288,7 +10522,8 @@ def _piece_log_name() -> str:
 def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
     global _PROD_CTX, _PIECE_TICK0, _CADENCE_RECORDED
     global _PIECE_FEED, _CYCLE_SET_DATA_ON_HOME
-    params = _load_cycle_params()
+    # Lote activo: snapshot de Iniciar/Reanudar (no releer cycle.json por pieza).
+    params = _lot_runtime_params()
     _CYCLE_SET_DATA_ON_HOME = False
     # Régimen = handoff con solape; la cadencia ya ancla en Gripper OFF (perf_counter).
     regime = bool(started_at is not None and start_index > 0 and _PREV_PIECE_END_T is not None)
@@ -10358,7 +10593,7 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
                 _PROD_LAST_ERROR = str(
                     _MACHINE_STATE.get("mensaje") or "falló"
                 ).strip()
-            _prod_flush_piece_close_lines()
+            _prod_emit_pending_piece_close()
         if not ok:
             if _MACHINE_STATE.get("ciclo_error"):
                 return False
@@ -10405,7 +10640,8 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
                 return False
             # Pausa normal tras el paso 8: dejar el flag; el worker pausa
             # entre piezas (antes se limpiaba y el lote seguía).
-    # Cadencia ya medida en Gripper OFF (paso 7). No usar el fin del paso 8.
+    # Cadencia medida en Gripper OFF; Feed+COMPLETE van tras STEP 08.
+    _prod_emit_pending_piece_close()
     credited = ()
     if _LOT.get("active"):
         credited = _lot_credit_completed_piece()
@@ -10870,6 +11106,7 @@ def _cycle_start(
         _CUT_PIECE["kind"] = "inicial"
         _LOT["gap_mm"] = plan["gap_mm"]
         _LOT["clearance_mm"] = plan["clearance_mm"]
+        _LOT["cycle_params"] = _lot_snapshot_cycle_params(params)
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["step_mode"] = bool(step_mode)
         if step_mode:
@@ -11031,19 +11268,24 @@ def _cycle_resume(
         idx = len(CYCLE_STEPS) - 1
     if idx < 0:
         idx = 0
-    # Re-aplica perfiles a drives sin reiniciar servos ni progreso del lote.
+    # Reactivar antes de aplicar comps/params (active puede haberse perdido en error/purga).
+    if not _lot_ensure_active_for_resume():
+        return False, "No hay un lote para reanudar."
+    # Re-aplica perfiles y params UI sin reiniciar servos ni progreso del lote.
     ok_comp, err_comp = _apply_pending_cut_comp_on_resume()
     if not ok_comp:
         return False, err_comp
+    ok_ui, err_ui = _apply_lot_ui_params(reason="resume")
+    if not ok_ui:
+        return False, err_ui
     _CUT_PIECE["kind"] = "reanudado"
     _lm_confirm_invalidate()
     if not _cycle_sync_motion_config(reason="resume"):
         return False, "No se pudo sincronizar la configuración Motion al reanudar."
     _cut_paths_invalidate()
-    if _LOT.get("active"):
-        ok_paths, path_err = _ensure_cut_paths(_lot_cut_cfg())
-        if not ok_paths:
-            return False, path_err or "No se configuraron las rutas de corte."
+    ok_paths, path_err = _ensure_cut_paths(_lot_cut_cfg())
+    if not ok_paths:
+        return False, path_err or "No se configuraron las rutas de corte."
     wait_sides = str(_LOT.get("cycle_sides") or _sides_ready_mask() or mat_on or "")
     ok_h, err_h = _prefeeder_unlock_and_wait_holgura(wait_sides, stop_epoch=stop_epoch)
     if not ok_h:
@@ -11190,6 +11432,8 @@ def _cycle_stop_idle(mensaje: str = "Detener — ciclo detenido. Listo para Inic
     _STEP4_CLOSES = False
     # Si había error pendiente, cerrarlo como abortado antes de borrar el lote.
     _prod_log_error_outcome("abortado")
+    # Feed+COMPLETE diferidos (p. ej. Detener tras Gripper OFF, antes del STEP 08).
+    _prod_emit_pending_piece_close()
     _PROD_PIECE_SEG_KEY = None
     _op_ui_lot_close("Abortado")
     # Cerrar GrossTime antes de borrar contadores del lote.
@@ -11779,6 +12023,99 @@ def _mant_reset(data) -> tuple[bool, str]:
 def _mant_log_read() -> list:
     with _STATE_LOCK:
         return list(_MANT_RESET_LOG)
+
+
+_ERROR_HIST_CACHE: dict = {"sig": None, "rows": []}
+
+
+def _error_hist_parse_operator_line(line: str) -> dict | None:
+    """Una línea 'ERROR:' de operator.log → fila de historial Mtto."""
+    raw = str(line or "").strip()
+    if "ERROR:" not in raw:
+        return None
+    stamp = ""
+    body = raw
+    if " | " in raw:
+        stamp, body = raw.split(" | ", 1)
+    stamp = stamp.strip()
+    body = body.strip()
+    # Solo el evento de entrada a error (no cierres tipo cycle.log).
+    if not body.upper().startswith("ERROR:"):
+        return None
+    msg = body.split(":", 1)[1].strip() if ":" in body else body
+    codes = error_codes.codes_from_text(msg) or error_codes.codes_from_text(body)
+    if not codes:
+        return None
+    code = codes[0]
+    fecha = "—"
+    hora = "—"
+    if stamp:
+        parts = stamp.replace("T", " ").split()
+        if len(parts) >= 2:
+            fecha, hora = parts[0], parts[1][:12]
+        elif parts:
+            fecha = parts[0]
+    label = msg.strip() or error_codes.format_message(code)
+    return {"fecha": fecha, "hora": hora, "code": code, "label": label}
+
+
+def _error_hist_load_from_operator() -> list:
+    """Fuente única: Logs/operator.log (líneas ERROR)."""
+    path = OPERATOR_UI_LOG_PATH
+    if not path.exists():
+        return []
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return []
+    cached = _ERROR_HIST_CACHE
+    if cached.get("sig") == sig and isinstance(cached.get("rows"), list):
+        return list(cached["rows"])
+    rows: list = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                row = _error_hist_parse_operator_line(line)
+                if row:
+                    rows.append(row)
+    except OSError:
+        return list(cached.get("rows") or [])
+    if len(rows) > _ERROR_HIST_MAX:
+        rows = rows[-_ERROR_HIST_MAX:]
+    _ERROR_HIST_CACHE["sig"] = sig
+    _ERROR_HIST_CACHE["rows"] = rows
+    return list(rows)
+
+
+def _error_hist_read() -> list:
+    return _error_hist_load_from_operator()
+
+
+def _error_counts_read() -> list:
+    """Agrega conteos desde operator.log; {code, label, count}."""
+    counts: dict[str, int] = {}
+    labels: dict[str, str] = {}
+    for row in _error_hist_load_from_operator():
+        code = str((row or {}).get("code") or "").strip().upper()
+        if not code:
+            continue
+        counts[code] = int(counts.get(code) or 0) + 1
+        if code not in labels:
+            labels[code] = str((row or {}).get("label") or "") or error_codes.format_message(
+                code
+            )
+    items = [
+        {
+            "code": code,
+            "label": labels.get(code) or error_codes.format_message(code),
+            "count": n,
+        }
+        for code, n in counts.items()
+        if n > 0
+    ]
+    items.sort(key=lambda it: (-int(it["count"]), str(it["code"])))
+    return items
 
 
 def _checklist_log_read() -> list:
@@ -14944,7 +15281,6 @@ _ROUTINE_ACTIONS = {
 
 _mant_load()
 
-
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -15002,7 +15338,6 @@ def api_gross_time():
     rows: list[dict] = []
     try:
         if GROSS_TIME_LOG_PATH.exists():
-            # Leer de más: líneas vacías / basura no cuentan como fila.
             raw = _gross_read_tail_lines(GROSS_TIME_LOG_PATH, limit * 3)
             parsed = []
             for ln in raw:
@@ -15010,8 +15345,7 @@ def api_gross_time():
                 if row:
                     parsed.append(row)
             rows = parsed[-limit:]
-            rows.reverse()  # más reciente arriba
-    except OSError as exc:
+            rows.reverse()  
         return jsonify({"ok": False, "error": str(exc), "rows": [], "open": {}}), 500
     return jsonify({
         "ok": True,
@@ -15032,7 +15366,7 @@ def api_set_modo():
     if not ok:
         return jsonify({"ok": False, "error": err, "state": state}), 400
     try:
-        if _op_ui_should_log() and str(prev_mode) != str(_app_mode()):
+        if str(prev_mode) != str(_app_mode()):
             _op_ui_log_param_changes(
                 [f"Modo {_op_ui_fmt_val(prev_mode)}→{_op_ui_fmt_val(_app_mode())}"]
             )
@@ -15080,7 +15414,7 @@ def api_set_longitud():
             _MACHINE_STATE["modelo_color"] = color_name
     _save_hmi_cycle_extras()
     try:
-        if _op_ui_should_log() and prev_len != length:
+        if prev_len != length:
             _op_ui_log_param_changes(
                 [f"Longitud {_op_ui_fmt_val(prev_len)}→{_op_ui_fmt_val(length)} mm"]
             )
@@ -15189,7 +15523,7 @@ def set_cantidad():
         _MACHINE_STATE["cantidad"] = n
     _save_hmi_cycle_extras()
     try:
-        if _op_ui_should_log():
+        if prev_n != n:
             _op_ui_log_param_changes(
                 [f"Cantidad {_op_ui_fmt_val(prev_n)}→{_op_ui_fmt_val(n)}"]
             )
@@ -15256,21 +15590,6 @@ def cycle_config():
             params[key] = patch[key]
     params["feed_sides"] = _feed_sides_of(params)
     comp_keys = ("cut_comp_dual_mm", "cut_comp_r_mm", "cut_comp_l_mm")
-    comp_in_patch = any(key in patch for key in comp_keys)
-    running_prod = bool(
-        _cycle_thread_alive()
-        and str(_MACHINE_STATE.get("estado") or "") == "running"
-    )
-    if comp_in_patch and running_prod:
-        return (
-            jsonify(
-                {
-                    "ok": False,
-                    "error": "Pausa la producción antes de modificar las compensaciones.",
-                }
-            ),
-            409,
-        )
     for key in comp_keys:
         if key in patch and patch[key] is not None:
             number, num_err = _parse_cut_number(patch.get(key), key)
@@ -15338,17 +15657,7 @@ def cycle_config():
         or "cut_comp_r_mm" in patch
         or "cut_comp_l_mm" in patch
     ) and _LOT.get("active"):
-        paused_lot = str(_MACHINE_STATE.get("estado") or "") in ("paused", "error")
-        if not paused_lot and _cycle_thread_alive():
-            return (
-                jsonify(
-                    {
-                        "ok": False,
-                        "error": "Pausa la producción antes de modificar las compensaciones.",
-                    }
-                ),
-                409,
-            )
+        # Se guarda siempre; el lote aplica al Reanudar (o al próximo Iniciar).
         lot_comp_changed = _sync_active_lot_cut_comp(params)
         if lot_comp_changed:
             _push_event(
@@ -15356,6 +15665,12 @@ def cycle_config():
                 f"dual {float(params['cut_comp_dual_mm']):+.2f} / "
                 f"R {float(params['cut_comp_r_mm']):+.2f} / "
                 f"L {float(params['cut_comp_l_mm']):+.2f} mm."
+            )
+    if _LOT.get("active"):
+        lot_ui_keys = [k for k in _CYCLE_LOT_PARAM_KEYS if k in patch]
+        if lot_ui_keys and not lot_comp_changed:
+            _push_event(
+                "Parámetros guardados; se aplican al Reanudar (o al próximo Iniciar)."
             )
     if tray_warn:
         _push_event(tray_warn, "warn" if not tray_error else "error")
@@ -15412,12 +15727,17 @@ def motion_tune():
     patch = data.get("tune") or data
     if not isinstance(patch, dict):
         return jsonify({"ok": False, "error": "JSON inválido"}), 400
+    before = json.loads(json.dumps(tune))
     _deep_merge_motion_tune(tune, patch)
     tune = _canonical_motion_tune(tune)
     try:
         _save_motion_tune(tune)
     except OSError:
         return jsonify({"ok": False, "error": "No se pudo guardar Motion.json"}), 500
+    try:
+        _op_ui_log_param_changes(_op_ui_diff_nested(before, tune))
+    except Exception:
+        pass
     return jsonify(
         {
             "ok": True,
@@ -15515,10 +15835,19 @@ def motion_cmd():
     except (OSError, json.JSONDecodeError):
         return jsonify({"ok": False, "error": "No se pudo leer Motion.json"}), 500
 
+    before_tune = json.loads(json.dumps(tune))
     patch = body.get("tune")
     if isinstance(patch, dict):
         _deep_merge_motion_tune(tune, patch)
         tune = _canonical_motion_tune(tune)
+
+    def _log_motion_tune_save(*, skip_keys: set | None = None) -> None:
+        try:
+            _op_ui_log_param_changes(
+                _op_ui_diff_nested(before_tune, tune, skip_keys=skip_keys)
+            )
+        except Exception:
+            pass
 
     if op == "feeder_test":
         side = str(body.get("side") or "").upper()
@@ -15528,6 +15857,7 @@ def motion_cmd():
             _save_motion_tune(tune)
         except OSError:
             return jsonify({"ok": False, "error": "No se pudo guardar Motion.json"}), 500
+        _log_motion_tune_save()
         result = _feeder_test(side, tune)
         result.update({"op": op, "tune": tune, **_motion_scale(tune)})
         return jsonify(result)
@@ -15543,6 +15873,7 @@ def motion_cmd():
             _save_motion_tune(tune)
         except OSError:
             return jsonify({"ok": False, "error": "No se pudo guardar Motion.json"}), 500
+        _log_motion_tune_save()
         return jsonify(
             {
                 "ok": True,
@@ -15568,6 +15899,10 @@ def motion_cmd():
             _save_motion_tune(tune)
         except OSError:
             return jsonify({"ok": False, "error": "No se pudo guardar Motion.json"}), 500
+        # lmguide_move solo mueve; no ensuciar el log con la pos de jog.
+        _log_motion_tune_save(
+            skip_keys={"lmguide.pos_puu"} if op == "lmguide_move" else None
+        )
 
     if op == "lmguide_stop":
         sent = _send_motion_urgent(lines)
@@ -15630,6 +15965,10 @@ def motion_data():
     patch = data.get("data") or data
     if not isinstance(patch, dict):
         return jsonify({"ok": False, "error": "JSON inválido"}), 400
+    before = {
+        k: _MOTION_DATA.get(k)
+        for k in ("target_length_mm", "modelo_id", "measure_comp_mm")
+    }
     for key in ("target_length_mm", "modelo_id", "measure_comp_mm"):
         if key in patch:
             _MOTION_DATA[key] = patch[key]
@@ -15641,6 +15980,14 @@ def motion_data():
             comp = 0.0
         _MOTION_DATA["measure_comp_mm"] = comp
         _MACHINE_STATE["compensacion_medicion_mm"] = 0.0
+    try:
+        after = {
+            k: _MOTION_DATA.get(k)
+            for k in ("target_length_mm", "modelo_id", "measure_comp_mm")
+        }
+        _op_ui_log_param_changes(_op_ui_diff_nested(before, after))
+    except Exception:
+        pass
     flat = _motion_data_flat(_MOTION_DATA)
     return jsonify({"ok": True, "data": dict(_MOTION_DATA), "esp32_line": flat})
 
@@ -15807,6 +16154,21 @@ def prefeeder_tune():
         _save_prefeeder_tune(next_tune)
     except OSError:
         return jsonify({"ok": False, "error": "No se pudo guardar PreFeeder.json"}), 500
+    try:
+        # Solo lados tocados en el patch (Guardar L / Guardar R).
+        before_pf = {
+            s: tune.get(s)
+            for s in ("L", "R")
+            if isinstance(patch.get(s), dict)
+        }
+        after_pf = {
+            s: next_tune.get(s)
+            for s in ("L", "R")
+            if isinstance(patch.get(s), dict)
+        }
+        _op_ui_log_param_changes(_op_ui_diff_nested(before_pf, after_pf))
+    except Exception:
+        pass
     return jsonify(
         {"ok": True, "tune": next_tune, "pushed": push, "applied": applied}
     )
@@ -15967,6 +16329,21 @@ def serial_ports():
         return jsonify({"ok": False, "error": "No se pudo guardar el puerto."}), 500
     if prefeeder:
         _prefeeder_adopt_live_config()
+    try:
+        changes: list[str] = []
+        for lab, old_p, new_p in (
+            ("COM Motion", prev_motion, motion),
+            ("COM PLC", prev_plc, plc),
+            ("COM Andon", prev_andon, andon),
+            ("COM PreAlim", prev_prefeeder, prefeeder),
+        ):
+            old_s = str(old_p or "").strip() or "—"
+            new_s = str(new_p or "").strip() or "—"
+            if old_s != new_s:
+                changes.append(f"{lab} {old_s}→{new_s}")
+        _op_ui_log_param_changes(changes)
+    except Exception:
+        pass
 
     return jsonify(
         {

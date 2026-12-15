@@ -1,7 +1,3 @@
-// Lado L o R según config.h. El ciclo es local.
-// Al maestro: POST del estado cuando cambia, GET de los parámetros.
-
-#include "config.h"
 #include "ErrorCode.h"
 #include "ForceFeedLease.h"
 #include <HTTPClient.h>
@@ -13,7 +9,7 @@
 
 struct SensorSnapshot {
   bool holguraOn = false;
-  bool tensionOn = false;   // límite de tensión activo
+  bool tensionOn = false;   
   bool cylinderOpen = false;
 };
 
@@ -43,13 +39,13 @@ struct AutoFeedCommands {
 };
 static AutoFeedCommands gAutoCommands;
 static portMUX_TYPE gAutoCommandsMux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t gLastAutoRearmId = 0;  // Solo tarea de red.
+static uint32_t gLastAutoRearmId = 0; 
 static volatile bool gCfgPollUrgent = false;
-static volatile bool gClearFaultReq = false;  // pulso desde maestro / Reset HMI
-static ForceFeedLease gForceFeed;  // HMI / maestro (set_force_feed)
+static volatile bool gClearFaultReq = false;  
+static ForceFeedLease gForceFeed;  
 static portMUX_TYPE gForceFeedMux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t gForceLinkId = 0;  // Solo netTask; cambia si se interrumpe la comunicación.
-static bool gJogBtn = false;     // Botón físico JOG - L / JOG - R
+static uint32_t gForceLinkId = 0;  
+static bool gJogBtn = false;     
 
 static bool remoteForceFeedActive() {
   portENTER_CRITICAL(&gForceFeedMux);
@@ -92,7 +88,6 @@ static FeedParams paramsNow() {
 }
 
 static void clampFeed(FeedParams& p) {
-  // RPM de salida; el límite de eje (3K) lo aplica MotorControl vía gearRatio.
   const float pullerOutMax = MOTOR_CTRL_RPM_MAX / PULLER_GEAR_RATIO;
   if (p.rpm < MOTOR_CTRL_RPM_MIN) p.rpm = MOTOR_CTRL_RPM_MIN;
   if (p.rpm > MOTOR_CTRL_RPM_MAX) p.rpm = MOTOR_CTRL_RPM_MAX;
@@ -105,7 +100,6 @@ static void clampFeed(FeedParams& p) {
 }
 
 // --- Motores vía MotorControl: Puller=A (loop, 10:1), Feeder=B (tarea, 1:1). ---
-
 static MotorCtrl gPuller;
 static MotorCtrl gFeeder;
 
@@ -114,7 +108,6 @@ static bool FeedMotorMoving() {
 }
 
 static bool feedOutputMoving() {
-  // Velocidad actual del generador de pasos, no solo demanda de giro.
   return fabsf(motorCurrentOutputRpm(&gFeeder)) > 0.01f ||
          fabsf(motorCurrentOutputRpm(&gPuller)) > 0.01f;
 }
@@ -150,13 +143,11 @@ static void motorsBegin() {
 }
 
 // --- SensorMonitor: lectura y filtro. No mueve nada. ---
-
 static SensorSnapshot gSnap;
 static uint32_t holgHighMs = 0;
 static uint32_t holgLowMs = 0;
 static bool holguraStableOn = false;
 static bool sensorsReady = false;
-// Tensión: ISR mide ancho del HIGH; el loop solo acepta si >= TENSION_MIN_PULSE_US.
 static volatile uint32_t gTensionRiseUs = 0;
 static volatile bool gTensionHighPending = false;
 static volatile bool gTensionPulseReady = false;
@@ -185,8 +176,6 @@ static void clearTensionPulseState() {
   gTensionPulseUs = 0;
   portEXIT_CRITICAL(&gTensionMux);
 }
-
-// true = pulso (o HIGH sostenido) lo bastante largo para FAULT_TENSION.
 static bool takeTensionPulseConfirmed() {
   bool ready = false;
   uint32_t widthUs = 0;
@@ -204,8 +193,6 @@ static bool takeTensionPulseConfirmed() {
   portEXIT_CRITICAL(&gTensionMux);
 
   if (ready && widthUs >= TENSION_MIN_PULSE_US) return true;
-
-  // HIGH sostenido sin flanco de bajada todavía.
   if (highPending) {
     const uint32_t heldUs = micros() - riseUs;
     if (heldUs >= TENSION_MIN_PULSE_US) {
@@ -225,7 +212,6 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
     pinMode(PIN_HOLGURA, INPUT_PULLUP);
     pinMode(PIN_TENSION, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PIN_TENSION), onTensionChange, CHANGE);
-    // Entrada ya activa al arrancar: no hay flanco; arrancar medición de ancho.
     if (digitalRead(PIN_TENSION) == TENSION_ON_LEVEL) {
       portENTER_CRITICAL(&gTensionMux);
       gTensionRiseUs = micros();
@@ -251,14 +237,11 @@ static const SensorSnapshot& SensorMonitor(uint32_t nowMs) {
     if (holgLowMs >= HOLGURA_OFF_STABLE_MS) holguraStableOn = false;
   }
   gSnap.holguraOn = holguraStableOn;
-
-  // Nivel físico actual (clear / status). Activación por pulso filtrado en el loop.
   gSnap.tensionOn = digitalRead(PIN_TENSION) == TENSION_ON_LEVEL;
   return gSnap;
 }
 
 // --- FeedingMode: pide FeedMotor y MotorPuller según lo que vio SensorMonitor. ---
-
 enum FeederMode : uint8_t { FEED_NONE = 0, FEED_HOLGURA };
 enum HolguraPhase : uint8_t { HOLG_IDLE = 0, HOLG_WAIT_ON, HOLG_SETTLE, HOLG_TIMED_FEED };
 
@@ -272,11 +255,10 @@ static bool holguraLastOn = false;
 static bool holguraSawOn = false;
 static uint32_t holguraOffSinceMs = 0;
 static bool holguraOffMoving = false;
-static uint32_t holguraOffStoppedSinceMs = 0;  // OFF + feeder quieto
-static bool gEmptyIdle = false;  // material agotado: idle enclavado hasta rearm explícito
+static uint32_t holguraOffStoppedSinceMs = 0;  
+static bool gEmptyIdle = false;  
 static bool gManualStopped = false;
 
-// Vacío (8 s girando sin holgura) o paro manual: idle, sin reiniciar feed hasta rearm.
 static bool feedIdleLatched() {
   return gEmptyIdle || gManualStopped;
 }
@@ -324,7 +306,6 @@ static void enterFault(SystemFault f) {
   applyFeedOutputs(paramsNow());
 }
 
-// Solo limpia si la condición física ya no está activa. Si sigue mal, el fault permanece.
 static void tryClearFault(const SensorSnapshot& s) {
   if (fault == FAULT_NONE) return;
   if (fault == FAULT_CYLINDER && !s.cylinderOpen) fault = FAULT_NONE;
@@ -355,7 +336,6 @@ static void stopHolguraFeedCycle(const SensorSnapshot& s) {
   holguraSawOn = false;
 }
 
-// Solo motor girando + holgura OFF en automático: tras 8 s → idle enclavado.
 static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
   if (s.holguraOn || !feederDemand || !feedOutputMoving()) {
     resetHolguraEmptyTimer();
@@ -379,8 +359,7 @@ static void serviceHolguraFeed(uint32_t nowMs, const SensorSnapshot& s, const Fe
   if (holguraPhase == HOLG_WAIT_ON) {
     if (rising || (on && !holguraSawOn)) {
       holguraOnRisingEdge(nowMs, p);
-      feederDemand = true;  // sigue a settle sin frenar el stepper
-      return;
+      feederDemand = true;  
     }
     feederDemand = !on;
     return;
@@ -407,7 +386,6 @@ static void FeedingMode(uint32_t nowMs) {
   const SensorSnapshot& s = SensorMonitor(nowMs);
   const FeedParams p = paramsNow();
 
-  // JOG físico: misma ruta que force_feed de la HMI (nivel, no flanco).
   {
     static bool jogReady = false;
     static bool jogRawLast = false;
@@ -428,14 +406,8 @@ static void FeedingMode(uint32_t nowMs) {
       }
     }
   }
-
-  // Cilindro = interlock de nivel: cerrado → suelta fault sin esperar Reset HMI.
-  // Holgura/tensión siguen enclavadas hasta clear_fault (Reset).
   if (fault == FAULT_CYLINDER && !s.cylinderOpen)
     fault = FAULT_NONE;
-
-  // Reset HMI solo limpia la falla física; idle enclavado (vacío/paro) requiere Rearm.
-  // tryClearFault mira el nivel del pin, no el flanco latcheado.
   if (gClearFaultReq) {
     gClearFaultReq = false;
     tryClearFault(s);
@@ -456,13 +428,10 @@ static void FeedingMode(uint32_t nowMs) {
   if (fault == FAULT_NONE && s.cylinderOpen) {
     enterFault(FAULT_CYLINDER);
   }
-  // Pulso de tensión confirmado por ancho mínimo (ISR); el nivel solo no dispara.
   if (fault == FAULT_NONE && takeTensionPulseConfirmed()) {
     clearTensionPulseState();
     enterFault(FAULT_TENSION);
   }
-
-  // JOG (HMI o botón).
   static bool wasRemoteForceFeed = false;
   const bool remote = remoteForceFeedActive();
   if (remote || gJogBtn) {
@@ -475,7 +444,6 @@ static void FeedingMode(uint32_t nowMs) {
     return;
   }
   if (wasRemoteForceFeed) {
-    // No heredar la demanda de la HMI al vencer su concesión o recibir OFF.
     wasRemoteForceFeed = false;
     stopFeederDemand();
     holguraOffStoppedSinceMs = 0;
@@ -496,11 +464,7 @@ static void FeedingMode(uint32_t nowMs) {
 
   serviceHolguraEmptyIdle(nowMs, s);
   applyFeedOutputs(p);
-  // Holgura OFF: no FAULT. Vacío → idle enclavado; error solo por tensión.
 }
-
-// --- HTTP hacia el maestro. No corre en el lazo de alimentación. ---
-
 static StatusPod gStatus;
 static bool statusDirty = true;
 static SemaphoreHandle_t statusMux = nullptr;
@@ -677,7 +641,6 @@ static bool httpPostStatus(const StatusPod& pod) {
   body += PF_SIDE_TAG;
   body += "\",\"state\":\"";
   body += pfStateName(state);
-  // Compat protocolo maestro: campo presente, siempre false (no hay modo standby).
   body += "\",\"standby\":false";
   body += ",\"manual_stopped\":";
   body += pod.manualStopped ? "true" : "false";

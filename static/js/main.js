@@ -117,6 +117,12 @@
     grossModalClose: document.getElementById("grossModalClose"),
     grossLogView: document.getElementById("grossLogView"),
     grossRefreshBtn: document.getElementById("grossRefreshBtn"),
+    mantenimientoModal: document.getElementById("mantenimientoModal"),
+    mantenimientoModalBack: document.getElementById("mantenimientoModalBack"),
+    mantenimientoModalClose: document.getElementById("mantenimientoModalClose"),
+    developModal: document.getElementById("developModal"),
+    developModalBack: document.getElementById("developModalBack"),
+    developModalClose: document.getElementById("developModalClose"),
     mantBody: document.getElementById("mantBody"),
     empleadoModal: document.getElementById("empleadoModal"),
     empleadoModalClose: document.getElementById("empleadoModalClose"),
@@ -3296,6 +3302,7 @@
   }
 
   async function runMotionButton(btn) {
+    if (parametrosCalibOnly && btn.closest("#calScaleBlock, #calFeedersBlock")) return;
     const op = btn.getAttribute("data-motion-op");
     if (!op) return;
     flashButton(btn);
@@ -3473,6 +3480,29 @@
     motionEncPollTimer = window.setInterval(pollEncoder, 400);
   }
 
+  function setCalibMachineBlocksLocked(locked) {
+    ["calScaleBlock", "calFeedersBlock"].forEach(function (id) {
+      const block = document.getElementById(id);
+      if (!block) return;
+      block.classList.toggle("is-locked", locked);
+      if (locked) {
+        block.setAttribute("inert", "");
+        block.setAttribute("aria-disabled", "true");
+        block.title = "Disponible desde Parámetros";
+      } else {
+        block.removeAttribute("inert");
+        block.removeAttribute("aria-disabled");
+        block.removeAttribute("title");
+      }
+      block.querySelectorAll("button, input, select, textarea").forEach(function (el) {
+        el.disabled = locked;
+      });
+    });
+    if (!locked && latestProcessState && typeof syncCalFeederBusy === "function") {
+      syncCalFeederBusy(latestProcessState);
+    }
+  }
+
   function setParametrosCalibOnly(on) {
     parametrosCalibOnly = !!on;
     els.settingsTabs.forEach(function (btn) {
@@ -3485,6 +3515,13 @@
         ? "Calibración de parámetros"
         : "Parámetros";
     }
+    if (els.parametrosModalBack) {
+      els.parametrosModalBack.setAttribute(
+        "aria-label",
+        parametrosCalibOnly ? "Volver" : "Volver a configuración"
+      );
+    }
+    setCalibMachineBlocksLocked(parametrosCalibOnly);
   }
 
   function activateSettingsTab(tabId) {
@@ -3509,10 +3546,6 @@
     }
     if (tabId === "cycle" || tabId === "calibracion") {
       loadCycleConfig();
-    }
-    if (tabId === "cycle") {
-      mantViewKey = "";
-      if (latestProcessState) renderMantenimiento(latestProcessState);
     }
     if (tabId === "motion" || tabId === "calibracion") {
       loadMotionTune();
@@ -3556,7 +3589,9 @@
       parametros: "Parámetros",
       calibracion_parametros: "Calibración de parámetros",
       mantenimiento: "Mantenimiento",
+      develop: "Develop",
       checklist: "Checklist",
+      gross: "Ingeniería",
       purga: "Purga",
       purga_alimentar: "Alimentar",
       purga_limpiar: "Expulsar",
@@ -3819,17 +3854,16 @@
   }
 
   function closeParametros(reopenSettings) {
+    const fromCalibracion = parametrosCalibOnly;
     setEncoderPoll(false);
     setPlcPoll(false);
     setPrefeederPoll(false);
     setParametrosCalibOnly(false);
-    mantResetSide = "";
-    mantViewKey = "";
     els.parametrosModal.hidden = true;
-    if (reopenSettings) {
+    if (reopenSettings && !fromCalibracion) {
       els.settingsModal.hidden = false;
       els.settingsModalClose.focus();
-    } else {
+    } else if (els.btnAppSettings) {
       els.btnAppSettings.focus();
     }
   }
@@ -4249,6 +4283,8 @@
 
   function openSettings() {
     els.parametrosModal.hidden = true;
+    if (els.mantenimientoModal) els.mantenimientoModal.hidden = true;
+    if (els.developModal) els.developModal.hidden = true;
     els.settingsModal.hidden = false;
     syncModeButtons(latestProcessState);
     els.settingsModalClose.focus();
@@ -4452,6 +4488,14 @@
     }
     if (els.grossModal && !els.grossModal.hidden) {
       closeGrossModal();
+      return;
+    }
+    if (els.mantenimientoModal && !els.mantenimientoModal.hidden) {
+      closeMantenimiento(true);
+      return;
+    }
+    if (els.developModal && !els.developModal.hidden) {
+      closeDevelop(true);
       return;
     }
     if (!els.parametrosModal.hidden) {
@@ -4726,6 +4770,36 @@
     els.grossModal.addEventListener("click", function (e) {
       if (Date.now() < grossOverlayGuardUntil) return;
       if (e.target === els.grossModal) closeGrossModal();
+    });
+  }
+  if (els.mantenimientoModalClose) {
+    els.mantenimientoModalClose.addEventListener("click", function () {
+      closeMantenimiento(false);
+    });
+  }
+  if (els.mantenimientoModalBack) {
+    els.mantenimientoModalBack.addEventListener("click", function () {
+      closeMantenimiento(true);
+    });
+  }
+  if (els.mantenimientoModal) {
+    els.mantenimientoModal.addEventListener("click", function (e) {
+      if (e.target === els.mantenimientoModal) closeMantenimiento(false);
+    });
+  }
+  if (els.developModalClose) {
+    els.developModalClose.addEventListener("click", function () {
+      closeDevelop(false);
+    });
+  }
+  if (els.developModalBack) {
+    els.developModalBack.addEventListener("click", function () {
+      closeDevelop(true);
+    });
+  }
+  if (els.developModal) {
+    els.developModal.addEventListener("click", function (e) {
+      if (e.target === els.developModal) closeDevelop(false);
     });
   }
   if (els.grossRefreshBtn) {
@@ -5004,6 +5078,7 @@
   const lmCalibrateBtn = document.getElementById("lmCalibrateBtn");
   if (lmCalibrateBtn) {
     lmCalibrateBtn.addEventListener("click", async function () {
+      if (parametrosCalibOnly || lmCalibrateBtn.disabled) return;
       flashButton(lmCalibrateBtn);
       const cmdInput = document.getElementById("lmCalMm");
       const realInput = document.getElementById("lmCalRealMm");
@@ -5133,6 +5208,7 @@
   const calPurgeRevisarBtn = document.getElementById("calPurgeRevisarBtn");
   if (calPurgeRevisarBtn) {
     calPurgeRevisarBtn.addEventListener("click", function () {
+      if (parametrosCalibOnly || calPurgeRevisarBtn.disabled) return;
       flashButton(calPurgeRevisarBtn);
       sendAction("calibracion", "cal_feeder_revisar");
     });
@@ -5146,7 +5222,7 @@
       !!state.rutina_manos;
     ["calPurgeBtnR", "calPurgeBtnL", "calPurgeRevisarBtn"].forEach(function (id) {
       const btn = document.getElementById(id);
-      if (btn) btn.disabled = busy;
+      if (btn) btn.disabled = parametrosCalibOnly || busy;
     });
   }
 
@@ -7415,7 +7491,7 @@
       if (seq !== grossLoadSeq) return;
       if (!grossRowsCache || !grossRowsCache.length) {
         clearGrossTableBody();
-        appendGrossRow(["Error al consultar Gross Time."], { empty: true });
+        appendGrossRow(["Error al consultar el reporte de ingeniería."], { empty: true });
       }
     }
   }
@@ -7481,6 +7557,130 @@
       list.appendChild(item);
     });
     section.appendChild(list);
+    return section;
+  }
+
+  function mantErrorLabel(row) {
+    if (row && row.label) return String(row.label);
+    const code = row && row.code ? String(row.code) : "";
+    return code || "—";
+  }
+
+  function mantErrorCountRows(state) {
+    const raw = state.error_counts;
+    if (Array.isArray(raw)) return raw.slice();
+    if (raw && typeof raw === "object") {
+      return Object.keys(raw).map(function (code) {
+        return {
+          code: code,
+          label: String(code),
+          count: Number(raw[code]) || 0,
+        };
+      });
+    }
+    return [];
+  }
+
+  function renderMantErrorHistory(state) {
+    const section = checklistSection("Historial de errores");
+    const rows = Array.isArray(state.error_history) ? state.error_history.slice() : [];
+    rows.reverse();
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "checklist-log-empty";
+      empty.textContent = "Sin errores registrados todavía.";
+      section.appendChild(empty);
+      return section;
+    }
+    const table = document.createElement("div");
+    table.className = "checklist-log-table mant-error-hist";
+    const head = document.createElement("div");
+    head.className = "checklist-log-row checklist-log-row--head mant-error-hist__row";
+    const headNum = document.createElement("span");
+    headNum.className = "checklist-log-cell--num mant-error-hist__n";
+    headNum.textContent = "#";
+    const headCode = document.createElement("span");
+    headCode.className = "mant-error-label";
+    headCode.textContent = "Código";
+    const headFecha = document.createElement("span");
+    headFecha.className = "mant-error-hist__fecha";
+    headFecha.textContent = "Fecha";
+    const headHora = document.createElement("span");
+    headHora.className = "mant-error-hist__hora";
+    headHora.textContent = "Hora";
+    head.appendChild(headNum);
+    head.appendChild(headCode);
+    head.appendChild(headFecha);
+    head.appendChild(headHora);
+    table.appendChild(head);
+    rows.forEach(function (row, idx) {
+      const item = document.createElement("div");
+      item.className = "checklist-log-row mant-error-hist__row";
+      const num = document.createElement("span");
+      num.className = "checklist-log-cell--num mant-error-hist__n";
+      num.textContent = String(idx + 1);
+      const label = document.createElement("span");
+      label.className = "mant-error-label";
+      label.textContent = mantErrorLabel(row);
+      const fecha = document.createElement("span");
+      fecha.className = "mant-error-hist__fecha";
+      fecha.textContent = row && row.fecha ? String(row.fecha) : "—";
+      const hora = document.createElement("span");
+      hora.className = "mant-error-hist__hora";
+      hora.textContent = row && row.hora ? String(row.hora) : "—";
+      item.appendChild(num);
+      item.appendChild(label);
+      item.appendChild(fecha);
+      item.appendChild(hora);
+      table.appendChild(item);
+    });
+    section.appendChild(table);
+    return section;
+  }
+
+  function renderMantErrorCounts(state) {
+    const section = checklistSection("Errores por código");
+    const items = mantErrorCountRows(state).sort(function (a, b) {
+      const nb = Number(b && b.count) || 0;
+      const na = Number(a && a.count) || 0;
+      if (nb !== na) return nb - na;
+      return String((a && a.code) || "").localeCompare(String((b && b.code) || ""));
+    });
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "checklist-log-empty";
+      empty.textContent = "Sin conteos todavía.";
+      section.appendChild(empty);
+      return section;
+    }
+    const table = document.createElement("div");
+    table.className = "checklist-log-table mant-error-counts";
+    const head = document.createElement("div");
+    head.className = "checklist-log-row checklist-log-row--head mant-error-counts__row";
+    const headCode = document.createElement("span");
+    headCode.className = "mant-error-label";
+    headCode.textContent = "Código";
+    const headN = document.createElement("span");
+    headN.className = "checklist-log-cell--num mant-error-counts__n";
+    headN.textContent = "Veces";
+    head.appendChild(headCode);
+    head.appendChild(headN);
+    table.appendChild(head);
+    items.forEach(function (row) {
+      const item = document.createElement("div");
+      item.className = "checklist-log-row mant-error-counts__row";
+      const labelEl = document.createElement("span");
+      labelEl.className = "mant-error-label";
+      labelEl.textContent = mantErrorLabel(row);
+      const nEl = document.createElement("span");
+      nEl.className = "checklist-log-cell--num mant-error-counts__n";
+      const n = Number(row && row.count);
+      nEl.textContent = Number.isFinite(n) ? String(Math.max(0, Math.round(n))) : "0";
+      item.appendChild(labelEl);
+      item.appendChild(nEl);
+      table.appendChild(item);
+    });
+    section.appendChild(table);
     return section;
   }
 
@@ -7568,19 +7768,78 @@
     return section;
   }
 
-  function isCycleMttoVisible() {
-    if (!els.parametrosModal || els.parametrosModal.hidden || !els.mantBody) return false;
-    const cyclePanel = document.getElementById("tabPanelCycle");
-    return !!(cyclePanel && !cyclePanel.hidden);
+  function isMantenimientoVisible() {
+    return !!(
+      els.mantenimientoModal &&
+      !els.mantenimientoModal.hidden &&
+      els.mantBody
+    );
+  }
+
+  function openMantenimiento() {
+    if (!els.mantenimientoModal) return;
+    if (els.settingsModal) els.settingsModal.hidden = true;
+    els.mantenimientoModal.hidden = false;
+    mantViewKey = "";
+    if (latestProcessState) renderMantenimiento(latestProcessState);
+    if (els.mantenimientoModalClose) {
+      try {
+        els.mantenimientoModalClose.focus();
+      } catch (err) {}
+    }
+  }
+
+  function closeMantenimiento(reopenSettings) {
+    mantResetSide = "";
+    mantViewKey = "";
+    if (els.mantenimientoModal) els.mantenimientoModal.hidden = true;
+    if (reopenSettings) {
+      if (els.settingsModal) els.settingsModal.hidden = false;
+      if (els.settingsModalClose) els.settingsModalClose.focus();
+    } else if (els.btnAppSettings) {
+      els.btnAppSettings.focus();
+    }
+  }
+
+  function openDevelop() {
+    if (!els.developModal) return;
+    if (els.settingsModal) els.settingsModal.hidden = true;
+    els.developModal.hidden = false;
+    syncModeButtons(latestProcessState);
+    if (els.developModalClose) {
+      try {
+        els.developModalClose.focus();
+      } catch (err) {}
+    }
+  }
+
+  function closeDevelop(reopenSettings) {
+    if (els.developModal) els.developModal.hidden = true;
+    if (reopenSettings) {
+      if (els.settingsModal) els.settingsModal.hidden = false;
+      if (els.settingsModalClose) els.settingsModalClose.focus();
+    } else if (els.btnAppSettings) {
+      els.btnAppSettings.focus();
+    }
   }
 
   function renderMantenimiento(state) {
-    if (!els.mantBody || !isCycleMttoVisible()) return;
+    if (!els.mantBody || !isMantenimientoVisible()) return;
     const logLen = Array.isArray(state.mantenimiento_log) ? state.mantenimiento_log.length : 0;
+    const errLen = Array.isArray(state.error_history) ? state.error_history.length : 0;
+    const countRows = mantErrorCountRows(state);
+    const countKey = countRows
+      .map(function (row) {
+        return String((row && row.code) || "") + ":" + String((row && row.count) || 0);
+      })
+      .sort()
+      .join(",");
     const key = [
       state.ciclos_mant_r,
       state.ciclos_mant_l,
       logLen,
+      errLen,
+      countKey,
       mantResetSide,
     ].join("|");
     if (key === mantViewKey) return;
@@ -7601,6 +7860,17 @@
     layout.appendChild(left);
     layout.appendChild(right);
     body.appendChild(layout);
+    const errLayout = document.createElement("div");
+    errLayout.className = "cycle-mtto__layout cycle-mtto__layout--errors";
+    const errHist = document.createElement("div");
+    errHist.className = "cycle-mtto__log";
+    errHist.appendChild(renderMantErrorHistory(state));
+    const errCounts = document.createElement("div");
+    errCounts.className = "cycle-mtto__main";
+    errCounts.appendChild(renderMantErrorCounts(state));
+    errLayout.appendChild(errHist);
+    errLayout.appendChild(errCounts);
+    body.appendChild(errLayout);
     if (mantResetSide === "R" || mantResetSide === "L") {
       requestAnimationFrame(function () {
         const input = document.getElementById("mantEmpleado");
@@ -7865,28 +8135,41 @@
         if (btn.getAttribute("aria-busy") === "true") return;
         const action = btn.dataset.action;
 
+        if (action === "calibracion_parametros") {
+          flashButton(btn);
+          sendAction("configuracion", action);
+          openParametrosCalibracion();
+          return;
+        }
+        if (action === "checklist") {
+          flashButton(btn);
+          sendAction("configuracion", action);
+          if (!els.settingsModal.hidden) closeSettings({ skipFocus: true });
+          openChecklist();
+          return;
+        }
         if (block === "configuracion" && action === "parametros") {
           flashButton(btn);
           sendAction(block, action);
           openParametros();
           return;
         }
-        if (block === "configuracion" && action === "calibracion_parametros") {
-          flashButton(btn);
-          sendAction(block, action);
-          openParametrosCalibracion();
-          return;
-        }
-        if (block === "configuracion" && action === "checklist") {
-          flashButton(btn);
-          closeSettings({ skipFocus: true });
-          openChecklist();
-          return;
-        }
         if (block === "configuracion" && action === "gross") {
           flashButton(btn);
           closeSettings({ skipFocus: true });
           openGrossModal();
+          return;
+        }
+        if (block === "configuracion" && action === "mantenimiento") {
+          flashButton(btn);
+          sendAction(block, action);
+          openMantenimiento();
+          return;
+        }
+        if (block === "configuracion" && action === "develop") {
+          flashButton(btn);
+          sendAction(block, action);
+          openDevelop();
           return;
         }
         const key = actionBusyKey(block, action);

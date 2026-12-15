@@ -9,7 +9,7 @@ StepperRMT::StepperRMT(StepperDriverType driver, const Pins& pins)
   const bool dm = (_driver == DRIVER_DM556T);
   _step_active_high = !dm;
   _dir_active_high  = !dm;
-  _en_active_high   = false; // EN active LOW
+  _en_active_high   = false; 
   _microstep_eff    = _microstep; 
 }
 
@@ -56,8 +56,6 @@ bool StepperRMT::begin() {
   };
   esp_timer_create(&targs, &_rampTimer);
   esp_timer_start_periodic(_rampTimer, 5000);
-
-  // symbols[512] en _pulseTask usa ~4 KB de pila; prioridad moderada para no bloquear TWDT
   xTaskCreatePinnedToCore(_pulseTaskThunk, "stepper_rmt", 10240, this, 5, &_pulseTaskHandle, 1);
   return true;
 }
@@ -66,11 +64,10 @@ bool StepperRMT::begin() {
 void StepperRMT::setDefault(uint16_t microstep, float accel_rpm_s, float decel_rpm_s) {
   portENTER_CRITICAL(&_mux);
   _microstep     = microstep;
-  _microstep_eff = _microstep;   // apply to BOTH DM556T and DRV8825
-  _accel_def     = accel_rpm_s;
+  _microstep_eff = _microstep;   
   _decel_def     = decel_rpm_s;
   portEXIT_CRITICAL(&_mux);
-  if (_driver == DRIVER_DRV8825) _applyMicrostepPins(); // pins only for DRV
+  if (_driver == DRIVER_DRV8825) _applyMicrostepPins(); 
 }
 
 bool StepperRMT::setMicrostep(uint16_t microstep) {
@@ -143,7 +140,6 @@ void StepperRMT::_setDirLevel(bool cw) {
 }
 
 void StepperRMT::_applyMicrostepPins() {
-  // DRV8825 only — DM556T microstep is hardware-set; we just store the value.
   if (_driver != DRIVER_DRV8825) return;
 
   auto setPin = [](int pin, int v){ if (pin >= 0) digitalWrite(pin, v ? HIGH : LOW); };
@@ -158,7 +154,6 @@ void StepperRMT::_applyMicrostepPins() {
     case 16: ms1=0; ms2=0; ms3=1; break;
     case 32: ms1=1; ms2=0; ms3=1; break;
     default:
-      // For any higher value (like DM556T 64 or 128), keep pins low and just record it.
       ms1 = 0; ms2 = 0; ms3 = 0;
       break;
   }
@@ -185,7 +180,6 @@ void StepperRMT::_rampTimerISR() {
 }
 
 void StepperRMT::_pulseTaskThunk(void* arg){ reinterpret_cast<StepperRMT*>(arg)->_pulseTask(); }
-
 void StepperRMT::_pulseTask() {
   const uint32_t pulse_ticks = u32max((uint32_t)1, (uint32_t)((uint64_t)STEPPERRMT_PULSE_US * STEPPERRMT_RMT_RES_HZ / 1000000ULL));
   static constexpr size_t MAX_STEPS_PER_CHUNK = 128;
@@ -245,7 +239,6 @@ void StepperRMT::_pulseTask() {
 
     if (rmt_transmit(_rmt, _enc, symbols, sym_idx * sizeof(rmt_symbol_word_t), &_txcfg) == ESP_OK) {
       rmt_tx_wait_all_done(_rmt, -1);
-      // No insertar delay aquí: un gap entre chunks deja la RPM efectiva por debajo del target.
       taskYIELD();
     } else {
       vTaskDelay(pdMS_TO_TICKS(1));
