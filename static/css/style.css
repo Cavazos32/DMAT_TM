@@ -1403,11 +1403,27 @@ output.prod-field__input--readonly {
 }
 
 .gross-table__status.is-open {
-  color: #3dd68c;
+  color: #3b82f6;
 }
 
 .gross-table__status.is-close {
-  color: var(--text-muted);
+  color: #16a34a;
+}
+
+.gross-table__status.is-abort {
+  color: #dc2626;
+}
+
+[data-theme="dark"] .gross-table__status.is-open {
+  color: #60a5fa;
+}
+
+[data-theme="dark"] .gross-table__status.is-close {
+  color: #4ade80;
+}
+
+[data-theme="dark"] .gross-table__status.is-abort {
+  color: #f87171;
 }
 
 @media (max-width: 720px) {
@@ -4764,10 +4780,11 @@ output.prod-field__input--readonly {
   min-height: 1.2em;
   font-size: 0.8rem;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
   max-width: 100%;
+  line-height: 1.35;
 }
 
 .conexion-module__status.is-error {

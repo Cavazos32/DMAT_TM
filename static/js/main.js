@@ -232,6 +232,9 @@
   let actionStateGeneration = 0;
   let requestedStatePoll = 0;
   let appliedStatePoll = 0;
+  let stateFetchInFlight = null;
+  let checklistLoadRetryTimer = null;
+  let recoveryHelperChoice = "";
   const SENSOR_MAX_AGE_MS = 1500;
   let motionStatusRequest = null;
   let checklistMotionReading = null;
@@ -1162,13 +1165,16 @@
       !!(state.actuators && state.actuators.state === "initializing");
     const checklistOpen = !!(els.checklistModal && !els.checklistModal.hidden);
     const checklistPaso = Number((state.checklist || {}).paso) || 0;
+    const checklistPendingLoad =
+      checklistOpen && (!lastChecklistState || !els.checklistBody || !els.checklistBody.childNodes.length);
     const checklistNeedsPoll =
       checklistOpen &&
-      !(state.checklist || {}).ok &&
-      (checklistPaso === 2 ||
-        checklistPaso === 3 ||
-        checklistPaso === 5 ||
-        actuatorsBusy);
+      (checklistPendingLoad ||
+        (!(state.checklist || {}).ok &&
+          (checklistPaso === 2 ||
+            checklistPaso === 3 ||
+            checklistPaso === 5 ||
+            actuatorsBusy)));
     setStatePoll(
       estado === "running" ||
         estado === "paused" ||
@@ -2151,6 +2157,73 @@
     return group;
   }
 
+  function renderMaterialHelperGroup(busy, rutina) {
+    const helpers = recoveryActionsGroup("meta", "Helpers");
+    const sideRow = document.createElement("div");
+    sideRow.className = "recovery-actions__select-row recovery-actions__side-pills";
+    const sel = document.createElement("div");
+    sel.className = "recovery-side-pills";
+    sel.setAttribute("data-recovery-helper-side", "");
+    sel.setAttribute("role", "group");
+    sel.setAttribute("aria-label", "Lado a alimentar");
+    const recSide = String(
+      (els.recoveryModal && els.recoveryModal.dataset.recoverySide) || ""
+    ).toUpperCase();
+    const pref = recoveryHelperChoice || (recSide === "L" || recSide === "R" ? recSide : recSide === "RL" || recSide === "LR" ? "LR" : "");
+    [
+      ["L", "Izquierdo"],
+      ["R", "Derecho"],
+      ["LR", "Ambos"],
+    ].forEach(function (opt) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary recovery-side-pill";
+      btn.textContent = opt[1];
+      btn.setAttribute("data-helper-side", opt[0]);
+      btn.disabled = !!busy;
+      const on = pref === opt[0];
+      btn.classList.toggle("is-selected", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.addEventListener("click", function () {
+        if (btn.disabled) return;
+        Array.prototype.forEach.call(
+          sel.querySelectorAll("[data-helper-side]"),
+          function (other) {
+            other.classList.toggle("is-selected", other === btn);
+            other.setAttribute("aria-pressed", other === btn ? "true" : "false");
+          }
+        );
+        recoveryHelperChoice = opt[0];
+      });
+      sel.appendChild(btn);
+    });
+    sideRow.appendChild(sel);
+    helpers.appendChild(sideRow);
+    const expulsar = recoveryPrimaryButton(
+      "Alimentar",
+      "btn-manual",
+      "helper_expulsar"
+    );
+    const liberarH = recoveryPrimaryButton(
+      "Liberar",
+      "btn-manual",
+      "helper_all_off"
+    );
+    expulsar.disabled = !!busy;
+    liberarH.disabled = !!busy;
+    helpers.appendChild(expulsar);
+    helpers.appendChild(liberarH);
+    if (busy && String(rutina || "") === "purga") {
+      const detener = recoveryPrimaryButton(
+        "Detener",
+        "btn-stop",
+        "helper_detener"
+      );
+      helpers.appendChild(detener);
+    }
+    return helpers;
+  }
+
   function renderMaterialSelectActions(busy) {
     const required = recoveryActionsGroup("required", "Seleccionar lado");
     const row = document.createElement("div");
@@ -2218,6 +2291,8 @@
     row.appendChild(cont);
     required.appendChild(row);
     els.recoveryActions.appendChild(required);
+    const rutina = (latestProcessState && latestProcessState.rutina) || "";
+    els.recoveryActions.appendChild(renderMaterialHelperGroup(busy, rutina));
   }
 
   function renderRecoveryActions(step, rutina) {
@@ -2252,30 +2327,7 @@
         required.appendChild(openBtn);
         required.appendChild(cont);
         els.recoveryActions.appendChild(required);
-        const helpers = recoveryActionsGroup("meta", "Helpers");
-        const expulsar = recoveryPrimaryButton(
-          "Expulsar",
-          "btn-manual",
-          "helper_expulsar"
-        );
-        const liberarH = recoveryPrimaryButton(
-          "Liberar",
-          "btn-manual",
-          "helper_all_off"
-        );
-        expulsar.disabled = !!busy;
-        liberarH.disabled = !!busy;
-        helpers.appendChild(expulsar);
-        helpers.appendChild(liberarH);
-        if (busy && String(rutina || "") === "purga") {
-          const detener = recoveryPrimaryButton(
-            "Detener",
-            "btn-stop",
-            "helper_detener"
-          );
-          helpers.appendChild(detener);
-        }
-        els.recoveryActions.appendChild(helpers);
+        els.recoveryActions.appendChild(renderMaterialHelperGroup(busy, rutina));
         return;
       }
       if (kind === "holgura") {
@@ -2787,15 +2839,18 @@
         !paused ||
         purga ||
         enError ||
-        postErrorPurga;
+        postErrorPurga ||
+        !!state.charola_llena;
       resume.title = resume.disabled
         ? enError
           ? "Abre el error y sigue la recuperación."
           : postErrorPurga
             ? "Completa la recuperación antes de Reanudar."
-            : paused && !(enCurso || state.lote_activo)
-              ? "No hay un ciclo pausado para reanudar."
-              : ""
+            : state.charola_llena
+              ? "La charola está llena. Vacía y confirma, o pulsa Detener."
+              : paused && !(enCurso || state.lote_activo)
+                ? "No hay un ciclo pausado para reanudar."
+                : ""
         : "Continúa el ciclo desde el inicio de la pieza actual.";
     }
     if (pause) {
@@ -2827,11 +2882,11 @@
     if (enError && reset && !reset.disabled) {
       reset.classList.add("is-active");
       reset.setAttribute("aria-pressed", "true");
-    } else if (paused && enCurso && resume && !resume.disabled) {
+    } else if (paused && enCurso && resume && !resume.disabled && !state.charola_llena) {
       resume.classList.add("is-active");
       resume.setAttribute("aria-pressed", "true");
     }
-    if (resume && !resume.disabled && resumeHintReady(state)) {
+    if (resume && !resume.disabled && !state.charola_llena && resumeHintReady(state)) {
       resume.classList.add("is-active");
       resume.classList.add("is-attention");
       resume.setAttribute("aria-pressed", "true");
@@ -3696,23 +3751,80 @@
     }
   }
 
+  function checklistModalOpen() {
+    return !!(els.checklistModal && !els.checklistModal.hidden);
+  }
+
+  function checklistBodyEmpty() {
+    return !els.checklistBody || !els.checklistBody.childNodes.length;
+  }
+
+  function renderChecklistLoading() {
+    if (!els.checklistBody || !checklistModalOpen()) return;
+    if (!checklistBodyEmpty() && lastChecklistState) return;
+    els.checklistBody.innerHTML = "";
+    const hint = document.createElement("p");
+    hint.className = "modal__hint";
+    hint.textContent = "Cargando revisión de arranque…";
+    els.checklistBody.appendChild(hint);
+  }
+
+  function scheduleChecklistReload() {
+    if (!checklistModalOpen()) return;
+    if (checklistLoadRetryTimer) return;
+    checklistLoadRetryTimer = window.setTimeout(function () {
+      checklistLoadRetryTimer = null;
+      if (!checklistModalOpen()) return;
+      fetchState().then(function () {
+        if (!checklistModalOpen()) return;
+        if (lastChecklistState) {
+          renderChecklist(lastChecklistState);
+          return;
+        }
+        renderChecklistLoading();
+        scheduleChecklistReload();
+      });
+    }, 400);
+  }
+
   async function fetchState() {
+    if (stateFetchInFlight) return stateFetchInFlight;
     const generation = actionStateGeneration;
     const pollId = ++requestedStatePoll;
-    try {
-      const res = await fetch("/api/state");
-      const data = await res.json();
-      if (data.ok && generation === actionStateGeneration && pollId > appliedStatePoll) {
-        appliedStatePoll = pollId;
-        applyState(data, "poll");
-        return data;
+    stateFetchInFlight = (async function () {
+      try {
+        const res = await fetch("/api/state");
+        const data = await res.json();
+        if (data && data.ok && generation === actionStateGeneration && pollId > appliedStatePoll) {
+          appliedStatePoll = pollId;
+          applyState(data, "poll");
+          return data;
+        }
+        if (checklistModalOpen()) {
+          if (lastChecklistState) renderChecklist(lastChecklistState);
+          else {
+            renderChecklistLoading();
+            scheduleChecklistReload();
+          }
+        }
+        return lastChecklistState || latestProcessState || null;
+      } catch (err) {
+        if (generation === actionStateGeneration && pollId > appliedStatePoll) {
+          pushLocalEvent("No se pudo leer el estado de la máquina.", "error");
+        }
+        if (checklistModalOpen()) {
+          if (lastChecklistState) renderChecklist(lastChecklistState);
+          else {
+            renderChecklistLoading();
+            scheduleChecklistReload();
+          }
+        }
+        return lastChecklistState || latestProcessState || null;
+      } finally {
+        stateFetchInFlight = null;
       }
-    } catch (err) {
-      if (generation === actionStateGeneration && pollId > appliedStatePoll) {
-        pushLocalEvent("No se pudo leer el estado de la máquina.", "error");
-      }
-    }
-    return null;
+    })();
+    return stateFetchInFlight;
   }
 
   function labelForAction(action) {
@@ -4125,10 +4237,14 @@
       state === "online" || state === "error" || state === "testing"
         ? state
         : "offline";
-    if (linkState === "online") return "Online";
+    const raw = String(message || "").trim();
+    if (linkState === "online") return raw && /E\d{3}/.test(raw) ? raw : "Online";
     if (linkState === "testing") return "Probando…";
     if (linkState === "offline") return "Offline";
-    const msg = String(message || "").toLowerCase();
+    if (/E\d{3}/.test(raw) || (raw && raw.indexOf(":") >= 0 && raw.length > 8)) {
+      return raw;
+    }
+    const msg = raw.toLowerCase();
     if (!msg || msg.indexOf("sin puerto") >= 0) return "Error — sin puerto";
     if (msg.indexOf("ausente") >= 0) return "Error — puerto ausente";
     if (
@@ -4159,7 +4275,7 @@
     if (msg.indexOf("firmware") >= 0 || msg.indexOf("flash") >= 0) {
       return "Error — firmware inválido";
     }
-    return "Error";
+    return raw || "Error";
   }
 
   function setModuleLinkState(mod, state, detail) {
@@ -4185,6 +4301,8 @@
     const ok =
       linkState === "online" ? true : linkState === "error" ? false : null;
     setLinkStatus(mod.status(), text, ok);
+    const statusEl = mod.status();
+    if (statusEl) statusEl.title = text;
   }
 
   function showComErrorInBanner(message) {
@@ -4285,8 +4403,14 @@
     }
     const assign = serialUi.assign[mod.key] || "";
     if (!assign) {
-      if (mod.required) {
-        setModuleLinkState(mod, "error", "sin puerto");
+      if (mod.required || mod.key === "prefeeder") {
+        const missing = {
+          motion: "E041 Motion: No hay puerto seleccionado.",
+          plc: "E017 PLC: No hay puerto seleccionado.",
+          andon: "E070 Andon: No hay puerto seleccionado.",
+          prefeeder: "E090 PreAlimentador: No hay puerto seleccionado.",
+        };
+        setModuleLinkState(mod, "error", missing[mod.key] || "sin puerto");
       } else {
         setModuleLinkState(mod, "offline");
       }
@@ -4726,8 +4850,17 @@
     if (op === "helper_expulsar") {
       markBusy();
       recoveryWantOpen = true;
+      const helperSel = els.recoveryActions &&
+        els.recoveryActions.querySelector("[data-recovery-helper-side] .is-selected[data-helper-side]");
+      const helperSides = String(
+        (helperSel && helperSel.getAttribute("data-helper-side")) ||
+          recoveryHelperChoice ||
+          ""
+      ).toUpperCase();
       try {
-        await sendAction("operacion_manual", "recovery_material_expulsar");
+        await sendAction("operacion_manual", "recovery_material_expulsar", {
+          helper_sides: helperSides,
+        });
       } finally {
         recoveryViewKey = "";
         openRecoveryModal();
@@ -6741,7 +6874,9 @@
         el.textContent = "Enlace OK";
         el.classList.add("is-ok");
       } else if (block) {
-        el.textContent = "Sin enlace";
+        el.textContent = side === "L"
+          ? "E094 PreAlimentador L: El lado no respondió."
+          : "E097 PreAlimentador R: El lado no respondió.";
         el.classList.add("is-err");
       } else {
         return;
@@ -6765,16 +6900,16 @@
         el.textContent = "Maestro conectado";
         el.classList.add("is-ok");
       } else {
-        el.textContent = "Sin maestro";
+        el.textContent = item.message || "Sin maestro";
         el.classList.add("is-err");
       }
       return;
     }
     if (item.ok) {
-      el.textContent = "Conectado";
+      el.textContent = item.message || "Conectado";
       el.classList.add("is-ok");
     } else {
-      el.textContent = "Sin conexión";
+      el.textContent = item.message || "Sin conexión";
       el.classList.add("is-err");
     }
   }
@@ -6866,10 +7001,12 @@
             bstatus.textContent = "Enlace OK";
             bstatus.classList.add("is-ok");
           } else if (item.master_ok) {
-            bstatus.textContent = "Sin enlace";
+            bstatus.textContent = side === "L"
+              ? "E094 PreAlimentador L: El lado no respondió."
+              : "E097 PreAlimentador R: El lado no respondió.";
             bstatus.classList.add("is-err");
           } else {
-            bstatus.textContent = "Sin maestro";
+            bstatus.textContent = item.message || "Sin maestro";
             bstatus.classList.add("is-idle");
           }
           brow.appendChild(bname);
@@ -7573,16 +7710,35 @@
   function openChecklist() {
     checklistViewKey = "";
     if (els.checklistModal) els.checklistModal.hidden = false;
-    fetchState();
+    if (lastChecklistState) {
+      renderChecklist(lastChecklistState);
+    } else {
+      renderChecklistLoading();
+    }
+    setStatePoll(true);
+    fetchState().then(function () {
+      if (!checklistModalOpen()) return;
+      if (lastChecklistState) {
+        renderChecklist(lastChecklistState);
+        return;
+      }
+      renderChecklistLoading();
+      scheduleChecklistReload();
+    });
   }
 
   function closeChecklist() {
     if (els.checklistModal) els.checklistModal.hidden = true;
     checklistViewKey = "";
+    if (checklistLoadRetryTimer) {
+      window.clearTimeout(checklistLoadRetryTimer);
+      checklistLoadRetryTimer = null;
+    }
     releasePfManualHold();
     syncChecklistStepPolls(0);
     const title = document.getElementById("checklistModalTitle");
     if (title) title.textContent = "Revisión de arranque";
+    if (latestProcessState) applyState(latestProcessState, "poll");
   }
 
   function clearGrossTableBody() {
@@ -7614,6 +7770,10 @@
         const st = String(cell || "").toUpperCase();
         if (st === "OPEN") span.classList.add("is-open");
         if (st === "CLOSE") span.classList.add("is-close");
+        if (st === "ABORT") span.classList.add("is-abort");
+      }
+      if (idx === 3 && opts && opts.detail) {
+        span.title = opts.detail;
       }
       span.textContent = cell == null || cell === "" ? "—" : String(cell);
       row.appendChild(span);
@@ -7631,15 +7791,24 @@
       return;
     }
     rows.forEach(function (row) {
-      appendGrossRow([
-        row.fecha,
-        row.item,
-        row.longitud,
-        row.qty,
-        row.status,
-        row.tiempo || row.minutos,
-        row.ct,
-      ]);
+      const detailParts = [];
+      if (row.pieces_r || row.pieces_l) {
+        detailParts.push("R " + (row.pieces_r || "0") + " · L " + (row.pieces_l || "0"));
+      }
+      if (row.pending) detailParts.push("Pendiente " + row.pending);
+      if (row.qty_target) detailParts.push("Objetivo " + row.qty_target);
+      appendGrossRow(
+        [
+          row.fecha,
+          row.item,
+          row.longitud,
+          row.qty,
+          row.status,
+          row.tiempo || row.minutos,
+          row.ct,
+        ],
+        { detail: detailParts.join(" · ") }
+      );
     });
   }
 
@@ -8490,11 +8659,16 @@
   loadThemePreference();
   loadEventsPreference();
   restorePlcBlowerMs();
-  loadModelos()
-    .then(fetchState)
+  fetchState()
+    .then(function (state) {
+      if (!state) return fetchState();
+      return state;
+    })
     .then(function (state) {
       syncUiFromPersistedState(state);
       return maybeRestoreModelFromLocal();
     })
-    .then(loadCycleConfig);
+    .catch(function () {});
+  loadModelos().catch(function () {});
+  loadCycleConfig().catch(function () {});
 })();
