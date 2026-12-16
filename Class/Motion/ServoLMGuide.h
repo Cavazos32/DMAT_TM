@@ -81,6 +81,8 @@ static volatile bool* gLmAbort = nullptr;
 static MotionYieldFn gLmYield = nullptr;
 static MotionPollFn gLmPoll = nullptr;
 static MotionSafetyFn gLmSafety = nullptr;
+static MotionPollFn gLmMoveTriggerHook = nullptr;
+static bool gLmReleaseHomeTriggerPending = false;
 static bool gLmProfilesApplied = false;
 static uint16_t gLmModbusWrites = 0;
 static int32_t gLmLastTargetPuu = 0;
@@ -121,6 +123,14 @@ static void lmguideBind(MotionTune* tune, MotionRuntime* rt, volatile bool* abor
   gLmYield = yieldFn;
   gLmPoll = pollFn;
   gLmSafety = safetyFn;
+}
+
+static void lmguideSetMoveTriggerHook(MotionPollFn fn) {
+  gLmMoveTriggerHook = fn;
+}
+
+static void lmFireMoveTriggerHook() {
+  if (gLmMoveTriggerHook) gLmMoveTriggerHook();
 }
 
 static uint16_t modbusCrc16(const uint8_t* data, size_t len) {
@@ -164,11 +174,24 @@ static bool modbusParseRxOk(const uint8_t* tx, size_t txLen, const uint8_t* rx, 
   return false;
 }
 
+static bool lmReleaseHomeTriggerFrame(const uint8_t* tx, size_t txLen) {
+  if (!gLmReleaseHomeTriggerPending || txLen < 6 || tx[1] != 0x06) return false;
+  const uint16_t addr = (uint16_t)(((uint16_t)tx[2] << 8) | tx[3]);
+  const uint16_t value = (uint16_t)(((uint16_t)tx[4] << 8) | tx[5]);
+  return addr == ASDA_REG_P5_007 && value == 2u;
+}
+
 static bool modbusTxRx(const uint8_t* tx, size_t txLen, uint8_t* rx, size_t* rxLen, size_t rxCap) {
   while (ModbusSerial.available()) ModbusSerial.read();
   lmPoll();
   delay(5);
   lmPoll();
+  if (lmReleaseHomeTriggerFrame(tx, txLen) &&
+      (lmAbortRequested() || lmSafetyActive())) {
+    *rxLen = 0;
+    return false;
+  }
+  if (lmReleaseHomeTriggerFrame(tx, txLen)) lmFireMoveTriggerHook();
   ModbusSerial.write(tx, txLen);
   ModbusSerial.flush();
 

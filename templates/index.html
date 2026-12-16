@@ -965,11 +965,16 @@
         <button type="button" class="modal__close" id="charolaModalClose" aria-label="Cerrar">×</button>
       </header>
       <div class="modal__body">
-        <p class="modal__hint" id="charolaModalDetail">
-          La charola está llena. Retira todas las piezas antes de continuar.
-        </p>
-        <label class="modal-field" for="charolaListoInput">Escribe "Listo"
-          <input id="charolaListoInput" type="text" autocomplete="off" spellcheck="false" placeholder="Listo">
+        <div class="recovery-text is-checklist-style" id="charolaModalDetail">
+          <span class="recovery-text__label">Instrucciones</span>
+          <ol class="recovery-text__list">
+            <li>La charola está llena.</li>
+            <li>Retira todas las piezas antes de continuar.</li>
+            <li>Escribe "Listo".</li>
+          </ol>
+        </div>
+        <label class="modal-field" for="charolaListoInput">
+          <input id="charolaListoInput" type="text" autocomplete="off" spellcheck="false" placeholder="Listo" aria-label='Escribe "Listo"'>
         </label>
         <button type="button" class="btn btn-start" id="charolaContinuar" disabled>Continuar</button>
       </div>

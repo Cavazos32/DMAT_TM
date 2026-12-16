@@ -1,0 +1,413 @@
+16/12/26 08:16:54.975 | Feed R: láser sin paro | OM n/d | servo n/d
+16/12/26 08:16:54.976 | Feed L: láser sin paro | OM n/d | servo n/d
+16/12/26 08:18:24.635 | Feed R: láser ON → paro motor @ 812 ms | OM Δ=2927 | servo Δ=3866
+16/12/26 08:18:24.635 | Feed L: láser ON → paro motor @ 857 ms | OM Δ=-3097 | servo Δ=-3959
+16/12/26 08:20:10.142 | ======== LOTE 1 | Cantidad de piezas a producir: 10 ========
+16/12/26 08:20:14.158 | -------- R001 / L001 --------
+16/12/26 08:20:14.709 | STEP 00 | Sync config Motion→drives | MOTION | 0.550 s | OK
+16/12/26 08:20:14.916 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 08:20:15.036 | STEP 02 | Holder + encoder | PLC | 0.118 s | OK
+16/12/26 08:20:16.505 | STEP 03 | Alimentación L/R | MOTION | 1.468 s | OK
+16/12/26 08:20:16.661 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 08:20:17.725 | STEP 05 | LM Guide — corte | MOTION | 1.063 s | OK
+16/12/26 08:20:18.524 | STEP 06 | Corte R/L | PLC | 0.799 s | OK
+16/12/26 08:20:19.381 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.856 s | OK
+16/12/26 08:20:20.202 | STEP 08 | ReleasePart home + blower | MOTION | 0.820 s | OK
+16/12/26 08:20:20.205 | Feed R: láser ON → paro motor @ 1282 ms | OM Δ=2844 | servo Δ=3655 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 08:20:20.207 | Feed L: láser ON → paro motor @ 1005 ms | OM Δ=-2837 | servo Δ=-3584 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 08:20:20.209 | COMPLETE | 9.500 s | FIRST
+16/12/26 08:20:20.213 | -------- R002 / L002 --------
+16/12/26 08:20:20.376 | STEP 04 | Pinzas + antes de jalar | PLC | 0.163 s | OK
+16/12/26 08:20:21.061 | STEP 05 | LM Guide — corte | MOTION | 0.683 s | OK
+16/12/26 08:20:21.875 | STEP 06 | Corte R/L | PLC | 0.813 s | OK
+16/12/26 08:20:22.736 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.860 s | OK
+16/12/26 08:20:23.554 | STEP 08 | ReleasePart home + blower | MOTION | 0.817 s | OK
+16/12/26 08:20:23.555 | Feed R: láser ON → paro motor @ 1061 ms | OM Δ=2649 | servo Δ=3441 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 08:20:23.555 | Feed L: láser ON → paro motor @ 1011 ms | OM Δ=-2844 | servo Δ=-3614 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 08:20:23.556 | COMPLETE | 3.355 s | NORMAL
+16/12/26 08:20:23.560 | -------- R003 / L003 --------
+16/12/26 08:20:23.714 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 08:20:24.395 | STEP 05 | LM Guide — corte | MOTION | 0.681 s | OK
+16/12/26 08:20:25.196 | STEP 06 | Corte R/L | PLC | 0.800 s | OK
+16/12/26 08:20:26.072 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.875 s | OK
+16/12/26 08:20:26.880 | STEP 08 | ReleasePart home + blower | MOTION | 0.808 s | OK
+16/12/26 08:20:26.881 | Feed R: láser ON → paro motor @ 1092 ms | OM Δ=2721 | servo Δ=3496 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 08:20:26.882 | Feed L: láser ON → paro motor @ 970 ms | OM Δ=-2827 | servo Δ=-3563 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 08:20:26.882 | COMPLETE | 3.336 s | NORMAL
+16/12/26 08:20:26.885 | -------- R004 / L004 --------
+16/12/26 08:20:27.039 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 08:20:27.719 | STEP 05 | LM Guide — corte | MOTION | 0.680 s | OK
+16/12/26 08:20:28.523 | STEP 06 | Corte R/L | PLC | 0.802 s | OK
+16/12/26 08:20:29.370 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.846 s | OK
+16/12/26 08:20:30.270 | STEP 08 | ReleasePart home + blower | MOTION | 0.899 s | OK
+16/12/26 08:20:30.272 | Feed R: láser ON → paro motor @ 1045 ms | OM Δ=2692 | servo Δ=3456 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 08:20:30.273 | Feed L: láser ON → paro motor @ 986 ms | OM Δ=-2810 | servo Δ=-3581 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 08:20:30.274 | COMPLETE | 3.298 s | NORMAL
+16/12/26 08:20:30.277 | -------- R005 / L005 --------
+16/12/26 08:20:30.431 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 08:20:31.111 | STEP 05 | LM Guide — corte | MOTION | 0.680 s | OK
+16/12/26 08:20:31.907 | STEP 06 | Corte R/L | PLC | 0.795 s | OK
+16/12/26 08:20:32.658 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.749 s | OK
+16/12/26 08:20:33.474 | STEP 08 | ReleasePart home + blower | MOTION | 0.814 s | OK
+16/12/26 08:20:33.475 | Feed R: láser ON → paro motor @ 1152 ms | OM Δ=2713 | servo Δ=3512 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 08:20:33.477 | Feed L: láser ON → paro motor @ 1039 ms | OM Δ=-2848 | servo Δ=-3606 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 08:20:33.478 | COMPLETE | 3.289 s | NORMAL
+16/12/26 08:20:33.481 | SUMMARY | AVG CADENCE: 3.319 s
+16/12/26 08:49:48.783 | Feed R: láser ya ON (sin mover) | OM Δ=0 | servo Δ=0
+16/12/26 08:49:48.787 | Feed L: láser ON → paro motor @ 138 ms | OM Δ=-332 | servo Δ=-445
+16/12/26 08:49:51.769 | STEP 00 | Sync config Motion→drives | MOTION | 0.553 s | OK
+16/12/26 08:49:51.980 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+16/12/26 08:49:52.099 | STEP 02 | Holder + encoder | PLC | 0.116 s | OK
+16/12/26 08:49:53.580 | Feed R: láser ON → paro motor @ 1288 ms | OM Δ=2826 | servo Δ=3644
+16/12/26 08:49:53.583 | Feed L: láser ON → paro motor @ 1042 ms | OM Δ=-2828 | servo Δ=-3609
+16/12/26 08:49:53.586 | STEP 03 | Alimentación L/R | MOTION | 1.484 s | OK
+16/12/26 08:49:53.754 | STEP 04 | Pinzas + antes de jalar | PLC | 0.165 s | OK
+16/12/26 08:49:54.706 | STEP 05 | LM Guide — corte | MOTION | 0.949 s | OK
+16/12/26 08:49:54.996 | Feed R: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=145.5 | TARGET_PUU=-2489
+16/12/26 08:49:55.473 | Feed L: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=145.8 | TARGET_PUU=-2494
+16/12/26 08:49:55.536 | STEP 06 | Corte R/L | PLC | 0.827 s | OK
+16/12/26 08:49:56.199 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.660 s | OK
+16/12/26 08:49:56.941 | STEP 08 | ReleasePart home + blower | MOTION | 0.740 s | OK
+16/12/26 08:49:56.944 | COMPLETE | 0.000 s | FIRST
+16/12/26 09:31:00.050 | Feed R: láser ON → paro motor @ 811 ms | OM Δ=2963 | servo Δ=3886
+16/12/26 09:31:00.051 | Feed L: láser ON → paro motor @ 821 ms | OM Δ=-2957 | servo Δ=-3802
+16/12/26 09:31:03.340 | STEP 00 | Sync config Motion→drives | MOTION | 0.557 s | OK
+16/12/26 09:31:03.545 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 09:31:03.670 | STEP 02 | Holder + encoder | PLC | 0.123 s | OK
+16/12/26 09:31:05.095 | Feed R: láser ON → paro motor @ 1238 ms | OM Δ=2839 | servo Δ=3623
+16/12/26 09:31:05.097 | Feed L: láser ON → paro motor @ 999 ms | OM Δ=-2820 | servo Δ=-3582
+16/12/26 09:31:05.097 | STEP 03 | Alimentación L/R | MOTION | 1.426 s | OK
+16/12/26 09:31:05.255 | STEP 04 | Pinzas + antes de jalar | PLC | 0.157 s | OK
+16/12/26 09:31:06.195 | STEP 05 | LM Guide — corte | MOTION | 0.939 s | OK
+16/12/26 09:31:06.464 | Feed R: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=145.5 | TARGET_PUU=-2489
+16/12/26 09:31:06.943 | Feed L: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=145.8 | TARGET_PUU=-2494
+16/12/26 09:31:07.005 | STEP 06 | Corte R/L | PLC | 0.808 s | OK
+16/12/26 09:31:07.658 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.653 s | OK
+16/12/26 09:31:08.391 | STEP 08 | ReleasePart home + blower | MOTION | 0.732 s | OK
+16/12/26 09:31:08.393 | COMPLETE | 0.000 s
+16/12/26 09:33:45.117 | ======== LOTE 1 | Cantidad de piezas a producir: 8 ========
+16/12/26 09:33:49.278 | -------- R001 / L001 --------
+16/12/26 09:33:49.829 | STEP 00 | Sync config Motion→drives | MOTION | 0.550 s | OK
+16/12/26 09:33:50.037 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 09:33:50.161 | STEP 02 | Holder + encoder | PLC | 0.122 s | OK
+16/12/26 09:33:51.686 | STEP 03 | Alimentación L/R | MOTION | 1.525 s | OK
+16/12/26 09:33:51.841 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 09:33:52.894 | STEP 05 | LM Guide — corte | MOTION | 1.052 s | OK
+16/12/26 09:33:53.688 | STEP 06 | Corte R/L | PLC | 0.793 s | OK
+16/12/26 09:33:54.532 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.842 s | OK
+16/12/26 09:33:55.351 | STEP 08 | ReleasePart home + blower | MOTION | 0.818 s | OK
+16/12/26 09:33:55.352 | Feed R: láser ON → paro motor @ 1339 ms | OM Δ=2829 | servo Δ=3696 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:33:55.354 | Feed L: láser ON → paro motor @ 1045 ms | OM Δ=-2826 | servo Δ=-3609 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:33:55.357 | COMPLETE | 9.677 s | FIRST
+16/12/26 09:33:55.367 | -------- R002 / L002 --------
+16/12/26 09:33:55.525 | STEP 04 | Pinzas + antes de jalar | PLC | 0.156 s | OK
+16/12/26 09:33:56.206 | STEP 05 | LM Guide — corte | MOTION | 0.680 s | OK
+16/12/26 09:33:57.010 | STEP 06 | Corte R/L | PLC | 0.803 s | OK
+16/12/26 09:33:57.960 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.949 s | OK
+16/12/26 09:33:58.866 | STEP 08 | ReleasePart home + blower | MOTION | 0.905 s | OK
+16/12/26 09:33:58.867 | Feed R: láser ON → paro motor @ 994 ms | OM Δ=2688 | servo Δ=3416 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:33:58.867 | Feed L: láser ON → paro motor @ 982 ms | OM Δ=-2825 | servo Δ=-3575 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:33:58.868 | COMPLETE | 3.428 s | NORMAL
+16/12/26 09:33:58.871 | -------- R003 / L003 --------
+16/12/26 09:33:59.029 | STEP 04 | Pinzas + antes de jalar | PLC | 0.157 s | OK
+16/12/26 09:33:59.707 | STEP 05 | LM Guide — corte | MOTION | 0.677 s | OK
+16/12/26 09:34:00.504 | STEP 06 | Corte R/L | PLC | 0.795 s | OK
+16/12/26 09:34:01.549 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.044 s | OK
+16/12/26 09:34:02.592 | STEP 08 | ReleasePart home + blower | MOTION | 1.042 s | OK
+16/12/26 09:34:02.593 | Feed R: láser ON → paro motor @ 1089 ms | OM Δ=2706 | servo Δ=3511 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:34:02.593 | Feed L: láser ON → paro motor @ 1004 ms | OM Δ=-2833 | servo Δ=-3592 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:34:02.594 | COMPLETE | 3.589 s | NORMAL
+16/12/26 09:34:02.597 | -------- R004 / L004 --------
+16/12/26 09:34:02.752 | STEP 04 | Pinzas + antes de jalar | PLC | 0.154 s | OK
+16/12/26 09:34:03.442 | STEP 05 | LM Guide — corte | MOTION | 0.689 s | OK
+16/12/26 09:34:04.237 | STEP 06 | Corte R/L | PLC | 0.794 s | OK
+16/12/26 09:34:05.280 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.041 s | OK
+16/12/26 09:34:06.413 | STEP 08 | ReleasePart home + blower | MOTION | 1.132 s | OK
+16/12/26 09:34:06.414 | Feed R: láser ON → paro motor @ 995 ms | OM Δ=2700 | servo Δ=3454 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:34:06.415 | Feed L: láser ON → paro motor @ 998 ms | OM Δ=-2831 | servo Δ=-3601 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:34:06.415 | COMPLETE | 3.731 s | NORMAL
+16/12/26 09:34:06.418 | SUMMARY | AVG CADENCE: 3.583 s
+16/12/26 09:34:35.082 | ======== LOTE 2 | Cantidad de piezas a producir: 10 ========
+16/12/26 09:34:38.236 | -------- R001 / L001 --------
+16/12/26 09:34:38.797 | STEP 00 | Sync config Motion→drives | MOTION | 0.559 s | OK
+16/12/26 09:34:39.041 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 09:34:39.161 | STEP 02 | Holder + encoder | PLC | 0.119 s | OK
+16/12/26 09:34:40.709 | STEP 03 | Alimentación L/R | MOTION | 1.547 s | OK
+16/12/26 09:34:40.867 | STEP 04 | Pinzas + antes de jalar | PLC | 0.157 s | OK
+16/12/26 09:34:41.936 | STEP 05 | LM Guide — corte | MOTION | 1.067 s | OK
+16/12/26 09:34:42.730 | STEP 06 | Corte R/L | PLC | 0.793 s | OK
+16/12/26 09:34:43.577 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.846 s | OK
+16/12/26 09:34:44.412 | STEP 08 | ReleasePart home + blower | MOTION | 0.833 s | OK
+16/12/26 09:34:44.413 | Feed R: láser ON → paro motor @ 1344 ms | OM Δ=2803 | servo Δ=3680 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:34:44.413 | Feed L: láser ON → paro motor @ 989 ms | OM Δ=-2811 | servo Δ=-3566 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:34:44.414 | COMPLETE | 8.755 s | FIRST
+16/12/26 09:34:44.417 | -------- R002 / L002 --------
+16/12/26 09:34:44.579 | STEP 04 | Pinzas + antes de jalar | PLC | 0.161 s | OK
+16/12/26 09:34:45.260 | STEP 05 | LM Guide — corte | MOTION | 0.680 s | OK
+16/12/26 09:34:46.061 | STEP 06 | Corte R/L | PLC | 0.800 s | OK
+16/12/26 09:34:46.997 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.935 s | OK
+16/12/26 09:34:47.907 | STEP 08 | ReleasePart home + blower | MOTION | 0.909 s | OK
+16/12/26 09:34:47.909 | Feed R: láser ON → paro motor @ 1057 ms | OM Δ=2702 | servo Δ=3463 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:34:47.910 | Feed L: láser ON → paro motor @ 1014 ms | OM Δ=-2823 | servo Δ=-3589 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 09:34:47.910 | COMPLETE | 3.420 s | NORMAL
+16/12/26 09:34:47.913 | -------- R003 / L003 --------
+16/12/26 09:34:48.072 | STEP 04 | Pinzas + antes de jalar | PLC | 0.159 s | OK
+16/12/26 09:34:48.766 | STEP 05 | LM Guide — corte | MOTION | 0.694 s | OK
+16/12/26 09:34:49.779 | STEP 06 | Corte R/L | PLC | 1.010 s | OK
+16/12/26 09:39:19.196 | STEP 00 | Sync config Motion→drives | MOTION | 0.547 s | OK
+16/12/26 09:39:19.661 | -------- R004 --------
+16/12/26 09:39:20.228 | STEP 00 | Sync config Motion→drives | MOTION | 0.542 s | OK
+16/12/26 09:39:20.433 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 09:39:20.554 | STEP 02 | Holder + encoder | PLC | 0.120 s | OK
+16/12/26 09:39:21.954 | STEP 03 | Alimentación L/R | MOTION | 1.399 s | OK
+16/12/26 09:39:22.117 | STEP 04 | Pinzas + antes de jalar | PLC | 0.163 s | OK
+16/12/26 09:39:23.168 | STEP 05 | LM Guide — corte | MOTION | 1.050 s | OK
+16/12/26 09:39:23.496 | STEP 06 | Corte R/L | PLC | 0.327 s | OK
+16/12/26 09:39:24.527 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.029 s | OK
+16/12/26 09:39:25.573 | STEP 08 | ReleasePart home + blower | MOTION | 1.046 s | OK
+16/12/26 09:39:25.575 | Feed R: láser ON → paro motor @ 997 ms | OM Δ=2665 | servo Δ=3415 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:39:25.575 | Feed L: láser ON → paro motor @ 879 ms | OM Δ=-2827 | servo Δ=-3566
+16/12/26 09:39:25.576 | COMPLETE | 277.530 s | NORMAL
+16/12/26 09:39:25.579 | -------- R005 --------
+16/12/26 09:39:25.737 | STEP 04 | Pinzas + antes de jalar | PLC | 0.158 s | OK
+16/12/26 09:39:26.418 | STEP 05 | LM Guide — corte | MOTION | 0.678 s | OK
+16/12/26 09:39:26.741 | STEP 06 | Corte R/L | PLC | 0.322 s | OK
+16/12/26 09:39:27.786 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.043 s | OK
+16/12/26 09:39:28.930 | STEP 08 | ReleasePart home + blower | MOTION | 1.143 s | OK
+16/12/26 09:39:28.931 | Feed R: láser ON → paro motor @ 1258 ms | OM Δ=2848 | servo Δ=3641 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:39:28.932 | COMPLETE | 3.259 s | NORMAL
+16/12/26 09:40:14.512 | -------- R006 --------
+16/12/26 09:40:15.058 | STEP 00 | Sync config Motion→drives | MOTION | 0.545 s | OK
+16/12/26 09:40:15.436 | STEP 04 | Pinzas + antes de jalar | PLC | 0.156 s | OK
+16/12/26 09:40:16.487 | STEP 05 | LM Guide — corte | MOTION | 1.050 s | OK
+16/12/26 09:40:16.829 | STEP 06 | Corte R/L | PLC | 0.340 s | OK
+16/12/26 09:40:17.671 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.840 s | OK
+16/12/26 09:40:18.511 | STEP 08 | ReleasePart home + blower | MOTION | 0.839 s | OK
+16/12/26 09:40:18.512 | Feed R: láser ON → paro motor @ 1097 ms | OM Δ=2694 | servo Δ=3477 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:40:18.513 | COMPLETE | 49.885 s
+16/12/26 09:40:18.515 | -------- R007 --------
+16/12/26 09:40:18.680 | STEP 04 | Pinzas + antes de jalar | PLC | 0.164 s | OK
+16/12/26 09:40:19.358 | STEP 05 | LM Guide — corte | MOTION | 0.677 s | OK
+16/12/26 09:40:19.685 | STEP 06 | Corte R/L | PLC | 0.326 s | OK
+16/12/26 09:40:20.649 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.963 s | OK
+16/12/26 09:40:21.558 | STEP 08 | ReleasePart home + blower | MOTION | 0.908 s | OK
+16/12/26 09:40:21.559 | Feed R: láser ON → paro motor @ 998 ms | OM Δ=2685 | servo Δ=3421 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:40:21.560 | COMPLETE | 2.978 s | NORMAL
+16/12/26 09:40:21.563 | -------- R008 --------
+16/12/26 09:40:21.717 | STEP 04 | Pinzas + antes de jalar | PLC | 0.153 s | OK
+16/12/26 09:40:22.421 | STEP 05 | LM Guide — corte | MOTION | 0.704 s | OK
+16/12/26 09:40:22.745 | STEP 06 | Corte R/L | PLC | 0.322 s | OK
+16/12/26 09:40:23.678 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.933 s | OK
+16/12/26 09:40:24.681 | STEP 08 | ReleasePart home + blower | MOTION | 1.002 s | OK
+16/12/26 09:40:24.682 | Feed R: láser ON → paro motor @ 979 ms | OM Δ=2641 | servo Δ=3391 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 09:40:24.683 | COMPLETE | 3.030 s | NORMAL
+16/12/26 09:40:24.686 | SUMMARY | AVG CADENCE: 58.043 s
+16/12/26 10:16:12.261 | Feed R: láser ya ON (sin mover) | OM Δ=0 | servo Δ=0
+16/12/26 10:16:12.268 | Feed L: láser ON → paro motor @ 2607 ms | OM Δ=-10100 | servo Δ=-12789
+16/12/26 10:16:15.273 | STEP 00 | Sync config Motion→drives | MOTION | 0.545 s | OK
+16/12/26 10:16:15.490 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 10:16:15.618 | STEP 02 | Holder + encoder | PLC | 0.125 s | OK
+16/12/26 10:16:17.135 | Feed R: láser ON → paro motor @ 1323 ms | OM Δ=2837 | servo Δ=3666
+16/12/26 10:16:17.139 | Feed L: láser ON → paro motor @ 1014 ms | OM Δ=-2823 | servo Δ=-3590
+16/12/26 10:16:17.143 | STEP 03 | Alimentación L/R | MOTION | 1.521 s | OK
+16/12/26 10:16:17.311 | STEP 04 | Pinzas + antes de jalar | PLC | 0.166 s | OK
+16/12/26 10:16:18.268 | STEP 05 | LM Guide — corte | MOTION | 0.955 s | OK
+16/12/26 10:16:18.534 | Feed R: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=145.5 | TARGET_PUU=-2489
+16/12/26 10:16:19.038 | Feed L: /// Dimensionamiento: NOM=200.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=145.8 | TARGET_PUU=-2494
+16/12/26 10:16:19.104 | STEP 06 | Corte R/L | PLC | 0.833 s | OK
+16/12/26 10:16:19.777 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.669 s | OK
+16/12/26 10:16:20.512 | STEP 08 | ReleasePart home + blower | MOTION | 0.731 s | OK
+16/12/26 10:16:20.516 | COMPLETE | 0.000 s | FIRST
+16/12/26 10:16:54.299 | ======== LOTE 1 | Cantidad de piezas a producir: 10 ========
+16/12/26 10:16:58.472 | -------- R001 / L001 --------
+16/12/26 10:16:59.046 | STEP 00 | Sync config Motion→drives | MOTION | 0.565 s | OK
+16/12/26 10:16:59.273 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+16/12/26 10:16:59.398 | STEP 02 | Holder + encoder | PLC | 0.123 s | OK
+16/12/26 10:17:00.951 | STEP 03 | Alimentación L/R | MOTION | 1.547 s | OK
+16/12/26 10:17:01.111 | STEP 04 | Pinzas + antes de jalar | PLC | 0.157 s | OK
+16/12/26 10:17:02.172 | STEP 05 | LM Guide — corte | MOTION | 1.058 s | OK
+16/12/26 10:17:02.983 | STEP 06 | Corte R/L | PLC | 0.808 s | OK
+16/12/26 10:17:03.857 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.871 s | OK
+16/12/26 10:17:04.699 | STEP 08 | ReleasePart home + blower | MOTION | 0.838 s | OK
+16/12/26 10:17:04.703 | Feed R: láser ON → paro motor @ 1355 ms | OM Δ=2838 | servo Δ=3713 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:17:04.706 | Feed L: láser ON → paro motor @ 1001 ms | OM Δ=-2822 | servo Δ=-3579 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:17:04.708 | COMPLETE | 9.830 s | FIRST
+16/12/26 10:17:04.721 | -------- R002 / L002 --------
+16/12/26 10:17:04.880 | STEP 04 | Pinzas + antes de jalar | PLC | 0.156 s | OK
+16/12/26 10:17:05.574 | STEP 05 | LM Guide — corte | MOTION | 0.691 s | OK
+16/12/26 10:17:06.540 | STEP 06 | Corte R/L | PLC | 0.812 s | OK
+16/12/26 10:17:07.500 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.957 s | OK
+16/12/26 10:17:08.423 | STEP 08 | ReleasePart home + blower | MOTION | 0.921 s | OK
+16/12/26 10:17:08.429 | Feed R: láser ON → paro motor @ 1075 ms | OM Δ=2720 | servo Δ=3481 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:17:08.433 | Feed L: láser ON → paro motor @ 1028 ms | OM Δ=-2819 | servo Δ=-3590 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:17:08.436 | COMPLETE | 3.642 s | NORMAL
+16/12/26 10:17:08.450 | -------- R003 / L003 --------
+16/12/26 10:17:08.659 | STEP 04 | Pinzas + antes de jalar | PLC | 0.207 s | OK
+16/12/26 10:17:09.356 | STEP 05 | LM Guide — corte | MOTION | 0.693 s | OK
+16/12/26 10:17:10.183 | STEP 06 | Corte R/L | PLC | 0.824 s | OK
+16/12/26 10:17:11.236 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.049 s | OK
+16/12/26 10:17:12.300 | STEP 08 | ReleasePart home + blower | MOTION | 1.061 s | OK
+16/12/26 10:17:12.302 | Feed R: láser ON → paro motor @ 1116 ms | OM Δ=2708 | servo Δ=3532 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:17:12.305 | Feed L: láser ON → paro motor @ 988 ms | OM Δ=-2825 | servo Δ=-3573 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:17:12.308 | COMPLETE | 3.736 s | NORMAL
+16/12/26 10:17:12.321 | -------- R004 / L004 --------
+16/12/26 10:17:12.478 | STEP 04 | Pinzas + antes de jalar | PLC | 0.155 s | OK
+16/12/26 10:17:13.199 | STEP 05 | LM Guide — corte | MOTION | 0.718 s | OK
+16/12/26 10:17:14.010 | STEP 06 | Corte R/L | PLC | 0.807 s | OK
+16/12/26 10:17:15.052 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.038 s | OK
+16/12/26 10:17:16.206 | STEP 08 | ReleasePart home + blower | MOTION | 1.150 s | OK
+16/12/26 10:17:16.208 | Feed R: láser ON → paro motor @ 1041 ms | OM Δ=2710 | servo Δ=3454 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:17:16.210 | Feed L: láser ON → paro motor @ 1014 ms | OM Δ=-2835 | servo Δ=-3611 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:17:16.213 | COMPLETE | 3.816 s | NORMAL
+16/12/26 10:17:26.483 | -------- R005 / L005 --------
+16/12/26 10:17:27.035 | STEP 00 | Sync config Motion→drives | MOTION | 0.549 s | OK
+16/12/26 10:17:27.429 | STEP 04 | Pinzas + antes de jalar | PLC | 0.159 s | OK
+16/12/26 10:17:28.489 | STEP 05 | LM Guide — corte | MOTION | 1.057 s | OK
+16/12/26 10:17:29.303 | STEP 06 | Corte R/L | PLC | 0.810 s | OK
+16/12/26 10:17:30.059 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.752 s | OK
+16/12/26 10:17:30.904 | STEP 08 | ReleasePart home + blower | MOTION | 0.842 s | OK
+16/12/26 10:17:30.909 | Feed R: láser ON → paro motor | OM Δ=2799 | servo Δ=3671 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:17:30.913 | Feed L: láser ON → paro motor | OM Δ=-2829 | servo Δ=-3587 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:17:30.917 | COMPLETE | 15.005 s
+16/12/26 10:17:30.930 | SUMMARY | AVG CADENCE: 3.731 s
+16/12/26 10:18:06.383 | ======== LOTE 2 | Cantidad de piezas a producir: 10 ========
+16/12/26 10:18:09.785 | -------- R001 / L001 --------
+16/12/26 10:18:10.351 | STEP 00 | Sync config Motion→drives | MOTION | 0.562 s | OK
+16/12/26 10:18:10.621 | STEP 01 | Configuración inicial | MAESTRO | 0.041 s | OK
+16/12/26 10:18:10.749 | STEP 02 | Holder + encoder | PLC | 0.124 s | OK
+16/12/26 10:18:12.294 | STEP 03 | Alimentación L/R | MOTION | 1.538 s | OK
+16/12/26 10:18:12.455 | STEP 04 | Pinzas + antes de jalar | PLC | 0.156 s | OK
+16/12/26 10:18:13.544 | STEP 05 | LM Guide — corte | MOTION | 1.086 s | OK
+16/12/26 10:18:14.367 | STEP 06 | Corte R/L | PLC | 0.816 s | OK
+16/12/26 10:18:15.241 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.870 s | OK
+16/12/26 10:18:16.066 | STEP 08 | ReleasePart home + blower | MOTION | 0.822 s | OK
+16/12/26 10:18:16.069 | Feed R: láser ON → paro motor @ 1345 ms | OM Δ=2824 | servo Δ=3676 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:18:16.072 | Feed L: láser ON → paro motor @ 1008 ms | OM Δ=-2812 | servo Δ=-3583 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:18:16.074 | COMPLETE | 9.125 s | FIRST
+16/12/26 10:18:16.086 | -------- R002 / L002 --------
+16/12/26 10:18:16.256 | STEP 04 | Pinzas + antes de jalar | PLC | 0.168 s | OK
+16/12/26 10:18:16.943 | STEP 05 | LM Guide — corte | MOTION | 0.683 s | OK
+16/12/26 10:18:18.106 | STEP 06 | Corte R/L | PLC | 1.160 s | OK
+16/12/26 10:19:23.657 | STEP 00 | Sync config Motion→drives | MOTION | 0.558 s | OK
+16/12/26 10:19:24.016 | -------- L003 --------
+16/12/26 10:19:24.644 | STEP 00 | Sync config Motion→drives | MOTION | 0.557 s | OK
+16/12/26 10:19:24.871 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+16/12/26 10:19:25.003 | STEP 02 | Holder + encoder | PLC | 0.129 s | OK
+16/12/26 10:19:26.096 | STEP 03 | Alimentación L/R | MOTION | 1.090 s | OK
+16/12/26 10:19:26.274 | STEP 04 | Pinzas + antes de jalar | PLC | 0.172 s | OK
+16/12/26 10:19:27.410 | STEP 05 | LM Guide — corte | MOTION | 1.131 s | OK
+16/12/26 10:19:27.741 | STEP 06 | Corte R/L | PLC | 0.328 s | OK
+16/12/26 10:19:28.709 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.965 s | OK
+16/12/26 10:19:29.680 | STEP 08 | ReleasePart home + blower | MOTION | 0.969 s | OK
+16/12/26 10:19:29.684 | Feed R: láser ON → paro motor @ 1016 ms | OM Δ=2744 | servo Δ=3447
+16/12/26 10:19:29.687 | Feed L: láser ON → paro motor @ 966 ms | OM Δ=-2835 | servo Δ=-3565 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:19:29.689 | COMPLETE | 73.462 s | NORMAL
+16/12/26 10:19:29.698 | -------- L004 --------
+16/12/26 10:19:29.857 | STEP 04 | Pinzas + antes de jalar | PLC | 0.156 s | OK
+16/12/26 10:19:30.572 | STEP 05 | LM Guide — corte | MOTION | 0.712 s | OK
+16/12/26 10:19:30.903 | STEP 06 | Corte R/L | PLC | 0.328 s | OK
+16/12/26 10:19:31.947 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.040 s | OK
+16/12/26 10:19:33.024 | STEP 08 | ReleasePart home + blower | MOTION | 1.074 s | OK
+16/12/26 10:19:33.028 | Feed L: láser ON → paro motor @ 956 ms | OM Δ=-2820 | servo Δ=-3583 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:19:33.032 | COMPLETE | 3.238 s | NORMAL
+16/12/26 10:19:40.662 | Feed L: láser ON → paro motor @ 832 ms | OM Δ=-2772 | servo Δ=-3459
+16/12/26 10:19:40.667 | -------- ERROR: E038 Motion: Fallo durante la alimentación.
+16/12/26 10:20:09.409 | STEP 00 | Sync config Motion→drives | MOTION | 0.549 s | OK
+16/12/26 10:20:09.858 | -------- L005 --------
+16/12/26 10:20:10.442 | STEP 00 | Sync config Motion→drives | MOTION | 0.554 s | OK
+16/12/26 10:20:10.659 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+16/12/26 10:20:10.785 | STEP 02 | Holder + encoder | PLC | 0.122 s | OK
+16/12/26 10:20:11.849 | STEP 03 | Alimentación L/R | MOTION | 1.060 s | OK
+16/12/26 10:20:12.010 | STEP 04 | Pinzas + antes de jalar | PLC | 0.157 s | OK
+16/12/26 10:20:13.091 | STEP 05 | LM Guide — corte | MOTION | 1.078 s | OK
+16/12/26 10:20:13.437 | STEP 06 | Corte R/L | PLC | 0.341 s | OK
+16/12/26 10:20:14.527 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.085 s | OK
+16/12/26 10:20:15.649 | STEP 08 | ReleasePart home + blower | MOTION | 1.118 s | OK
+16/12/26 10:20:15.652 | Feed L: láser ON → paro motor @ 931 ms | OM Δ=-2824 | servo Δ=-3560 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:20:15.654 | COMPLETE | 42.577 s
+16/12/26 10:20:22.802 | -------- L006 --------
+16/12/26 10:20:23.357 | STEP 00 | Sync config Motion→drives | MOTION | 0.549 s | OK
+16/12/26 10:20:23.785 | STEP 04 | Pinzas + antes de jalar | PLC | 0.192 s | OK
+16/12/26 10:20:24.885 | STEP 05 | LM Guide — corte | MOTION | 1.097 s | OK
+16/12/26 10:20:25.230 | STEP 06 | Corte R/L | PLC | 0.342 s | OK
+16/12/26 10:20:26.081 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.848 s | OK
+16/12/26 10:20:26.914 | STEP 08 | ReleasePart home + blower | MOTION | 0.830 s | OK
+16/12/26 10:20:26.918 | Feed L: láser ON → paro motor @ 824 ms | OM Δ=-2747 | servo Δ=-3450 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:20:26.925 | COMPLETE | 11.553 s
+16/12/26 10:20:26.941 | -------- L007 --------
+16/12/26 10:20:27.102 | STEP 04 | Pinzas + antes de jalar | PLC | 0.155 s | OK
+16/12/26 10:20:27.791 | STEP 05 | LM Guide — corte | MOTION | 0.685 s | OK
+16/12/26 10:20:28.137 | STEP 06 | Corte R/L | PLC | 0.341 s | OK
+16/12/26 10:20:29.090 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.949 s | OK
+16/12/26 10:20:30.059 | STEP 08 | ReleasePart home + blower | MOTION | 0.966 s | OK
+16/12/26 10:20:30.062 | Feed L: láser ON → paro motor @ 794 ms | OM Δ=-2739 | servo Δ=-3421 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:20:30.065 | COMPLETE | 3.008 s | NORMAL
+16/12/26 10:20:30.075 | -------- L008 --------
+16/12/26 10:20:30.248 | STEP 04 | Pinzas + antes de jalar | PLC | 0.170 s | OK
+16/12/26 10:20:30.934 | STEP 05 | LM Guide — corte | MOTION | 0.682 s | OK
+16/12/26 10:20:31.295 | STEP 06 | Corte R/L | PLC | 0.358 s | OK
+16/12/26 10:20:32.355 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.054 s | OK
+16/12/26 10:20:33.485 | STEP 08 | ReleasePart home + blower | MOTION | 1.127 s | OK
+16/12/26 10:20:33.489 | Feed L: láser ON → paro motor | OM Δ=-2739 | servo Δ=-3421 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:20:33.491 | COMPLETE | 3.265 s | NORMAL
+16/12/26 10:20:41.058 | -------- ERROR: E038 Motion: Fallo durante la alimentación.
+16/12/26 10:21:43.050 | STEP 00 | Sync config Motion→drives | MOTION | 0.557 s | OK
+16/12/26 10:21:43.644 | -------- L009 --------
+16/12/26 10:21:44.271 | STEP 00 | Sync config Motion→drives | MOTION | 0.556 s | OK
+16/12/26 10:21:44.502 | STEP 01 | Configuración inicial | MAESTRO | 0.040 s | OK
+16/12/26 10:21:44.629 | STEP 02 | Holder + encoder | PLC | 0.120 s | OK
+16/12/26 10:21:45.730 | STEP 03 | Alimentación L/R | MOTION | 1.097 s | OK
+16/12/26 10:21:45.906 | STEP 04 | Pinzas + antes de jalar | PLC | 0.172 s | OK
+16/12/26 10:21:47.005 | STEP 05 | LM Guide — corte | MOTION | 1.095 s | OK
+16/12/26 10:21:47.379 | STEP 06 | Corte R/L | PLC | 0.368 s | OK
+16/12/26 10:21:48.425 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.043 s | OK
+16/12/26 10:21:49.575 | STEP 08 | ReleasePart home + blower | MOTION | 1.147 s | OK
+16/12/26 10:21:49.578 | Feed L: láser ON → paro motor @ 965 ms | OM Δ=-2826 | servo Δ=-3582 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:21:49.580 | COMPLETE | 76.068 s
+16/12/26 10:21:49.588 | SUMMARY | AVG CADENCE: 20.743 s
+16/12/26 10:24:41.328 | ======== LOTE 3 | Cantidad de piezas a producir: 10 ========
+16/12/26 10:24:45.499 | -------- R001 / L001 --------
+16/12/26 10:24:46.064 | STEP 00 | Sync config Motion→drives | MOTION | 0.560 s | OK
+16/12/26 10:24:46.295 | STEP 01 | Configuración inicial | MAESTRO | 0.039 s | OK
+16/12/26 10:24:46.417 | STEP 02 | Holder + encoder | PLC | 0.120 s | OK
+16/12/26 10:24:47.936 | STEP 03 | Alimentación L/R | MOTION | 1.515 s | OK
+16/12/26 10:24:48.120 | STEP 04 | Pinzas + antes de jalar | PLC | 0.180 s | OK
+16/12/26 10:24:49.196 | STEP 05 | LM Guide — corte | MOTION | 1.074 s | OK
+16/12/26 10:24:50.027 | STEP 06 | Corte R/L | PLC | 0.825 s | OK
+16/12/26 10:24:50.908 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.878 s | OK
+16/12/26 10:24:51.767 | STEP 08 | ReleasePart home + blower | MOTION | 0.856 s | OK
+16/12/26 10:24:51.770 | Feed R: láser ON → paro motor @ 1325 ms | OM Δ=2802 | servo Δ=3664 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:24:51.773 | Feed L: láser ON → paro motor @ 978 ms | OM Δ=-2793 | servo Δ=-3562 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:24:51.777 | COMPLETE | 9.854 s | FIRST
+16/12/26 10:24:51.792 | -------- R002 / L002 --------
+16/12/26 10:24:51.959 | STEP 04 | Pinzas + antes de jalar | PLC | 0.163 s | OK
+16/12/26 10:24:52.662 | STEP 05 | LM Guide — corte | MOTION | 0.698 s | OK
+16/12/26 10:24:53.489 | STEP 06 | Corte R/L | PLC | 0.822 s | OK
+16/12/26 10:24:54.477 | STEP 07 | Descarga de pieza | PLC+MOTION | 0.986 s | OK
+16/12/26 10:24:55.393 | STEP 08 | ReleasePart home + blower | MOTION | 0.912 s | OK
+16/12/26 10:24:55.396 | Feed R: láser ON → paro motor @ 1111 ms | OM Δ=2741 | servo Δ=3493 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:24:55.400 | Feed L: láser ON → paro motor @ 1001 ms | OM Δ=-2834 | servo Δ=-3574 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:24:55.405 | COMPLETE | 3.569 s | NORMAL
+16/12/26 10:24:55.420 | -------- R003 / L003 --------
+16/12/26 10:24:55.601 | STEP 04 | Pinzas + antes de jalar | PLC | 0.175 s | OK
+16/12/26 10:24:56.290 | STEP 05 | LM Guide — corte | MOTION | 0.685 s | OK
+16/12/26 10:24:57.096 | STEP 06 | Corte R/L | PLC | 0.803 s | OK
+16/12/26 10:24:58.141 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.041 s | OK
+16/12/26 10:24:59.168 | STEP 08 | ReleasePart home + blower | MOTION | 1.023 s | OK
+16/12/26 10:24:59.171 | Feed R: láser ON → paro motor @ 936 ms | OM Δ=2674 | servo Δ=3386 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:24:59.173 | Feed L: láser ON → paro motor @ 905 ms | OM Δ=-2836 | servo Δ=-3594 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:24:59.176 | COMPLETE | 3.664 s | NORMAL
+16/12/26 10:24:59.192 | -------- R004 / L004 --------
+16/12/26 10:24:59.385 | STEP 04 | Pinzas + antes de jalar | PLC | 0.190 s | OK
+16/12/26 10:25:00.109 | STEP 05 | LM Guide — corte | MOTION | 0.720 s | OK
+16/12/26 10:25:00.916 | STEP 06 | Corte R/L | PLC | 0.803 s | OK
+16/12/26 10:25:01.949 | STEP 07 | Descarga de pieza | PLC+MOTION | 1.030 s | OK
+16/12/26 10:25:03.103 | STEP 08 | ReleasePart home + blower | MOTION | 1.150 s | OK
+16/12/26 10:25:03.106 | Feed R: láser ON → paro motor @ 1108 ms | OM Δ=2712 | servo Δ=3492 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_R=+1.5 | TARGET_MM=175.5 | TARGET_PUU=-3002
+16/12/26 10:25:03.110 | Feed L: láser ON → paro motor @ 971 ms | OM Δ=-2839 | servo Δ=-3611 /// Dimensionamiento: NOM=230.0 | DUAL=-1.0 | COMP_L=+1.8 | TARGET_MM=175.8 | TARGET_PUU=-3007
+16/12/26 10:25:03.113 | COMPLETE | 3.808 s | NORMAL
+16/12/26 10:25:15.567 | -------- R005 / L005 --------
+16/12/26 10:25:16.122 | STEP 00 | Sync config Motion→drives | MOTION | 0.551 s | OK
+16/12/26 10:25:16.526 | STEP 04 | Pinzas + antes de jalar | PLC | 0.174 s | OK
+16/12/26 10:25:17.618 | STEP 05 | LM Guide — corte | MOTION | 1.089 s | OK
+16/12/26 10:25:18.365 | STEP 06 | Corte R/L | PLC | 0.744 s | OK

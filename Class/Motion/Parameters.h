@@ -40,7 +40,7 @@ static const uint32_t PARAM_MS_LM_AT_DISCHARGE    = 100;
 static const uint32_t PARAM_MS_CUTTER_ON          = 50;
 static const uint32_t PARAM_MS_AFTER_CUTTER       = 100;
 static const uint32_t PARAM_MS_AFTER_GRIP_RELEASE = 100;
-static const uint32_t PARAM_MS_BLOWER_DELAY       = 200;
+static const uint32_t PARAM_MS_BLOWER_DELAY       = 0;
 static const uint32_t PARAM_MS_AT_HOME_END        = 50;
 
 static const float PARAM_DATA_TOLERANCE_MM_DEFAULT = 3.0f;

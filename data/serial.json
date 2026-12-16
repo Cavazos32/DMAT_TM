@@ -12,23 +12,23 @@
   "online": {
     "motion": {
       "port": "COM24",
-      "ok": true,
-      "message": "MOTION en COM24 en l\u00ednea."
+      "ok": false,
+      "message": "COM24 ausente."
     },
     "plc": {
       "port": "COM16",
-      "ok": true,
-      "message": "PLC en COM16 en l\u00ednea."
+      "ok": false,
+      "message": "COM16 ausente."
     },
     "andon": {
       "port": "COM9",
-      "ok": true,
-      "message": "ANDON en COM9 en l\u00ednea."
+      "ok": false,
+      "message": "COM9 ausente."
     },
     "prefeeder": {
       "port": "COM18",
-      "ok": true,
-      "message": "Maestro en l\u00ednea; lados L/R con enlace."
+      "ok": false,
+      "message": "COM18 ausente."
     }
   }
 }

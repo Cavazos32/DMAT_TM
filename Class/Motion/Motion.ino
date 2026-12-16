@@ -30,7 +30,6 @@ static bool gFeedStageBusy = false;
 static bool gFeedTickable = false;
 static bool gFeedAsync = false;
 static bool gReleasePartBusy = false;
-static bool gMuteFeedPoll = false;  /* true: no arrancar/tick feed (armar blower) */
 static bool gInFeedTick = false;
 static uint32_t gFeedBeginMs = 0;
 static uint8_t gSerialPollDepth = 0;
@@ -840,6 +839,10 @@ static bool feedStageStartSideNow(MotionSide side);
 
 static bool feedStageBegin(FeedStageRequest req) {
   gFeedOut = {};
+  if (gReleasePartBusy && (gFeedAbortRequested || gLmAbortRequested)) {
+    gFeedOut.error = FEED_STAGE_ERR_STOP;
+    return false;
+  }
   gFeedAbortRequested = false;
   gLmAbortRequested = false;
   if (gFeedStageBusy) {
@@ -1468,7 +1471,12 @@ static void blowerHoldOn() {
   gBlowerMs = 0xFFFFFFFFu;
 }
 
+static void releaseBlowerOnTrigger() {
+  blowerHoldOn();
+}
+
 static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs) {
+  (void)blowerDelayMs;
   gLmAbortRequested = false;
   gRt.lmguideHomed = false;
   const bool useBlower = (blowerMs > 0);
@@ -1480,7 +1488,6 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
     uint16_t dwoHome = 0;
     if (modbusReadReg16(ASDA_REG_P0_046, &dwoHome) &&
         (dwoHome & ASDA_DO_BIT_ZSPD)) {
-      /* Ya en home: omitir blower (rules §4.8). */
       gRt.lmguideHomed = true;
       gRt.lmguideServoOn = true;
       return true;
@@ -1488,49 +1495,18 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
   }
 
   gLmModbusWrites = 0;
-  /* Sin feed durante issue+armado: el tick CAN retrasaba el soplo hasta casi home. */
-  gMuteFeedPoll = true;
-  if (!lmguideIssueMove(0, LM_PROFILE_TRAVEL)) {
-    gMuteFeedPoll = false;
+  if (useBlower) lmguideSetMoveTriggerHook(releaseBlowerOnTrigger);
+  gLmReleaseHomeTriggerPending = true;
+  const bool issued = lmguideIssueMove(0, LM_PROFILE_TRAVEL);
+  gLmReleaseHomeTriggerPending = false;
+  lmguideSetMoveTriggerHook(nullptr);
+  if (!issued) {
+    blowerOff();
+    if (gLmAbortRequested || safetyIsActive()) (void)lmguideStop();
     return false;
   }
 
   uint32_t t0 = millis();
-  bool blowerStarted = false;
-
-  while ((uint32_t)(millis() - t0) < blowerDelayMs) {
-    if (gLmAbortRequested || safetyIsActive()) {
-      gMuteFeedPoll = false;
-      blowerOff();
-      (void)lmguideStop();
-      return false;
-    }
-    uint16_t dwoEarly = 0;
-    if (modbusReadReg16(ASDA_REG_P0_046, &dwoEarly) &&
-        (dwoEarly & ASDA_DO_BIT_ZSPD) != 0) {
-      int32_t posEarly = 0;
-      if (modbusReadReg32(ASDA_REG_P5_016, &posEarly) &&
-          lmPositionWithinTol(posEarly, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
-        gMuteFeedPoll = false;
-        gRt.lmguideHomed = true;
-        gRt.lmguideServoOn = true;
-        return true;
-      }
-    }
-    pollSerial();
-    delay(1);
-  }
-
-  if (useBlower) {
-    blowerHoldOn();
-    blowerStarted = true;
-  }
-  gMuteFeedPoll = false;
-  if (gDeferredSerialPending && strstr(gDeferredSerialLine, "\"op\":\"feed_stage\"")) {
-    gDeferredSerialPending = false;
-    handleSerialLine(gDeferredSerialLine);
-  }
-
   while ((uint32_t)(millis() - t0) < PARAM_LM_RELEASE_HOME_TIMEOUT_MS) {
     pollSerial();
     canRxService();
@@ -1554,7 +1530,7 @@ static bool releasePartHomeWithBlower(uint32_t blowerDelayMs, uint32_t blowerMs)
           lmPositionWithinTol(pos, 0, PARAM_LM_MOVE_TOLERANCE_MM)) {
         gRt.lmguideHomed = true;
         gRt.lmguideServoOn = true;
-        if (blowerStarted) blowerOff();
+        blowerOff();
         return true;
       }
     }
@@ -2032,7 +2008,6 @@ static void handleSerialLine(char* line) {
       req.laserTimeoutMs = 3000u;
     } else if (strstr(line, "\"mode\":\"laser\"")) {
       req.ignoreMaterial = true;
-      req.laserTimeoutMs = 10000u;
     }
     if (strstr(line, "\"ignore_material\":true") || strstr(line, "\"ignore_material\": true")) {
       req.ignoreMaterial = true;
@@ -2241,14 +2216,6 @@ static void pollSerialDispatchLine(char* line) {
   // REVERTIR: aceptar feed_stage anidado solo con
   // gSerialPollDepth == 2 && gReleasePartBusy (no durante lmguide_move).
   if (gSerialPollDepth > 1 && strstr(line, "\"op\":\"feed_stage\"")) {
-    if (gMuteFeedPoll) {
-      if (!gDeferredSerialPending) {
-        strncpy(gDeferredSerialLine, line, sizeof(gDeferredSerialLine) - 1);
-        gDeferredSerialLine[sizeof(gDeferredSerialLine) - 1] = '\0';
-        gDeferredSerialPending = true;
-      }
-      return;
-    }
     if (!gFeedStageBusy) handleSerialLine(line);
     return;
   }
@@ -2314,8 +2281,7 @@ static void pollSerial() {
     }
   }
   // REVERTIR: en profundidad 2, tick del feed solo si gReleasePartBusy.
-  if (!gMuteFeedPoll && !gInFeedTick &&
-      (gSerialPollDepth == 1 || gSerialPollDepth == 2)) {
+  if (!gInFeedTick && (gSerialPollDepth == 1 || gSerialPollDepth == 2)) {
     feedStageServiceAsync();
   }
 

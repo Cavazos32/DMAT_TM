@@ -1,0 +1,68 @@
+16/12/26 08:20:07.626 | Parámetro | Longitud 575→230 mm
+16/12/26 08:20:10.142 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+16/12/26 08:20:10.220 | R001 / L001 | Iniciar lote
+16/12/26 08:20:33.481 | ======== LOTE 1 | Completado ========
+16/12/26 09:28:35.682 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+16/12/26 09:29:05.018 | Reset
+16/12/26 09:29:07.835 | Confirmar sensores apagados
+16/12/26 09:29:22.688 | Reintentar sensores
+16/12/26 09:29:25.989 | Confirmar sensores apagados
+16/12/26 09:29:28.786 | Detener purga
+16/12/26 09:29:42.465 | Confirmar sensores apagados
+16/12/26 09:29:49.887 | Detener purga
+16/12/26 09:30:02.939 | mute_buzzer
+16/12/26 09:30:05.394 | Confirmar sensores apagados
+16/12/26 09:30:23.233 | ERROR: E038 Motion: Fallo durante la alimentación.
+16/12/26 09:30:41.208 | Reset
+16/12/26 09:30:46.261 | Confirmar sensores apagados
+16/12/26 09:33:21.085 | Parámetro | Batch depósito 50→1
+16/12/26 09:33:26.421 | Parámetro | Cantidad 10→8
+16/12/26 09:33:29.387 | Parámetro | Longitud 575→230 mm
+16/12/26 09:33:45.118 | ======== LOTE 1 | Cantidad: 8 | Lados: LR ========
+16/12/26 09:33:45.185 | R001 / L001 | Iniciar lote
+16/12/26 09:34:06.418 | ======== LOTE 1 | Completado ========
+16/12/26 09:34:33.012 | Parámetro | Cantidad 8→10
+16/12/26 09:34:35.083 | ======== LOTE 2 | Cantidad: 10 | Lados: LR ========
+16/12/26 09:34:35.108 | R001 / L001 | Iniciar lote
+16/12/26 09:36:21.215 | R003 | Liberar piezas
+16/12/26 09:38:49.296 | R003 | Continuar liberación
+16/12/26 09:39:02.801 | R004 | Inspección material
+16/12/26 09:39:05.655 | R004 | Continuar material
+16/12/26 09:39:10.532 | R004 | Parámetro | Lados feed LR→R
+16/12/26 09:39:19.686 | R004 | Reanudar
+16/12/26 09:40:14.427 | R006 | charola_vacia
+16/12/26 09:40:24.687 | ======== LOTE 2 | Completado ========
+16/12/26 09:52:59.050 | Parámetro | LM pos mm 440.015→1299.99
+16/12/26 10:16:32.601 | Parámetro | Longitud 575→230 mm
+16/12/26 10:16:54.303 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+16/12/26 10:16:54.362 | R001 / L001 | Iniciar lote
+16/12/26 10:17:26.372 | R005 / L005 | charola_vacia
+16/12/26 10:17:30.933 | ======== LOTE 1 | Completado ========
+16/12/26 10:18:06.388 | ======== LOTE 2 | Cantidad: 10 | Lados: LR ========
+16/12/26 10:18:06.464 | R001 / L001 | Iniciar lote
+16/12/26 10:18:46.802 | L002 | Liberar piezas
+16/12/26 10:18:54.559 | L002 | Continuar liberación
+16/12/26 10:19:08.265 | L003 | Inspección material
+16/12/26 10:19:12.026 | L003 | Continuar material
+16/12/26 10:19:17.146 | L003 | Parámetro | Lados feed LR→L
+16/12/26 10:19:24.087 | L003 | Reanudar
+16/12/26 10:19:40.670 | ERROR: E038 Motion: Fallo durante la alimentación.
+16/12/26 10:19:56.294 | L005 | Reset
+16/12/26 10:20:02.705 | L005 | Confirmar sensores apagados
+16/12/26 10:20:10.035 | L005 | Reanudar
+16/12/26 10:20:22.716 | L006 | charola_vacia
+16/12/26 10:20:41.060 | ERROR: E038 Motion: Fallo durante la alimentación.
+16/12/26 10:21:10.082 | L009 | Reset
+16/12/26 10:21:15.132 | L009 | Confirmar sensores apagados
+16/12/26 10:21:43.719 | L009 | Reanudar
+16/12/26 10:21:49.591 | ======== LOTE 2 | Completado ========
+16/12/26 10:24:21.734 | Parámetro | Lados feed L→LR
+16/12/26 10:24:41.332 | ======== LOTE 3 | Cantidad: 10 | Lados: LR ========
+16/12/26 10:24:41.403 | R001 / L001 | Iniciar lote
+16/12/26 10:25:15.461 | R005 / L005 | charola_vacia
+16/12/26 10:25:38.041 | L005 | Liberar piezas
+16/12/26 10:25:46.492 | L005 | Continuar liberación
+16/12/26 10:25:54.305 | L006 | Inspección material
+16/12/26 10:25:56.628 | L006 | Continuar material
+16/12/26 10:27:08.313 | L006 | purga
+16/12/26 10:38:43.011 | L006 | parametros

@@ -162,6 +162,7 @@ def _clamp_laser_debounce_ms(value, default: int = FEED_LASER_DEBOUNCE_MS_DEFAUL
 _serial_lock = threading.Lock()
 _motion_write_lock = threading.Lock()
 _motion_serial = None
+_MOTION_RX_CARRY = bytearray()
 _MOTION_NEED_REOPEN = False
 _MOTION_LAST_SEND_REASON = ""
 _LAST_MODULE_LINK_DIAG: dict = {"module": "", "diag": "", "detail": ""}
@@ -245,7 +246,9 @@ _MATERIAL_REC = {
     "hold_grippers": False,
     "healthy_already_credited": False,
     "classifiable": "",
+    "pending_sides": "",
 }
+_MATERIAL_CODES = frozenset({"E053", "E054", "E055"})
 _LOT = {
     "active": False,
     "tray_wait": False,
@@ -1696,6 +1699,42 @@ def _mm_to_puu(mm, tune=None) -> int:
     return int(round(LMGUIDE_PUU_SIGN * snapped * _lm_steps_per_mm(tune)))
 
 
+def _puu_to_mm(puu, tune=None) -> float:
+    steps = _lm_steps_per_mm(tune)
+    if steps == 0:
+        return 0.0
+    return _snap_lm_mm(float(puu) / (float(LMGUIDE_PUU_SIGN) * steps))
+
+
+def _lm_note_mm(mm) -> None:
+    _LM_POS["mm"] = abs(_snap_lm_mm(mm))
+    _LM_POS["valid"] = True
+
+
+def _lm_note_move_reply(msg: dict | None) -> None:
+    if not isinstance(msg, dict) or msg.get("ok") is not True:
+        return
+    raw = msg.get("actual_puu")
+    if raw is None:
+        raw = msg.get("puu")
+    try:
+        puu = int(raw)
+    except (TypeError, ValueError):
+        if msg.get("lm_homed") is True:
+            _lm_note_mm(0.0)
+        return
+    _lm_note_mm(_puu_to_mm(puu))
+
+
+def _lm_pos_mm() -> float | None:
+    if not _LM_POS.get("valid"):
+        return None
+    try:
+        return float(_LM_POS.get("mm"))
+    except (TypeError, ValueError):
+        return None
+
+
 def _mm_to_puu_scaled(mm, steps_per_mm: float) -> int:
     snapped = _snap_lm_mm(mm)
     return int(round(LMGUIDE_PUU_SIGN * snapped * float(steps_per_mm)))
@@ -1712,6 +1751,7 @@ _LM_CUT_CONFIRM = {
     "target_puu": None,
     "actual_puu": None,
 }
+_LM_POS = {"valid": False, "mm": 0.0}
 _CUT_PIECE = {
     "ready": False,
     "sides": "",
@@ -2850,8 +2890,8 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
 _MOTION_FEED_TIMEOUT_S = 5.0
 _MOTION_FEED_OVERLAP_TIMEOUT_S = 5.0
 _MOTION_LM_MOVE_TIMEOUT_S = 4.0
-_MOTION_RELEASE_PART_TIMEOUT_S = 6.0
-_MS_BLOWER_DELAY = 200  # rules §4.8 / §6.7: retardo tras inicio de regreso a home
+_MOTION_RELEASE_PART_TIMEOUT_S = 16.0
+_MS_BLOWER_DELAY = 0
 _MOTION_STATUS_TIMEOUT_S = 3.0
 _MOTION_SIMPLE_CMD_TIMEOUT_S = 3.0
 _PLC_CONFIRM_TIMEOUT_S = 4.0
@@ -2970,6 +3010,10 @@ def _serial_port(which: str) -> str:
     return matched or port
 
 
+def _motion_rx_carry_clear() -> None:
+    del _MOTION_RX_CARRY[:]
+
+
 def _close_motion_serial() -> None:
     global _motion_serial, _MOTION_NEED_REOPEN
     with _serial_lock:
@@ -2980,6 +3024,7 @@ def _close_motion_serial() -> None:
                 pass
             _motion_serial = None
         _MOTION_NEED_REOPEN = True
+        _motion_rx_carry_clear()
     _MOTION_CFG["ok"] = False
     _MOTION_CFG["tune_fp"] = ""
     _MOTION_CFG["data_fp"] = ""
@@ -3041,6 +3086,7 @@ def _open_motion_serial_unlocked(port: str):
     global _motion_serial
     last_exc: Exception | None = None
     baud = int(os.environ.get("MOTION_SERIAL_BAUD", "115200"))
+    _motion_rx_carry_clear()
     for attempt in range(5):
         _invalidate_serial_handle(_motion_serial)
         _motion_serial = None
@@ -3604,6 +3650,8 @@ def _save_serial_cfg(
 
 def _serial_rx_flush(ser) -> None:
     """Descarta datos ya en cola RX (boot/status al conectar) para no mezclar con la respuesta al comando."""
+    if ser is _motion_serial:
+        _motion_rx_carry_clear()
     try:
         ser.reset_input_buffer()
     except Exception:
@@ -3657,6 +3705,7 @@ def _read_lines_until_op(
     on_line=None,
     expect_move_id: int | None = None,
     expect_puu: int | None = None,
+    carry: bytearray | None = None,
 ) -> list[str]:
     """Lee líneas completas hasta la respuesta pedida, conservando las intermedias.
 
@@ -3668,7 +3717,7 @@ def _read_lines_until_op(
     out: list[str] = []
     seen: set[str] = set()
     injected = False
-    carry = bytearray()
+    carry = carry if isinstance(carry, bytearray) else bytearray()
     deadline = time.time() + max(0.05, budget_s)
     abort_drain_until = 0.0
 
@@ -3693,12 +3742,12 @@ def _read_lines_until_op(
         return want_op in seen
 
     while time.time() < deadline and len(out) < max_lines:
-        if _cycle_should_abort():
+        if _serial_wait_abort():
             if abort_drain_until <= 0.0:
                 abort_drain_until = time.time() + 0.4
             if time.time() >= abort_drain_until:
                 break
-        if inject is not None and not injected and not _cycle_should_abort():
+        if inject is not None and not injected and not _serial_wait_abort():
             with _motion_write_lock:
                 extra = inject()
                 if extra is not None:
@@ -4938,6 +4987,7 @@ def _material_rec_reset() -> None:
     _MATERIAL_REC["hold_grippers"] = False
     _MATERIAL_REC["healthy_already_credited"] = False
     _MATERIAL_REC["classifiable"] = ""
+    _MATERIAL_REC["pending_sides"] = ""
 
 
 def _material_side_label(side: str) -> str:
@@ -5013,17 +5063,8 @@ def _material_clear_sensor_events(side: str) -> None:
 
 
 def _material_in_pull_phase() -> bool:
-    """True tras agarre / durante dimensionamiento-Pull hasta depósito."""
-    if _gripper_holding():
-        return True
-    step_id = str(_MACHINE_STATE.get("ciclo_paso_id") or "").strip()
-    if step_id in ("4", "5", "6", "7"):
-        return True
-    try:
-        idx = int(_MACHINE_STATE.get("ciclo_paso_indice") or 0)
-    except (TypeError, ValueError):
-        idx = 0
-    return idx >= 3
+    """True solo si las pinzas ya sujetan la pieza."""
+    return bool(_gripper_holding())
 
 
 def _material_block_next_feed(*, keep_side: str = "") -> None:
@@ -5206,6 +5247,9 @@ def _material_apply_inspect_credit(mode: str, side: str = "") -> tuple[bool, str
 
 def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> None:
     """Entra al modal de recuperación material (tras diferir o de inmediato)."""
+    existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+    if existing and not _material_error_code(existing):
+        return
     rec = _recovery_get()
     side = str(rec.get("side") or "R")
     code = str(rec.get("code") or _material_code_for_side(side))
@@ -5284,36 +5328,57 @@ def _material_enter_ui(*, step: str, healthy_completed: bool | None = None) -> N
         _material_request_park()
 
 
+def _material_lm_hold_beyond_park() -> bool:
+    """True si el eje ya está más allá de park, o no hay posición válida."""
+    mm = _lm_pos_mm()
+    if mm is None:
+        return True
+    return mm > float(PURGE_PARK_MM)
+
+
 def _material_park_run() -> None:
-    """Paso 1 material: LM Guide a park (zona accesible)."""
+    """Paso 1 material: park solo si el eje no está más allá de park."""
     rec = _recovery_get()
-    if not (rec.get("active") and rec.get("kind") == "material"):
-        return
-    if str(rec.get("step") or "") not in ("error", "liberar", ""):
-        return
-    _recovery_set(busy=True)
-    _set_machine_ui(
-        estado_label="Recuperación",
-        mensaje="Llevando el eje a park…",
-    )
-    ok = _routine_move_lm_mm(PURGE_PARK_MM)
-    if _ROUTINE["stop"].is_set() or not ok:
-        _recovery_set(busy=False, lm_at_park=False)
-        _recovery_set_guide(
-            _material_guide_liberar(str(rec.get("side") or ""))
-            + " No se confirmó park. Usa Liberar o reintenta."
+    try:
+        if not (rec.get("active") and rec.get("kind") == "material"):
+            return
+        if str(rec.get("step") or "") not in ("error", "liberar", ""):
+            return
+        if _material_lm_hold_beyond_park():
+            _recovery_set(busy=False)
+            _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
+            _set_machine_ui(
+                estado_label="Recuperación",
+                mensaje=_recovery_banner_hint(),
+            )
+            return
+        _recovery_set(busy=True)
+        _set_machine_ui(
+            estado_label="Recuperación",
+            mensaje="Llevando el eje a park…",
         )
+        ok = _routine_move_lm_mm(PURGE_PARK_MM)
+        if _ROUTINE["stop"].is_set() or not ok:
+            _recovery_set(busy=False, lm_at_park=False)
+            _recovery_set_guide(
+                _material_guide_liberar(str(rec.get("side") or ""))
+                + " No se confirmó park. Usa Liberar o reintenta."
+            )
+            _set_machine_ui(
+                estado_label="Recuperación",
+                mensaje="No se confirmó park. Usa Liberar o reintenta.",
+            )
+            return
+        _recovery_set(busy=False, lm_at_park=True)
+        _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
         _set_machine_ui(
             estado_label="Recuperación",
             mensaje=_recovery_banner_hint(),
         )
-        return
-    _recovery_set(busy=False, lm_at_park=True)
-    _recovery_set_guide(_material_guide_liberar(str(rec.get("side") or "")))
-    _set_machine_ui(
-        estado_label="Recuperación",
-        mensaje=_recovery_banner_hint(),
-    )
+    finally:
+        cur = _recovery_get()
+        if cur.get("active") and cur.get("busy") and not cur.get("lm_at_park"):
+            _recovery_set(busy=False)
 
 
 def _material_request_park() -> None:
@@ -5325,26 +5390,43 @@ def _material_request_park() -> None:
         return
     if str(rec.get("step") or "") not in ("error", "liberar", ""):
         return
+    if _material_lm_hold_beyond_park():
+        return
+    _recovery_set(busy=True)
+    stop_epoch = int(_CYCLE_CTRL.get("stop_epoch") or 0)
 
     def _try_start() -> None:
         cur = _recovery_get()
-        if cur.get("lm_at_park"):
+        if cur.get("lm_at_park") or _material_lm_hold_beyond_park():
+            _recovery_set(busy=False)
             return
         if not (cur.get("active") and cur.get("kind") == "material"):
+            _recovery_set(busy=False)
             return
         if str(cur.get("step") or "") not in ("error", "liberar", ""):
+            _recovery_set(busy=False)
             return
-        if cur.get("busy"):
+        if _cycle_should_stop() or int(_CYCLE_CTRL.get("stop_epoch") or 0) != stop_epoch:
+            _recovery_set(busy=False)
             return
         if _motion_owner_busy():
             return
-        _start_routine(_material_park_run)
+        ok, err = _start_routine(_material_park_run)
+        if not ok:
+            _recovery_set(busy=False)
+            if err:
+                _recovery_set_guide(
+                    _material_guide_liberar(str(cur.get("side") or "")) + " " + err
+                )
 
     if _cycle_thread_alive() or (
         _ROUTINE.get("thread") is not None and _ROUTINE["thread"].is_alive()
     ):
         def _wait_then_park() -> None:
             for _ in range(300):
+                if _cycle_should_stop() or int(_CYCLE_CTRL.get("stop_epoch") or 0) != stop_epoch:
+                    _recovery_set(busy=False)
+                    return
                 if not _cycle_thread_alive():
                     th = _ROUTINE.get("thread")
                     if th is None or not th.is_alive():
@@ -5380,7 +5462,10 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
             origin_s = "overlap"
 
     _material_clear_sensor_events(side_m)
-    _side_mark_material_down(side_m)
+    if origin_s != "overlap":
+        _side_mark_material_down(side_m)
+    else:
+        _MATERIAL_REC["pending_sides"] = side_m
     healthy = ""
     if side_m == "R" and _SIDE_READY.get("L"):
         healthy = "L"
@@ -5389,7 +5474,7 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
 
     code = _material_code_for_side(side_m)
     msg = error_codes.format_message(code)
-    if healthy and _LOT.get("active"):
+    if origin_s != "overlap" and healthy and _LOT.get("active"):
         _LOT["cycle_sides"] = healthy
     _material_block_next_feed(keep_side=healthy)
     if _prefeeder_required():
@@ -5533,11 +5618,35 @@ def _material_finish_at_deposit() -> None:
     _material_enter_ui(step="auto", healthy_completed=True)
 
 
+def _material_commit_sides() -> None:
+    """Aplica restricciones de material tras acreditar la pieza actual."""
+    side = str(_MATERIAL_REC.get("pending_sides") or "").strip().upper()
+    if not side:
+        rec = _recovery_get()
+        if rec.get("kind") == "material" and rec.get("origin") == "overlap":
+            side = str(rec.get("side") or "").strip().upper()
+    if side not in ("R", "L", "RL"):
+        return
+    _side_mark_material_down(side)
+    healthy = ""
+    if side == "R" and _SIDE_READY.get("L"):
+        healthy = "L"
+    elif side == "L" and _SIDE_READY.get("R"):
+        healthy = "R"
+    if healthy and _LOT.get("active"):
+        _LOT["cycle_sides"] = healthy
+    _MATERIAL_REC["pending_sides"] = ""
+
+
 def _material_after_overlap_piece() -> None:
     """Tras acreditar/cerrar pieza N con fallo material en solape N+1."""
+    existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+    if existing and not _material_error_code(existing):
+        return
     rec = _recovery_get()
     if rec.get("kind") != "material" or not rec.get("active"):
         return
+    _material_commit_sides()
     _MATERIAL_REC["defer_finish"] = False
     _MATERIAL_REC["hold_grippers"] = False
     _MATERIAL_REC["healthy_already_credited"] = True
@@ -5560,6 +5669,10 @@ def _recovery_lasers_clear_now() -> bool:
     return True
 
 
+def _material_error_code(code: str) -> bool:
+    return str(code or "").strip().upper() in _MATERIAL_CODES
+
+
 def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None) -> None:
     """Un solo evento al entrar en error; el primer código queda congelado hasta Reset."""
     with _STATE_LOCK:
@@ -5567,9 +5680,14 @@ def _enter_machine_error(primary: str, msg: str, *, en_curso: bool | None = None
         existing_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
         existing_msg = str(_MACHINE_STATE.get("mensaje") or "")
         had_code = bool(existing_code)
+        promote = (
+            had_code
+            and _material_error_code(existing_code)
+            and not _material_error_code(primary)
+        )
         if en_curso is None:
             en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
-        if in_error or had_code:
+        if (in_error or had_code) and not promote:
             _RESET_SECONDARY_FAULTS.update(error_codes.codes_from_text(msg) or [primary])
             need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
             if not in_error:
@@ -6590,14 +6708,16 @@ def _send_motion_serial(
                     on_line=on_line if index == len(lines) - 1 else None,
                     expect_move_id=expect_move_id,
                     expect_puu=expect_puu,
+                    carry=_MOTION_RX_CARRY,
                 )
                 replies.extend(got)
                 if expected_op == "status" and _status_module(got) != "motion":
                     _MOTION_NEED_REOPEN = True
                     _invalidate_serial_handle(_motion_serial)
                     _motion_serial = None
+                    _motion_rx_carry_clear()
             else:
-                reply = _read_serial_line(ser, wait_s)
+                reply = _read_serial_line(ser, wait_s, _MOTION_RX_CARRY)
                 if reply:
                     replies.append(reply)
                     if trace_motion:
@@ -6609,11 +6729,14 @@ def _send_motion_serial(
             pass
         _motion_serial = None
         _MOTION_NEED_REOPEN = True
+        _motion_rx_carry_clear()
         _MOTION_LAST_SEND_REASON = str(exc)
+        _motion_keep_async_lines(replies)
         return {"sent": False, "reason": str(exc), "replies": replies}
     finally:
         if _serial_lock.locked():
             _serial_lock.release()
+    _motion_keep_async_lines(replies)
     return {"sent": True, "reason": "", "replies": replies}
 
 
@@ -6658,12 +6781,11 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
                 ser.flush()
             _push_event(f"[Motion] {line}")
         deadline = time.time() + max(0.05, float(peek_s))
-        carry = bytearray()
         while time.time() < deadline:
             rem = deadline - time.time()
             if rem <= 0:
                 break
-            line = _read_serial_line(ser, min(0.05, rem), carry)
+            line = _read_serial_line(ser, min(0.05, rem), _MOTION_RX_CARRY)
             if not line:
                 time.sleep(0.01)
                 continue
@@ -6681,10 +6803,13 @@ def _send_motion_fire(lines, peek_s: float = 0.25, on_line=None, *, nonblocking:
             pass
         _motion_serial = None
         _MOTION_NEED_REOPEN = True
+        _motion_rx_carry_clear()
+        _motion_keep_async_lines(replies)
         return {"sent": False, "reason": str(exc), "replies": replies}
     finally:
         if _serial_lock.locked():
             _serial_lock.release()
+    _motion_keep_async_lines(replies)
     return {"sent": True, "reason": "", "replies": replies}
 
 
@@ -8054,6 +8179,23 @@ def _cycle_should_abort() -> bool:
     return False
 
 
+def _serial_wait_abort() -> bool:
+    """Aborto de espera serial: Detener, error nuevo o ciclo. Park autorizado no corta a 400 ms."""
+    if _cycle_should_stop():
+        return True
+    routine = _ROUTINE.get("thread")
+    in_routine = routine is threading.current_thread()
+    if in_routine and _ROUTINE["stop"].is_set():
+        return True
+    rec = _recovery_get()
+    if in_routine and rec.get("active") and rec.get("kind") == "material":
+        code = str(_MACHINE_STATE.get("ciclo_error") or "").strip().upper()
+        if code and code not in _MATERIAL_CODES:
+            return True
+        return False
+    return _cycle_should_abort()
+
+
 def _cycle_motion_halt_for_error() -> None:
     """Para Motion y blower. No toca pinzas: si hay pieza sujeta, se retiene."""
     if _serial_port("motion"):
@@ -8224,9 +8366,46 @@ def _lmguide_alarm_reset_now() -> tuple[bool, str]:
     return True, ""
 
 
+def _sent_lm_alarm_msg(sent: dict, op: str) -> dict | None:
+    """Respuesta LM con alarma de drive, si el reply real la reporta."""
+    if op not in ("lmguide_move", "lmguide_home", "release_part"):
+        return None
+    if not sent.get("sent"):
+        return None
+    for raw in reversed(sent.get("replies") or []):
+        try:
+            msg = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(msg, dict) or msg.get("op") != op:
+            continue
+        if op == "lmguide_move":
+            payload = sent.get("last_payload") or {}
+            if payload.get("move_id") is not None:
+                try:
+                    want_puu = (
+                        int(payload.get("puu"))
+                        if payload.get("puu") is not None
+                        else None
+                    )
+                except (TypeError, ValueError):
+                    want_puu = None
+                if not _lm_reply_matches(msg, int(payload.get("move_id")), want_puu):
+                    continue
+        if _lm_alarm_from_msg(msg):
+            return msg
+    return None
+
+
 def _serial_reply_ok(sent: dict, op: str, fallback: str) -> bool:
     """True si hubo envío y la última respuesta JSON con ese op tiene ok (por defecto True)."""
     if _cycle_error_active():
+        existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        if _material_error_code(existing) and _sent_lm_alarm_msg(sent, op):
+            alarm = _lm_alarm_from_msg(_sent_lm_alarm_msg(sent, op))
+            if alarm:
+                _push_event(f"E047 LM Guide alarm ASDA=0x{alarm:04X}", "error")
+            _cycle_fail("E047")
         return False
     if not sent.get("sent"):
         if sent.get("busy"):
@@ -8264,6 +8443,10 @@ def _serial_reply_ok(sent: dict, op: str, fallback: str) -> bool:
                 else:
                     _cycle_fail(fallback)
                 return False
+            if op == "lmguide_move":
+                _lm_note_move_reply(msg)
+            elif op == "release_part" and msg.get("lm_homed") is True:
+                _lm_note_mm(0.0)
             return True
     if _cycle_should_abort():
         return False
@@ -8367,9 +8550,21 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
         in_error = _MACHINE_STATE.get("estado") == "error"
         existing_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
         had_code = bool(existing_code)
+        promote = (
+            had_code
+            and _material_error_code(existing_code)
+            and not _material_error_code(code)
+        )
+        rec_now = _MACHINE_STATE.get("recovery") or {}
+        keep_material = bool(
+            promote
+            and str(code).strip().upper() == "E047"
+            and rec_now.get("active")
+            and rec_now.get("kind") == "material"
+        )
         was_en_curso = bool(_MACHINE_STATE.get("ciclo_en_curso"))
-        need_recovery = not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
-        if had_code:
+        need_recovery = not bool(rec_now.get("active"))
+        if had_code and not promote:
             _RESET_SECONDARY_FAULTS.update(error_codes.codes_from_text(msg) or [code])
             if not in_error:
                 _MACHINE_STATE["estado"] = "error"
@@ -8377,6 +8572,9 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
                 _MACHINE_STATE["ciclo_en_curso"] = True
             keep_existing = existing_code
         else:
+            if promote:
+                had_code = False
+                need_recovery = True
             _RESET_SECONDARY_FAULTS.clear()
             keep_lot = bool(_LOT.get("active") or _LOT.get("tray_wait") or was_en_curso)
             freeze_s = None
@@ -8402,11 +8600,14 @@ def _cycle_fail(code: str, *, mensaje: str | None = None, **fmt) -> None:
                 fixed = msg
             _recovery_begin(keep_existing or code, fixed)
         return
-    if not in_error:
+    if not in_error or promote:
         _push_event(msg, "error")
     _cadence_mark_interrupted()
     _feed_prime_clear()
-    _recovery_begin(code, msg)
+    if keep_material:
+        _recovery_set(code=str(code).strip().upper(), mensaje=msg)
+    else:
+        _recovery_begin(code, msg)
     if _MACHINE_STATE.get("ciclo_en_curso") or _cycle_thread_alive():
         try:
             _prod_log_error(code, msg)
@@ -8749,8 +8950,22 @@ def _read_feed_stage(sent: dict):
     return found, ok, error_name, feed, warn_name
 
 
-# Fallos de feed que a menudo son tubo terminado; no reportar E038/E033/E034
-# si el sensor o el warn de material ya indican falta de material.
+# Fallos de feed compatibles con tubo terminado. No incluye seguridad,
+# servo, encoder, drive ni ausencia de respuesta.
+_FEED_ERR_HARD = frozenset(
+    {
+        "safety",
+        "feeder_not_ready",
+        "busy",
+        "no_target",
+        "encoder_tolerance_r",
+        "encoder_tolerance_l",
+        "comp_move",
+        "feed_no_reply",
+        "feeder_servo",
+        "lmguide_alarm",
+    }
+)
 _FEED_ERR_MAYBE_MATERIAL = frozenset(
     {
         "stopped",
@@ -8758,12 +8973,39 @@ _FEED_ERR_MAYBE_MATERIAL = frozenset(
         "laser_lost_l",
         "laser_timeout_r",
         "laser_timeout_l",
-        "feed_no_reply",
         "feed_overlap_timeout",
         "unknown",
         "laser_both_sides",
     }
 )
+
+
+def _feed_hard_error(error_name: str) -> bool:
+    return (error_name or "").strip().lower() in _FEED_ERR_HARD
+
+
+def _feed_material_side(
+    error_name: str,
+    *,
+    warn: str = "",
+    feed: dict | None = None,
+    sides: str = "LR",
+    allow_sensors: bool = True,
+) -> str:
+    """Lado material solo si el error es compatible y hay evidencia de firmware o sensor."""
+    err = (error_name or "").strip().lower()
+    if _feed_hard_error(err):
+        return ""
+    mat_side = (
+        _material_side_from_feed_error(warn)
+        or _material_side_from_feed_error(err)
+        or _feed_stage_material_side(feed, sides)
+    )
+    if mat_side:
+        return _material_filter_enabled_side(mat_side) or mat_side
+    if allow_sensors and err in _FEED_ERR_MAYBE_MATERIAL:
+        return _material_side_guess_from_sensors()
+    return ""
 
 
 def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = None) -> None:
@@ -8775,13 +9017,15 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
     if err == "ok":
         err = "unknown"
     warn_key = (warn or "").strip().lower()
-    mat_side = (
-        _material_side_from_feed_error(warn_key)
-        or _material_side_from_feed_error(err)
-        or _feed_stage_material_side(feed, "LR")
-    )
-    if not mat_side and err in _FEED_ERR_MAYBE_MATERIAL:
-        mat_side = _material_side_guess_from_sensors()
+    rec = _recovery_get()
+    if _feed_hard_error(err):
+        code = error_codes.feed_stage_code(err)
+        if code == "E038":
+            _cycle_fail("E038", detail=err)
+        else:
+            _cycle_fail(code)
+        return
+    mat_side = _feed_material_side(err, warn=warn_key, feed=feed, sides="LR")
     if mat_side:
         origin = (
             "overlap"
@@ -8790,8 +9034,11 @@ def _fail_feed_stage(error_name: str, *, warn: str = "", feed: dict | None = Non
         )
         _material_fail(mat_side, origin=origin)
         return
-    rec = _recovery_get()
-    if err in _FEED_ERR_MAYBE_MATERIAL and rec.get("kind") == "material" and rec.get("active"):
+    if (
+        rec.get("kind") == "material"
+        and rec.get("active")
+        and _material_side_from_feed_error(err)
+    ):
         return
     if err in ("laser_lost_r", "laser_lost_l"):
         _cycle_fail(
@@ -9187,6 +9434,10 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 feed=feed,
             )
             return False
+        err_now = str(error_name or "").strip().lower()
+        if mat_side and _feed_hard_error(err_now):
+            _fail_feed_stage(err_now, warn=warn_name, feed=feed)
+            return False
         if mat_side:
             _material_fail(mat_side, origin="current")
             healthy = str(_recovery_get().get("healthy_side") or "")
@@ -9210,7 +9461,12 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
                 )
             ]
             if missing:
-                mat_miss = _material_side_guess_from_sensors()
+                mat_miss = _feed_material_side(
+                    "laser_both_sides",
+                    warn=warn_name,
+                    feed=feed,
+                    sides=sides,
+                )
                 if mat_miss:
                     _material_fail(mat_miss, origin="current")
                     return False
@@ -9248,9 +9504,14 @@ def _cycle_run_step(step_id: str, params: dict) -> bool:
         for side in _active_feed_sides(sides):
             block = live.get(side)
             if not isinstance(block, dict) or block.get("laser") is not True:
-                mat_miss = _material_side_guess_from_sensors(status)
-                if mat_miss:
+                mat_miss = _feed_material_side(
+                    "laser_lost_" + side.lower(),
+                    sides=sides,
+                )
+                if mat_miss and block.get("material") is False:
                     _material_fail(mat_miss, origin="current")
+                    if not _MATERIAL_REC.get("defer_finish"):
+                        _material_enter_ui(step="auto", healthy_completed=False)
                     return False
                 _cycle_fail(
                     "E038",
@@ -9701,6 +9962,7 @@ def _overlap_reset() -> None:
     _OVERLAP["t0"] = None
     _OVERLAP["feed_error"] = False
     _OVERLAP["feed_error_name"] = ""
+    _OVERLAP["feed_line"] = None
     _OVERLAP["feed_task_started"] = False
     _OVERLAP["sides"] = ""
     _OVERLAP["holder_ready"].clear()
@@ -9715,13 +9977,25 @@ def _overlap_apply_feed_error() -> None:
     if not _OVERLAP.get("feed_error"):
         return
     err = str(_OVERLAP.get("feed_error_name") or "").strip() or "feed_no_reply"
-    if _MACHINE_STATE.get("ciclo_error"):
+    existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+    if existing and not _material_error_code(existing):
+        return
+    if _feed_hard_error(err):
+        _fail_feed_stage(err)
         return
     mat_side = _material_side_from_feed_error(err)
     rec = _recovery_get()
-    if mat_side or (rec.get("kind") == "material" and rec.get("origin") == "overlap"):
-        if mat_side and not (rec.get("kind") == "material" and rec.get("active")):
+    if mat_side:
+        if not (rec.get("kind") == "material" and rec.get("active")):
             _material_fail(mat_side, origin="overlap")
+        _material_after_overlap_piece()
+        return
+    if (
+        rec.get("kind") == "material"
+        and rec.get("origin") == "overlap"
+        and rec.get("active")
+        and not err
+    ):
         _material_after_overlap_piece()
         return
     _fail_feed_stage(err)
@@ -9904,6 +10178,7 @@ def _overlap_arm(params: dict) -> bool:
     _OVERLAP["feed"] = None
     _OVERLAP["blower_mm"] = None
     _OVERLAP["feed_error"] = False
+    _OVERLAP["feed_line"] = None
     _OVERLAP["feed_task_started"] = False
     _OVERLAP["sides"] = _lot_predict_next_cycle_sides()
     _OVERLAP["holder_ready"].clear()
@@ -9946,18 +10221,10 @@ def _overlap_feed_hook():
 def _overlap_on_feed_line(msg: dict) -> None:
     if msg.get("op") in ("laser_log", "feed_diag"):
         _note_laser_logs([_compact(msg)])
-        _flush_laser_logs()
         return
     if msg.get("op") != "feed_stage" or _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
-    if not _overlap_accept_feed([_compact(msg)]):
-        return
-    _set_machine_ui(
-        mensaje=(
-            _cycle_piece_prefix()
-            + "Pasos 1 a 3 listos. Esperando ReleasePart para sincronizar."
-        ),
-    )
+    _OVERLAP["feed_line"] = _compact(msg)
 
 
 def _overlap_claim_feed_send(next_sides: str) -> bool:
@@ -10118,13 +10385,22 @@ def _overlap_accept_feed(replies) -> bool:
     if _cycle_should_stop() and not ok:
         return False
     next_sides = str(_OVERLAP.get("sides") or "") or _lot_predict_next_cycle_sides()
-    mat_side = _feed_stage_material_side(feed, next_sides)
-    if not mat_side and warn_name:
-        mat_side = _material_side_from_feed_error(warn_name)
-    if not mat_side:
-        mat_side = _material_side_from_feed_error(error_name)
-    if not mat_side and (not ok or error_name in _FEED_ERR_MAYBE_MATERIAL):
-        mat_side = _material_side_guess_from_sensors()
+    err_now = str(error_name or "").strip().lower()
+    if not ok and _feed_hard_error(err_now or "feed_no_reply"):
+        _OVERLAP["feed_error"] = True
+        _OVERLAP["feed_error_name"] = err_now or "feed_no_reply"
+        return False
+    mat_side = _feed_material_side(
+        err_now if not ok else "ok",
+        warn=warn_name,
+        feed=feed,
+        sides=next_sides,
+        allow_sensors=bool(not ok),
+    )
+    if not mat_side and ok:
+        mat_side = _feed_stage_material_side(feed, next_sides) or _material_side_from_feed_error(
+            warn_name
+        )
     if mat_side:
         err_mat = _material_side_from_feed_error(error_name)
         _OVERLAP["feed_error"] = True
@@ -10189,19 +10465,42 @@ def _motion_drain_replies(
         ser = _motion_serial
         if ser is None or not ser.is_open or getattr(ser, "port", None) != port:
             return []
-        return _read_lines_until_op(ser, want_op, budget_s, trace_prefix=None)
+        return _read_lines_until_op(
+            ser, want_op, budget_s, trace_prefix=None, carry=_MOTION_RX_CARRY
+        )
     finally:
         _serial_lock.release()
+
+
+def _motion_keep_async_lines(replies) -> None:
+    """Conserva feed_stage/laser_log si otra lectura (status) los sacó del COM."""
+    if not replies:
+        return
+    if _OVERLAP.get("on"):
+        _overlap_try_accept_from_replies(replies)
+        return
+    _note_laser_logs(replies)
 
 
 def _overlap_try_accept_from_replies(replies) -> None:
     if _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
         return
-    if not replies:
+    pending = _OVERLAP.get("feed_line")
+    if not replies and not pending:
         return
-    _note_laser_logs(replies)
-    if _replies_have_op(replies, "feed_stage"):
-        _overlap_accept_feed(replies)
+    _note_laser_logs(replies or [])
+    pending = _OVERLAP.pop("feed_line", None)
+    accept_from = list(replies or [])
+    if pending and pending not in accept_from:
+        accept_from.append(pending)
+    if _replies_have_op(accept_from, "feed_stage"):
+        if _overlap_accept_feed(accept_from) and _OVERLAP.get("feed_done"):
+            _set_machine_ui(
+                mensaje=(
+                    _cycle_piece_prefix()
+                    + "Pasos 1 a 3 listos. Esperando ReleasePart para sincronizar."
+                ),
+            )
     else:
         # Sin ack aún: encolar laser_log ya (no esperar feed_stage).
         _flush_laser_logs()
@@ -10214,8 +10513,12 @@ def _overlap_poll_feed(budget_s: float = 0.35) -> None:
     if not lines:
         return
     _note_laser_logs(lines)
-    if _replies_have_op(lines, "feed_stage"):
-        _overlap_accept_feed(lines)
+    pending = _OVERLAP.pop("feed_line", None)
+    accept_from = list(lines or [])
+    if pending and pending not in accept_from:
+        accept_from.append(pending)
+    if _replies_have_op(accept_from, "feed_stage"):
+        _overlap_accept_feed(accept_from)
     else:
         _flush_laser_logs()
 
@@ -10346,7 +10649,10 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
     deadline = time.time() + timeout_s
     blocking_after = time.time() + 0.75
     while time.time() < deadline:
-        if _cycle_should_abort():
+        if _cycle_should_stop():
+            return False
+        if _OVERLAP["feed_error"]:
+            _overlap_apply_feed_error()
             return False
         if _OVERLAP["feed_done"]:
             _prod_log_op(
@@ -10356,8 +10662,8 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
                 parallel=True,
             )
             return True
-        if _OVERLAP["feed_error"]:
-            _overlap_apply_feed_error()
+        existing = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        if _cycle_should_abort() and not _material_error_code(existing):
             return False
         _overlap_poll_feed(1.0)
         if not _OVERLAP["feed_done"] and not _OVERLAP["feed_sent"]:
@@ -10384,9 +10690,12 @@ def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -
     if _OVERLAP["feed_error"]:
         _overlap_apply_feed_error()
         return False
-    mat_miss = _material_side_guess_from_sensors()
+    mat_miss = _feed_material_side("feed_overlap_timeout")
     if mat_miss:
+        _OVERLAP["feed_error"] = True
+        _OVERLAP["feed_error_name"] = f"material_{mat_miss.lower()}"
         _material_fail(mat_miss, origin="overlap")
+        _overlap_apply_feed_error()
         return False
     _cycle_fail("E038", detail="feed_overlap_timeout")
     return False
@@ -10639,6 +10948,8 @@ def _run_one_piece(start_index: int, started_at: float | None = None) -> bool:
             + ("+".join(credited) if credited else "0")
             + f" → R{_LOT.get('pieces_r', 0)}/L{_LOT.get('pieces_l', 0)}."
         )
+    if _MATERIAL_REC.get("pending_sides") and not _MATERIAL_REC.get("defer_finish"):
+        _material_commit_sides()
     if _CADENCE_RECORDED and _LAST_PIECE_S > 0:
         tag = " (régimen)" if regime else (" (primera)" if fresh else "")
         _push_event(f"{name} termina en {_LAST_PIECE_S:.1f} s{tag}.")
@@ -10715,11 +11026,19 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             if _LOT["home_before"] and not _home_after_tray():
                 return
             if not _run_one_piece(index, started_at):
+                if (
+                    _OVERLAP.get("on")
+                    and _OVERLAP.get("feed_error")
+                    and not _cycle_should_stop()
+                ):
+                    _overlap_apply_feed_error()
                 return
             _mant_add_cycle()
             if not lot_mode:
                 if _cycle_worker_is_current(gen):
                     _finish_piece_idle("Ciclo completado.")
+                    if str(_MACHINE_STATE.get("rutina") or "") == "checklist":
+                        _ROUTINE["checklist_cut_ok"] = True
                 return
             if not _cycle_worker_is_current(gen) or _cycle_should_abort() or not _LOT["active"]:
                 return
@@ -10729,10 +11048,29 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             done = _LOT["cycles_done"]
             total = _LOT["cycles_total"]
             deposits = int(_LOT["deposits_per_tray"] or 0)
+            _cycle_latch_reset()
+            _lm_confirm_invalidate()
+            if not _overlap_wait_feed_done():
+                rec_wait = _recovery_get()
+                if (
+                    rec_wait.get("active")
+                    and rec_wait.get("kind") == "material"
+                    and not str(rec_wait.get("step") or "")
+                ):
+                    _material_after_overlap_piece()
+                return
+            rec_wait = _recovery_get()
+            if rec_wait.get("active") and rec_wait.get("kind") == "material" and rec_wait.get("origin") == "overlap":
+                _material_commit_sides()
             nxt = _lot_next_cycle_sides()
             if not nxt and not _lot_targets_met():
                 if (not _SIDE_READY.get("R")) and (not _SIDE_READY.get("L")):
                     _SIDE_READY["both_empty_lock"] = True
+                rec_end = _recovery_get()
+                if rec_end.get("active") and rec_end.get("kind") == "material":
+                    if not str(rec_end.get("step") or ""):
+                        _material_after_overlap_piece()
+                    return
                 _set_machine_ui(
                     estado="paused",
                     estado_label="Sin material",
@@ -10788,10 +11126,6 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
             if deposits and done % deposits == 0:
                 _feed_prime_prepare_after_segment()
                 _enter_tray_wait(deposits)
-                return
-            _cycle_latch_reset()
-            _lm_confirm_invalidate()
-            if not _overlap_wait_feed_done():
                 return
             if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                 return
@@ -10867,7 +11201,17 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     and _MACHINE_STATE.get("estado") == "running"
                     and not str(_MACHINE_STATE.get("ciclo_error") or "").strip()
                 )
-            if stuck_running and _cycle_worker_is_current(gen):
+            rec_end = _recovery_get()
+            if (
+                rec_end.get("active")
+                and rec_end.get("kind") == "material"
+                and not str(rec_end.get("step") or "")
+            ):
+                if rec_end.get("origin") == "overlap" or _MATERIAL_REC.get("defer_finish"):
+                    _material_after_overlap_piece()
+                else:
+                    _material_enter_ui(step="auto", healthy_completed=False)
+            elif stuck_running and _cycle_worker_is_current(gen):
                 _cycle_fail(
                     "E043",
                     mensaje="Ciclo detenido sin respuesta del Motion. Revisa COM o el firmware.",
@@ -10907,7 +11251,7 @@ def _cycle_start(
         return False, "La charola está llena. Vacía y confirma, o pulsa Detener."
     rec_block = _recovery_get()
     if rec_block.get("active") and rec_block.get("kind") == "material":
-        if str(rec_block.get("step") or "") not in ("listo", ""):
+        if str(rec_block.get("step") or "") != "listo":
             return False, "Termina la recuperación de material antes de Iniciar."
     if _WORK_ORDER_FETCHING:
         return False, "Espera a que termine la consulta de la orden."
@@ -11171,7 +11515,7 @@ def _cycle_resume(
     if (
         rec_now.get("active")
         and rec_now.get("kind") == "material"
-        and str(rec_now.get("step") or "") not in ("listo", "")
+        and str(rec_now.get("step") or "") != "listo"
     ):
         return False, "Termina la recuperación de material antes de Reanudar."
     if _MACHINE_STATE.get("post_error_purga") and not (
@@ -11528,6 +11872,20 @@ def _cycle_reset_error() -> tuple[bool, str]:
         return True, ""
     rec_now = _recovery_get()
     if rec_now.get("kind") == "material":
+        if str(code or "").strip().upper() == "E047":
+            ok_ar, err_ar = _lmguide_alarm_reset_now()
+            if not ok_ar:
+                return False, err_ar
+            side = str(rec_now.get("side") or "R")
+            mat_code = _material_code_for_side(side)
+            mat_msg = error_codes.format_message(mat_code)
+            _recovery_set(code=mat_code, mensaje=mat_msg)
+            rec_now = _recovery_get()
+            step_now = str(rec_now.get("step") or "")
+            _set_machine_ui(
+                ciclo_error=mat_code if step_now in ("error", "liberar") else "",
+                mensaje=mat_msg,
+            )
         step = str(rec_now.get("step") or "")
         if step in ("error", "liberar", "") and (
             _gripper_holding() or _MATERIAL_REC.get("hold_grippers")
@@ -11544,7 +11902,7 @@ def _cycle_reset_error() -> tuple[bool, str]:
             return True, "Sigue la recuperación de material."
         return False, "Usa las acciones del aviso de recuperación de material."
     if rec_now.get("kind") == "holgura":
-        ok_h, err_h = _checklist_holgura_sides_ok(_prefeeder_refresh_cache())
+        ok_h, err_h = _recovery_holgura_ok(_prefeeder_refresh_cache())
         if not ok_h:
             return False, err_h
     def _keep_lot() -> bool:
@@ -12108,7 +12466,17 @@ def _run_routine(fn, stop_epoch: int) -> None:
         _ROUTINE["from_lote"] = False
         _push_event(f"La rutina se detuvo: {exc}", "error")
         _set_routine_ui(rutina="", rutina_fase="", rutina_manos=False, mensaje="La rutina se detuvo.")
+        rec = _recovery_get()
+        if rec.get("active"):
+            _recovery_set_guide(
+                str(rec.get("guide") or "") + " La rutina se detuvo: " + str(exc)
+            )
     finally:
+        rec = _recovery_get()
+        if rec.get("active") and rec.get("busy"):
+            th = _ROUTINE.get("thread")
+            if th is None or th is threading.current_thread():
+                _recovery_set(busy=False)
         with _CYCLE_SPAWN_LOCK:
             if _ROUTINE["thread"] is threading.current_thread():
                 _ROUTINE["thread"] = None
@@ -12170,7 +12538,23 @@ def _motion_cmd_ok(sent: dict, op: str) -> bool:
                     want_puu = None
                 if not _lm_reply_matches(msg, int(payload.get("move_id")), want_puu):
                     continue
-        return bool(msg.get("ok", True))
+        rec = _recovery_get()
+        if (
+            rec.get("active")
+            and rec.get("kind") == "material"
+            and _lm_alarm_from_msg(msg)
+        ):
+            alarm = _lm_alarm_from_msg(msg)
+            if alarm:
+                _push_event(f"E047 LM Guide alarm ASDA=0x{alarm:04X}", "error")
+            _cycle_fail("E047")
+            return False
+        ok = bool(msg.get("ok", True))
+        if ok and op == "lmguide_move":
+            _lm_note_move_reply(msg)
+        elif ok and op == "release_part" and msg.get("lm_homed") is True:
+            _lm_note_mm(0.0)
+        return ok
     return False
 
 
@@ -12361,7 +12745,16 @@ def _purge_feed_side() -> str | None:
     """Lado de purga. None = ambos (LR).
 
     Respeta feed_sides / lados listos. Checklist dual fuerza ambos.
+    Helper Expulsar usa recovery.side.
     """
+    if _ROUTINE.get("helper_only"):
+        hs = str(
+            _ROUTINE.get("helper_sides") or _recovery_get().get("side") or ""
+        ).strip().upper()
+        if hs in ("R", "L"):
+            return hs
+        if hs in ("RL", "LR"):
+            return None
     if _purge_uses_both_sides():
         return None
     sides = _run_sides()
@@ -12431,7 +12824,14 @@ def _auto_purge_core(*, dual: bool = False) -> bool:
     if _ROUTINE["stop"].is_set():
         return False
     if not ok_feed:
-        if code:
+        try:
+            _send_motion_urgent(['{"op":"feeder_stop"}'])
+        except Exception:
+            pass
+        fail_code = str(code or "E038")
+        if _MACHINE_STATE.get("rutina") == "checklist":
+            _cycle_fail(fail_code)
+        elif code:
             _push_event(error_codes.format_message(code), "error")
         return False
     try:
@@ -12500,13 +12900,21 @@ def _feed_laser():
     payload = _feed_stage_payload(side, with_tune=True)
     _apply_purge_feed_speed(payload)
     payload["mode"] = "laser"
-    sent = _cycle_motion_send(payload, timeout_s=20.0)
+    sent = _cycle_motion_send(payload, timeout_s=_MOTION_FEED_TIMEOUT_S)
     found, ok, error_name, feed, warn_name = _read_feed_stage(sent)
     _set_machine_ui(feed=feed)
     if not sent.get("sent"):
+        try:
+            _send_motion_urgent(['{"op":"feeder_stop"}'])
+        except Exception:
+            pass
         return False, sent.get("code") or "E043", feed
     if not found or not ok:
-        err = error_name or "unknown"
+        try:
+            _send_motion_urgent(['{"op":"feeder_stop"}'])
+        except Exception:
+            pass
+        err = error_name or "feed_no_reply"
         return False, error_codes.feed_stage_code(err), feed
     return True, "", feed
 
@@ -13330,14 +13738,19 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
     _prefeeder_mark_com_result(
         True, f"Maestro en línea; lados {sides} con enlace."
     )
+    need_idle = False
     with _STATE_LOCK:
-        if _MACHINE_STATE.get("estado") == "error" and not _MACHINE_STATE.get("ciclo_en_curso"):
-            _set_machine_ui(
-                estado="idle",
-                estado_label="En espera",
-                ciclo_error="",
-                mensaje="PreAlimentador estabilizado y bloqueado.",
-            )
+        need_idle = (
+            _MACHINE_STATE.get("estado") == "error"
+            and not _MACHINE_STATE.get("ciclo_en_curso")
+        )
+    if need_idle:
+        _set_machine_ui(
+            estado="idle",
+            estado_label="En espera",
+            ciclo_error="",
+            mensaje="PreAlimentador estabilizado y bloqueado.",
+        )
     _push_event("PreAlimentador estabilizado y bloqueado.")
     return True, "PreAlimentador estabilizado y bloqueado."
 
@@ -13794,6 +14207,38 @@ def _checklist_aire_continuar(_data=None) -> tuple[bool, str]:
     return True, "Aire confirmado."
 
 
+def _recovery_holgura_ok(status: dict | None) -> tuple[bool, str]:
+    """Holgura de recuperación: solo los lados de la operación, no el checklist."""
+    rec = _recovery_get()
+    code = str(rec.get("code") or _MACHINE_STATE.get("ciclo_error") or "").strip().upper()
+    if code == "E099":
+        sides = ("L",)
+    elif code == "E100":
+        sides = ("R",)
+    else:
+        raw = str(rec.get("side") or rec.get("selected_sides") or _run_sides() or "LR").upper()
+        if raw in ("R", "L"):
+            sides = (raw,)
+        else:
+            sides = ("R", "L")
+    if not isinstance(status, dict):
+        return False, "Sin estado del Prealimentador. Revisa la conexión."
+    missing = []
+    for side in sides:
+        block = status.get(side)
+        sensors = block.get("sensors") if isinstance(block, dict) else None
+        if not (
+            isinstance(block, dict)
+            and block.get("online") is True
+            and isinstance(sensors, dict)
+            and sensors.get("holgura") is True
+        ):
+            missing.append(side)
+    if missing:
+        return False, "Holgura sin detección en " + "/".join(missing) + "."
+    return True, ""
+
+
 def _checklist_holgura_sides_ok(status: dict | None) -> tuple[bool, str]:
     """Exige holgura ON en R y L antes de confirmar el paso."""
     if not isinstance(status, dict):
@@ -13912,15 +14357,23 @@ def _checklist_piezas_run() -> None:
         _LOT["tray_wait"] = False
         _LOT["purge_before"] = False
         _LOT["home_before"] = False
+        _ROUTINE.pop("checklist_cut_ok", None)
         try:
-            _cycle_worker(0)
+            _cycle_worker(0, int(_CYCLE_CTRL.get("gen") or 0))
         finally:
             _LOT["active"] = saved_lot["active"]
             _LOT["tray_wait"] = saved_lot["tray_wait"]
             _LOT["purge_before"] = saved_lot["purge_before"]
             _LOT["home_before"] = saved_lot["home_before"]
-        if _MACHINE_STATE.get("ciclo_error") or _ROUTINE["stop"].is_set():
-            failed = bool(_MACHINE_STATE.get("ciclo_error"))
+        cut_ok = bool(_ROUTINE.pop("checklist_cut_ok", False))
+        if (
+            not cut_ok
+            or _MACHINE_STATE.get("ciclo_error")
+            or _ROUTINE["stop"].is_set()
+        ):
+            failed = bool(_MACHINE_STATE.get("ciclo_error")) or (
+                not cut_ok and not _ROUTINE["stop"].is_set()
+            )
             _cycle_latch_reset()
             _lm_confirm_invalidate()
             _set_machine_ui(en_curso=False, step_id="", step_index=0, progreso_pct=0)
@@ -14111,13 +14564,15 @@ def _recovery_material_expulsar(_data=None) -> tuple[bool, str]:
         return False, err_pre
     if _MACHINE_STATE.get("rutina") == "purga" and not _ROUTINE.get("helper_only"):
         return False, "Hay una purga en curso."
-    _enable_feeder_for_purga()
+    side = str(_recovery_get().get("side") or "").strip().upper()
+    _enable_feeder_for_purga(side if side in ("R", "L", "RL") else None)
 
     def on_claim():
         _ROUTINE["helper_only"] = True
+        _ROUTINE["helper_sides"] = side
         _ROUTINE["from_lote"] = False
         _ROUTINE.pop("checklist_dual", None)
-        _recovery_set(busy=True, step="liberar")
+        _recovery_set(busy=True, step="liberar", grippers_opened=False)
         with _STATE_LOCK:
             _MACHINE_STATE["rutina"] = "purga"
             _MACHINE_STATE["rutina_fase"] = "alimentar"
@@ -14140,15 +14595,21 @@ def _recovery_material_liberar_helper_run() -> None:
     """Helper Liberar: all_off como Posición inicial; LM permanece/va a park."""
     rec = _recovery_get()
     side = str(rec.get("side") or "")
-    _set_machine_ui(
-        estado_label="Recuperación",
-        mensaje="Abriendo aire y dejando el eje en park…",
-    )
     try:
         _send_motion_urgent(['{"op":"blower_off"}'])
     except Exception:
         pass
-    if not rec.get("lm_at_park"):
+    moved_to_park = bool(rec.get("lm_at_park"))
+    hold = (not moved_to_park) and _material_lm_hold_beyond_park()
+    _set_machine_ui(
+        estado_label="Recuperación",
+        mensaje=(
+            "Abriendo aire…"
+            if hold or moved_to_park
+            else "Abriendo aire y dejando el eje en park…"
+        ),
+    )
+    if not moved_to_park and not hold:
         if _ROUTINE["stop"].is_set() or not _routine_move_lm_mm(PURGE_PARK_MM):
             _recovery_set(busy=False, lm_at_park=False)
             _recovery_set_guide(
@@ -14161,6 +14622,7 @@ def _recovery_material_liberar_helper_run() -> None:
             )
             return
         _recovery_set(lm_at_park=True)
+        moved_to_park = True
     if not _routine_plc_off_confirmed():
         _recovery_set(busy=False)
         _recovery_set_guide(
@@ -14194,7 +14656,7 @@ def _recovery_material_liberar_helper_run() -> None:
         step="liberar",
         grippers_opened=True,
         sensors_confirmed=False,
-        lm_at_park=True,
+        lm_at_park=moved_to_park,
         classifiable=clas,
         guide=_material_guide_liberar_done(side),
     )
@@ -14347,6 +14809,14 @@ def _recovery_material_liberar_continue(_data=None) -> tuple[bool, str]:
         return False, "Primero pulsa Liberar piezas."
     if rec.get("busy"):
         return False, "Espera a que termine la acción en curso."
+    if _plc_serial_configured():
+        st = _plc_status_get()
+        if not isinstance(st, dict):
+            return False, "No se confirmó el estado del PLC."
+        if st.get("gripper") is not False:
+            return False, "Las pinzas siguen cerradas. Pulsa Liberar piezas."
+        if st.get("holder") is not False or st.get("encoder") is not False:
+            return False, "Holder y encoder no están liberados."
     if not _recovery_lasers_clear_now():
         _recovery_set(sensors_confirmed=False)
         return False, "Los sensores láser aún detectan material. Retíralo hasta Apagado."
@@ -14487,15 +14957,19 @@ def _recovery_material_purga_run():
     payload = _feed_stage_payload(feed_side, with_tune=True)
     _apply_purge_feed_speed(payload)
     payload["mode"] = "laser"
-    sent = _cycle_motion_send(payload, timeout_s=20.0)
+    sent = _cycle_motion_send(payload, timeout_s=_MOTION_FEED_TIMEOUT_S)
     found, ok, error_name, feed, _warn_name = _read_feed_stage(sent)
     _set_machine_ui(feed=feed)
     if _ROUTINE["stop"].is_set():
         _recovery_auto_purga_fail("Purga cancelada durante la alimentación.")
         return
     if not sent.get("sent") or not found or not ok:
+        try:
+            _send_motion_urgent(['{"op":"feeder_stop"}'])
+        except Exception:
+            pass
         code = sent.get("code") if not sent.get("sent") else error_codes.feed_stage_code(
-            error_name or "unknown"
+            error_name or "feed_no_reply"
         )
         _recovery_auto_purga_fail(
             error_codes.format_message(code) if code else "Falló la alimentación.",
@@ -15704,6 +16178,10 @@ def motion_cmd():
             continue
         if reply.get("op") == response_op:
             command_ok = bool(reply.get("ok", True))
+            if command_ok and response_op == "lmguide_move":
+                _lm_note_move_reply(reply)
+            elif command_ok and response_op == "release_part" and reply.get("lm_homed") is True:
+                _lm_note_mm(0.0)
             break
     if op == "motion_hw_init":
         if command_ok is True:
@@ -16233,6 +16711,10 @@ def _action_rejected(err: str):
             )
         if already_error or material_rec:
             _set_machine_ui(mensaje=err)
+            if rec.get("active"):
+                _recovery_set_guide(
+                    (str(rec.get("guide") or "").strip() + " " + err).strip()
+                )
         else:
             head = (err.split(maxsplit=1)[0] if err else "") or ""
             if len(head) >= 4 and head[0] == "E" and head[1:].isdigit():

@@ -213,7 +213,7 @@ Secuencia interna del bloque (`op: release_part`):
 
 1. Mover a despeje de pinzas si aplica (`clear_puu`).
 2. Iniciar el regreso del LM Guide a home (`X_HOME` / PUU 0).
-3. Tras el retardo de 200 ms desde el inicio del regreso, activar Blower Dual.
+3. Al emitir el trigger de regreso a Home, activar Blower Dual.
 4. Mantener el blower activo hasta confirmar home.
 5. Al confirmar home, desactivar el blower.
 6. Esperar 50 ms en home.
@@ -299,16 +299,13 @@ El maestro envía una sola orden `release_part` a MCU Motion. Motion ejecuta int
 
 1. Mover a despeje de pinzas si aplica.
 2. Ordenar al LM Guide regresar a home / posición cero.
-3. Iniciar el conteo de 200 ms cuando comience el movimiento de regreso.
-4. Después de 200 ms, activar Blower Dual (GPIO Motion).
-5. Mantener el blower activo hasta confirmar home (sin duración por longitud de pieza).
-6. Al confirmar home, cortar el blower.
-7. Esperar 50 ms.
-8. Responder al maestro con `release_part` ok / `lm_homed`.
+3. Al emitir el trigger de regreso a Home, activar Blower Dual (GPIO Motion).
+4. Mantener el blower activo hasta confirmar home (sin duración por longitud de pieza).
+5. Al confirmar home, cortar el blower.
+6. Esperar 50 ms.
+7. Responder al maestro con `release_part` ok / `lm_homed`.
 
-El retardo de activación de 200 ms es un requisito definido y no debe modificarse silenciosamente.
-
-Si el LM Guide ya está en home antes del retardo de 200 ms, el blower se omite.
+Si el LM Guide ya está en home al iniciar el regreso, el blower se omite.
 
 # 5. Manejo de errores y pausa
 
@@ -422,7 +419,7 @@ Parámetros identificados hasta el momento:
 | Tiempo de activación de cortadores | 50 ms |
 | Espera después de liberar cortadores | 100 ms |
 | Conteo tras mando de abrir pinzas (paralelo a ack; UI) | 50 ms |
-| Retardo de activación del blower | 200 ms |
+| Activación del blower | Trigger de regreso a Home |
 | Espera final en home | 50 ms |
 
 ## 6.8 Integridad de tiempos
