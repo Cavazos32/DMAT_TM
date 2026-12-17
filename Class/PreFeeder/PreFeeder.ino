@@ -439,10 +439,15 @@ static void FeedingMode(uint32_t nowMs) {
     clearTensionPulseState();
     enterFault(FAULT_TENSION);
   }
-  static bool wasRemoteForceFeed = false;
+  // Force UI / JOG: al salir hay que cortar demanda siempre.
+  // Antes solo se latchaba remote; con JOG (o remote que caduca con JOG aún
+  // activo) quedaba feederDemand=true y feederMode=FEED_NONE → motores sin
+  // parar porque serviceHolguraFeed no corre y empty-idle no aplica con holgura ON.
+  static bool wasForceOverride = false;
   const bool remote = remoteForceFeedActive();
-  if (remote || gJogBtn) {
-    wasRemoteForceFeed = remote;
+  const bool forceOverride = remote || gJogBtn;
+  if (forceOverride) {
+    wasForceOverride = true;
     resetHolguraEmptyTimer();
     holguraOffStoppedSinceMs = 0;
     feederDemand = true;
@@ -450,8 +455,8 @@ static void FeedingMode(uint32_t nowMs) {
     MotorPuller(p.pullerRpm);
     return;
   }
-  if (wasRemoteForceFeed) {
-    wasRemoteForceFeed = false;
+  if (wasForceOverride) {
+    wasForceOverride = false;
     stopFeederDemand();
     holguraOffStoppedSinceMs = 0;
     applyFeedOutputs(p);
@@ -466,6 +471,13 @@ static void FeedingMode(uint32_t nowMs) {
   if (automatic.locked || feedIdleLatched() || fault != FAULT_NONE) {
     stopFeederDemand();
     holguraOffStoppedSinceMs = 0;
+    applyFeedOutputs(p);
+    return;
+  }
+
+  // Red de seguridad: demanda sin modo holgura no debe mover motores.
+  if (feederDemand && feederMode != FEED_HOLGURA) {
+    stopFeederDemand();
     applyFeedOutputs(p);
     return;
   }

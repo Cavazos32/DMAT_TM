@@ -4,7 +4,7 @@
     "puller_rpm": 35.0,
     "settle_ms": 150,
     "on_s": 1.2,
-    "empty_idle_ms": 3500
+    "empty_idle_ms": 5000
   },
   "R": {
     "rpm": 50.0,

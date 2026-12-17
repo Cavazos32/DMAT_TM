@@ -1357,16 +1357,11 @@
     }
   }
 
-  async function saveCycleParams(ev) {
-    if (ev) ev.preventDefault();
-    const form =
-      (ev && ev.target && ev.target.tagName === "FORM" && ev.target) ||
-      els.cycleParamsForm;
-    if (!form) return;
+  function collectCycleParamValues(root) {
     const params = {};
-    const fromCal = form === els.calibracionParamsForm;
-    cycleParamInputs(form).forEach(function (input) {
+    cycleParamInputs(root).forEach(function (input) {
       const key = input.dataset.cycleParam;
+      if (!key) return;
       if (input.type === "checkbox") {
         params[key] = !!input.checked;
         return;
@@ -1384,6 +1379,13 @@
         params[key] = parseInt(raw, 10);
       }
     });
+    return params;
+  }
+
+  async function postCycleParams(params, opts) {
+    const options = opts || {};
+    const quiet = !!options.quiet;
+    const fromCal = !!options.fromCal;
     try {
       const res = await fetch("/api/cycle", {
         method: "POST",
@@ -1399,7 +1401,7 @@
               : "No se guardaron parámetros de ciclo."),
           "error"
         );
-        return;
+        return data;
       }
       cycleParamsDirty = false;
       if (data.params) {
@@ -1412,11 +1414,12 @@
         pushLocalEvent(data.tray_error, "error");
       } else if (data.warn) {
         pushLocalEvent(data.warn, "warn");
-      } else {
+      } else if (!quiet) {
         pushLocalEvent(
           fromCal ? "Compensaciones guardadas." : "Parámetros de ciclo guardados."
         );
       }
+      return data;
     } catch (err) {
       pushLocalEvent(
         fromCal
@@ -1424,7 +1427,24 @@
           : "Sin conexión al guardar ciclo.",
         "error"
       );
+      return { ok: false, error: "Sin conexión al guardar ciclo." };
     }
+  }
+
+  async function saveCycleParams(ev) {
+    if (ev) ev.preventDefault();
+    const form =
+      (ev && ev.target && ev.target.tagName === "FORM" && ev.target) ||
+      els.cycleParamsForm;
+    if (!form) return { ok: false, error: "Sin formulario de ciclo." };
+    const fromCal = form === els.calibracionParamsForm;
+    return await postCycleParams(collectCycleParamValues(form), { fromCal: fromCal });
+  }
+
+  /** Lo visible en UI es lo que corre: si hay cambios sin guardar, se aplican antes de mover. */
+  async function flushCycleParamsIfDirty() {
+    if (!cycleParamsDirty) return { ok: true };
+    return await postCycleParams(collectCycleParamValues(), { quiet: true });
   }
 
   function setStatePoll(on) {
@@ -3485,6 +3505,12 @@
       const pushed = await sendMotionOp("set_tune", { tune: data.tune });
       if (pushed && pushed.sent === false) {
         setMotionHint(pushed.reason || "Guardado en disco; sin puerto Motion para enviar al MCU.");
+      } else if (pushed && pushed.command_ok === false) {
+        pushLocalEvent(
+          "Guardado en disco, pero Motion no aplicó set_tune (drives). El debounce se reenvía en cada alimentación.",
+          "error"
+        );
+        setMotionHint("Disco OK; MCU no confirmó set_tune.");
       }
     } catch (err) {
       pushLocalEvent("Sin conexión al guardar ajustes Motion.", "error");
@@ -3995,6 +4021,17 @@
     }
     if (process && action === "start" && kanbanStartBlocked()) {
       return {ok: false, error: "Confirma el Kanban antes de iniciar."};
+    }
+    if (canMove) {
+      const flushed = await flushCycleParamsIfDirty();
+      if (!flushed || flushed.ok !== true) {
+        return (
+          flushed || {
+            ok: false,
+            error: "Guarda los parámetros de ciclo antes de continuar.",
+          }
+        );
+      }
     }
     const generation = processStopGeneration;
     const token = isProcessGate ? { action: action } : null;

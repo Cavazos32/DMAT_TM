@@ -1825,6 +1825,9 @@ static void applyTuneFromJson(const char* json) {
     debL = (long)PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
   gTune.laserDebounceMs[MOTION_SIDE_R] = (uint32_t)debR;
   gTune.laserDebounceMs[MOTION_SIDE_L] = (uint32_t)debL;
+  // Aplica al instante (no solo al iniciar el próximo feed_stage).
+  gFeedLaserDebounceMs[MOTION_SIDE_R] = gTune.laserDebounceMs[MOTION_SIDE_R];
+  gFeedLaserDebounceMs[MOTION_SIDE_L] = gTune.laserDebounceMs[MOTION_SIDE_L];
 }
 
 static void applyDataFromJson(const char* json) {

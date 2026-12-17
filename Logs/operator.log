@@ -200,3 +200,153 @@
 17/12/26 13:18:10.862 | ======== LOTE 1 | Completado ========
 17/12/26 13:18:22.251 | ERROR: E096 PreAlimentador R: Falla de cilindro.
 17/12/26 13:18:50.682 | Reset
+17/12/26 13:33:23.537 | Parámetro | Cantidad 10→20
+17/12/26 13:33:34.355 | ======== LOTE 2 | Cantidad: 20 | Lados: LR ========
+17/12/26 13:33:34.382 | R001 / L001 | Iniciar lote
+17/12/26 13:33:43.655 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 13:33:53.446 | R001 / L001 | Reset
+17/12/26 13:34:02.231 | R001 / L001 | Confirmar sensores apagados
+17/12/26 13:34:12.716 | R001 / L001 | Reanudar
+17/12/26 13:34:32.903 | R005 / L005 | Pausa
+17/12/26 13:35:12.496 | R005 / L005 | Reanudar
+17/12/26 13:35:26.574 | L007 | Liberar piezas
+17/12/26 13:35:53.725 | L008 | Continuar liberación
+17/12/26 13:35:59.041 | L008 | Parámetro | Lados feed LR→L
+17/12/26 13:36:19.981 | L008 | Habilitar lado
+17/12/26 13:36:25.808 | L008 | Reanudar
+17/12/26 13:36:45.992 | L011 | Liberar piezas
+17/12/26 13:37:29.105 | L011 | Continuar liberación
+17/12/26 13:38:19.116 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 13:39:41.933 | L011 | Reset
+17/12/26 13:39:43.445 | L011 | Confirmar sensores apagados
+17/12/26 13:39:52.483 | L011 | Parámetro | Lados feed L→LR
+17/12/26 13:39:52.483 | R007 | Habilitar lado
+17/12/26 13:39:57.502 | R007 | Reanudar
+17/12/26 13:40:13.417 | ======== LOTE 2 | Completado ========
+17/12/26 13:42:05.269 | Parámetro | Cantidad 20→6
+17/12/26 13:44:59.217 | ======== LOTE 3 | Cantidad: 6 | Lados: LR ========
+17/12/26 13:44:59.231 | R001 / L001 | Iniciar lote
+17/12/26 13:45:16.595 | ======== LOTE 3 | Completado ========
+17/12/26 13:47:26.945 | Parámetro | Cantidad 6→300
+17/12/26 13:47:44.635 | ======== LOTE 4 | Cantidad: 300 | Lados: LR ========
+17/12/26 13:47:44.690 | R001 / L001 | Iniciar lote
+17/12/26 13:49:15.536 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 13:49:26.243 | R022 / L022 | Reset
+17/12/26 13:49:45.273 | R022 / L022 | Confirmar sensores apagados
+17/12/26 13:49:52.289 | R022 / L022 | Reanudar
+17/12/26 13:54:28.036 | ERROR: E038 Motion: Revisar láser (R) antes de cerrar pinzas.
+17/12/26 13:54:39.639 | R087 / L087 | Reset
+17/12/26 13:54:51.815 | R087 / L087 | Confirmar sensores apagados
+17/12/26 13:55:03.525 | R087 / L087 | purga
+17/12/26 13:55:18.073 | R087 / L087 | purga_alimentar
+17/12/26 13:55:20.964 | R087 / L087 | purga_continuar
+17/12/26 13:55:31.585 | R087 / L087 | Reanudar
+17/12/26 13:55:45.626 | L088 | Liberar piezas
+17/12/26 13:56:19.310 | L088 | parametros
+17/12/26 13:57:12.006 | ERROR: E093 PreAlimentador L: Falla de cilindro.
+17/12/26 13:57:57.785 | L088 | Reset
+17/12/26 13:57:59.970 | L088 | Confirmar sensores apagados
+17/12/26 13:58:09.198 | L088 | Reintentar sensores
+17/12/26 13:58:12.080 | L088 | Confirmar sensores apagados
+17/12/26 13:58:19.984 | L088 | SKIP recuperación | Empleado 10432
+17/12/26 13:58:24.801 | R087 | Habilitar lado
+17/12/26 13:58:27.939 | R087 | Reanudar
+17/12/26 13:59:55.581 | R100 / L100 | charola_vacia
+17/12/26 14:03:20.421 | ======== LOTE 4 | Completado ========
+17/12/26 14:04:08.288 | Parámetro | Longitud 230→410 mm
+17/12/26 14:04:10.019 | Parámetro | Cantidad 300→6
+17/12/26 14:04:16.967 | Parámetro | Cantidad 6→300
+17/12/26 14:04:20.107 | ======== LOTE 5 | Cantidad: 300 | Lados: LR ========
+17/12/26 14:04:20.185 | R001 / L001 | Iniciar lote
+17/12/26 14:04:58.201 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 14:05:11.137 | R008 / L008 | Reset
+17/12/26 14:05:18.337 | R008 / L008 | Confirmar sensores apagados
+17/12/26 14:05:28.740 | R008 / L008 | Reanudar
+17/12/26 14:05:37.841 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 14:05:52.019 | R009 / L009 | Reset
+17/12/26 14:05:54.598 | R009 / L009 | Confirmar sensores apagados
+17/12/26 14:06:05.452 | R009 / L009 | Reintentar sensores
+17/12/26 14:06:08.995 | R009 / L009 | Confirmar sensores apagados
+17/12/26 14:06:26.016 | R009 / L009 | Reintentar sensores
+17/12/26 14:06:28.370 | R009 / L009 | Confirmar sensores apagados
+17/12/26 14:06:36.994 | R009 / L009 | Reanudar
+17/12/26 14:06:45.920 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 14:06:58.675 | R010 / L010 | Reset
+17/12/26 14:07:08.909 | R010 / L010 | Confirmar sensores apagados
+17/12/26 14:07:16.791 | R010 / L010 | Reanudar
+17/12/26 14:10:26.735 | R051 / L051 | charola_vacia
+17/12/26 14:12:48.492 | ERROR: E034 Motion: Timeout de láser lado L.
+17/12/26 14:12:57.487 | R084 / L084 | Reset
+17/12/26 14:15:00.035 | R084 / L084 | Confirmar sensores apagados
+17/12/26 14:15:06.111 | R084 / L084 | Reintentar sensores
+17/12/26 14:15:09.408 | R084 / L084 | Confirmar sensores apagados
+17/12/26 14:16:11.905 | R084 / L084 | Reintentar sensores
+17/12/26 14:16:13.850 | R084 / L084 | Confirmar sensores apagados
+17/12/26 14:16:27.201 | R084 / L084 | Reanudar
+17/12/26 14:17:05.507 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+17/12/26 14:17:35.070 | R092 / L092 | Reset
+17/12/26 14:18:07.500 | R092 / L092 | Confirmar sensores apagados
+17/12/26 14:18:24.537 | R092 / L092 | Reintentar sensores
+17/12/26 14:18:26.820 | R092 / L092 | Confirmar sensores apagados
+17/12/26 14:18:42.881 | R092 / L092 | Detener purga
+17/12/26 14:18:54.512 | R092 / L092 | Confirmar sensores apagados
+17/12/26 14:19:04.194 | R092 / L092 | Reanudar
+17/12/26 14:19:53.666 | R101 / L101 | charola_vacia
+17/12/26 14:21:25.781 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+17/12/26 14:21:48.888 | R123 / L123 | Reset
+17/12/26 14:22:16.405 | R123 / L123 | Confirmar sensores apagados
+17/12/26 14:22:25.719 | R123 / L123 | Reanudar
+17/12/26 14:24:29.771 | ======== LOTE 5 | Completado ========
+17/12/26 14:24:49.317 | Parámetro | Longitud 410→603 mm
+17/12/26 14:24:54.390 | ======== LOTE 6 | Cantidad: 300 | Lados: LR ========
+17/12/26 14:24:54.543 | R001 / L001 | Iniciar lote
+17/12/26 14:25:01.969 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+17/12/26 14:26:53.390 | R001 / L001 | Reset
+17/12/26 14:27:23.266 | R001 / L001 | Confirmar sensores apagados
+17/12/26 14:27:33.209 | R001 / L001 | Reanudar
+17/12/26 14:27:56.774 | L004 | Liberar piezas
+17/12/26 14:28:43.186 | L005 | Continuar liberación
+17/12/26 14:28:54.622 | R004 | Reanudar
+17/12/26 14:29:32.597 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+17/12/26 14:29:54.356 | R012 / L012 | Reset
+17/12/26 14:30:16.171 | R012 / L012 | Confirmar sensores apagados
+17/12/26 14:30:24.659 | R012 / L012 | Reanudar
+17/12/26 14:30:54.048 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+17/12/26 14:31:20.003 | R018 / L018 | Reset
+17/12/26 14:31:27.250 | R018 / L018 | Confirmar sensores apagados
+17/12/26 14:31:39.626 | R018 / L018 | Reanudar
+17/12/26 14:31:48.968 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 14:31:53.554 | R019 / L019 | Reset
+17/12/26 14:31:56.851 | R019 / L019 | Confirmar sensores apagados
+17/12/26 14:32:06.636 | R019 / L019 | Reanudar
+17/12/26 14:32:47.007 | R026 / L026 | charola_vacia
+17/12/26 14:34:14.136 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+17/12/26 14:34:25.432 | R046 / L046 | Reset
+17/12/26 14:34:37.469 | R046 / L046 | Confirmar sensores apagados
+17/12/26 14:34:47.577 | R046 / L046 | Reanudar
+17/12/26 14:34:57.218 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 14:35:01.281 | R047 / L047 | Reset
+17/12/26 14:35:02.393 | R047 / L047 | Confirmar sensores apagados
+17/12/26 14:35:09.851 | R047 / L047 | Reanudar
+17/12/26 14:35:40.075 | R051 / L051 | charola_vacia
+17/12/26 14:36:52.000 | R056 | Liberar piezas
+17/12/26 14:37:17.618 | R057 | Continuar liberación
+17/12/26 14:37:36.276 | L056 | Reanudar
+17/12/26 14:38:22.861 | R065 / L065 | Reanudar
+17/12/26 14:39:19.219 | R076 / L076 | charola_vacia
+17/12/26 14:41:15.184 | R087 | Liberar piezas
+17/12/26 14:41:26.223 | R088 | Continuar liberación
+17/12/26 14:41:35.390 | L087 | Reanudar
+17/12/26 14:42:45.031 | R101 / L101 | charola_vacia
+17/12/26 14:43:45.159 | R108 | mute_buzzer
+17/12/26 15:07:06.091 | R108 | parametros
+17/12/26 15:12:44.303 | R108 | Parámetro | PreAlim L idle holgura vacía ms 3500→5000
+17/12/26 15:19:58.918 | R108 | checklist
+17/12/26 15:19:59.980 | R108 | Posición inicial
+17/12/26 15:20:13.452 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 15:23:44.438 | ======== LOTE 6 | Abortado ========
+17/12/26 15:23:45.417 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 15:33:46.538 | Parámetro | Debounce láser L ms 30→9; Debounce láser R ms 50→7
+17/12/26 15:33:46.565 | Parámetro | Debounce láser L ms 9→30; Debounce láser R ms 7→50
+17/12/26 15:34:20.406 | Parámetro | Debounce láser R ms 50→11
+17/12/26 15:36:27.470 | Parámetro | Debounce láser R ms 11→50
