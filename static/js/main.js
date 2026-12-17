@@ -1775,6 +1775,7 @@
     const currentMode = String(els.recoveryModal.dataset.sensorMode || "");
     if (currentMode === "laser") syncRecoveryLaserReading();
     if (currentMode === "material") syncRecoveryMaterialReading();
+    syncRecoveryStepLabel();
     if (recoveryPollBusy) return;
     recoveryPollBusy = true;
     try {
@@ -1790,6 +1791,7 @@
         recoveryMotionReading = validMotionEncoder(data);
         if (mode === "laser") syncRecoveryLaserReading();
         if (mode === "material") syncRecoveryMaterialReading();
+        syncRecoveryStepLabel();
       }
     } catch (e) {
     } finally {
@@ -1803,6 +1805,19 @@
     return choice === "LR" && right === true && left === true;
   }
 
+  function syncRecoveryStepLabel() {
+    const modal = els.recoveryModal;
+    if (!modal || modal.hidden || !els.recoveryStepLabel) return;
+    const kind = String(modal.dataset.recoveryKind || "");
+    const step = String(modal.dataset.recoveryStep || "");
+    const meta = recoveryStepMeta(kind, step);
+    if (!meta) return;
+    els.recoveryStepLabel.hidden = false;
+    els.recoveryStepLabel.textContent = meta;
+    const row = els.recoveryStepLabel.closest(".recovery-step-row");
+    if (row) row.hidden = false;
+  }
+
   function syncRecoveryMaterialReading() {
     const modal = els.recoveryModal;
     if (!modal || modal.hidden || modal.dataset.sensorMode !== "material") return false;
@@ -1814,16 +1829,17 @@
     setRecoverySensorEl(els.recoverySensorL, left, "material");
     const actions = els.recoveryActions;
     if (!actions) return false;
-    const selector = actions.querySelector("[data-recovery-side-select]");
     const cont = actions.querySelector('[data-recovery="material_continue"]');
     const busy = modal.dataset.recoveryBusy === "1" || recoveryMaterialSubmitting;
-    if (selector) {
-      selector.querySelectorAll("[data-side-value]").forEach(function (pill) {
-        pill.disabled = busy || !recoveryMaterialAllowed(pill.value, right, left);
-      });
-    }
-    const ok = !busy && !!selector && recoveryMaterialAllowed(selector.value, right, left);
+    const sides = recoveryMaterialChoiceNow();
+    const lasersOk = recoveryLasersClear();
+    const ok =
+      !busy &&
+      modal.dataset.grippersOpened === "1" &&
+      (sides === "R" || sides === "L" || sides === "LR") &&
+      lasersOk;
     if (cont) cont.disabled = !ok;
+    syncRecoveryStepLabel();
     return ok;
   }
 
@@ -1848,6 +1864,7 @@
         modal.dataset.grippersOpened !== "1" ||
         !clear;
     }
+    syncRecoveryStepLabel();
   }
 
   function openRecoveryModal() {
@@ -1994,25 +2011,50 @@
     }
   }
 
+  function recoveryMaterialChoiceNow() {
+    const valid =
+      recoveryMotionReading && recoveryMotionReading.at >= recoveryMaterialReadingSince
+        ? recoveryMotionReading
+        : null;
+    const right = readSensorValue(valid, "R", "material");
+    const left = readSensorValue(valid, "L", "material");
+    if (right !== true && right !== false) return "";
+    if (left !== true && left !== false) return "";
+    if (right && left) return "LR";
+    if (right) return "R";
+    if (left) return "L";
+    return "NONE";
+  }
+
+  function recoveryNeedReplenish(step) {
+    const modal = els.recoveryModal;
+    if (modal && modal.dataset.needReplenish === "1") return true;
+    if (step === "reponer") return true;
+    if (step === "error" || step === "liberar" || step === "purga" || step === "purga_error") {
+      return recoveryMaterialChoiceNow() === "NONE";
+    }
+    return false;
+  }
+
   function recoveryStepMeta(kind, step) {
     const material = String(kind || "") === "material";
     const holgura = String(kind || "") === "holgura";
-    const order = material
-      ? [
-          ["error", "Liberar piezas"],
-          ["liberar", "Liberar piezas"],
-          ["inspeccion", "Inspección"],
-          ["seleccionar", "Seleccionar lado"],
-          ["purga", "Purga"],
-          ["purga_error", "Error de purga"],
-        ]
-      : [
-          ["error", holgura ? "Confirmar" : "Reset"],
-          ["piezas", "Confirmar sensores"],
-          ["manguera", "Confirmar sensores"],
-          ["purga", "Purga"],
-          ["purga_error", "Error de purga"],
-        ];
+    if (material) {
+      const replenish = recoveryNeedReplenish(step);
+      const total = replenish ? 3 : 2;
+      let num = 1;
+      if (step === "reponer") num = 2;
+      else if (step === "purga" || step === "purga_error") num = replenish ? 3 : 2;
+      else if (step !== "error" && step !== "liberar") return "";
+      return "Paso " + num + " de " + total;
+    }
+    const order = [
+      ["error", holgura ? "Confirmar" : "Reset"],
+      ["piezas", "Confirmar sensores"],
+      ["manguera", "Confirmar sensores"],
+      ["purga", "Purga"],
+      ["purga_error", "Error de purga"],
+    ];
     let idx = -1;
     for (let i = 0; i < order.length; i++) {
       if (order[i][0] === step) {
@@ -2022,25 +2064,14 @@
     }
     if (idx < 0) return "";
     const num =
-      material && (step === "error" || step === "liberar")
+      step === "error"
         ? 1
-        : material
-          ? step === "inspeccion"
-            ? 2
-            : step === "seleccionar"
-              ? 3
-              : step === "purga" || step === "purga_error"
-                ? 4
-                : idx + 1
-          : step === "error"
-            ? 1
-            : step === "piezas" || step === "manguera"
-              ? 2
-              : step === "purga" || step === "purga_error"
-                ? 3
-                : idx + 1;
-    const total = material ? 4 : 3;
-    return "Paso " + num + " de " + total;
+        : step === "piezas" || step === "manguera"
+          ? 2
+          : step === "purga" || step === "purga_error"
+            ? 3
+            : idx + 1;
+    return "Paso " + num + " de 3";
   }
 
   function recoveryPrimaryButton(label, className, datasetKey) {
@@ -2118,6 +2149,9 @@
   }
 
   function recoverySkipAvailable(step, rutina) {
+    const kind =
+      (els.recoveryModal && els.recoveryModal.dataset.recoveryKind) || "";
+    if (kind === "material") return false;
     if (
       step === "error" ||
       step === "liberar" ||
@@ -2158,7 +2192,12 @@
   }
 
   function renderMaterialHelperGroup(busy, rutina) {
-    const helpers = recoveryActionsGroup("meta", "Helpers");
+    const helpers = recoveryActionsGroup("meta", "Acciones de ayuda");
+    const hint = document.createElement("p");
+    hint.className = "recovery-actions__hint";
+    hint.textContent =
+      "Si necesitas acomodar el material, selecciona el lado que deseas alimentar. Usa Liberar para poder mover el material de ambos lados.";
+    helpers.appendChild(hint);
     const sideRow = document.createElement("div");
     sideRow.className = "recovery-actions__select-row recovery-actions__side-pills";
     const sel = document.createElement("div");
@@ -2213,84 +2252,21 @@
     liberarH.disabled = !!busy;
     helpers.appendChild(expulsar);
     helpers.appendChild(liberarH);
-    if (busy && String(rutina || "") === "purga") {
-      const detener = recoveryPrimaryButton(
-        "Detener",
-        "btn-stop",
-        "helper_detener"
-      );
-      helpers.appendChild(detener);
-    }
     return helpers;
   }
 
+  function appendRecoveryHelpSep() {
+    const sep = document.createElement("hr");
+    sep.className = "recovery-actions__sep";
+    sep.setAttribute("aria-hidden", "true");
+    els.recoveryActions.appendChild(sep);
+  }
+
   function renderMaterialSelectActions(busy) {
-    const required = recoveryActionsGroup("required", "Seleccionar lado");
-    const row = document.createElement("div");
-    row.className = "recovery-actions__select-row recovery-actions__side-pills";
-    const sel = document.createElement("div");
-    sel.className = "recovery-side-pills";
-    sel.setAttribute("data-recovery-side-select", "");
-    sel.setAttribute("role", "group");
-    sel.setAttribute("aria-label", "Lado con material");
-    const pref = recoveryMaterialChoice ||
-      (els.recoveryModal && els.recoveryModal.dataset.selectedSides) || "";
-    [
-      ["L", "Izquierdo"],
-      ["R", "Derecho"],
-      ["LR", "Ambos"],
-    ].forEach(function (opt) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-secondary recovery-side-pill";
-      btn.value = opt[0];
-      btn.textContent = opt[1];
-      btn.setAttribute("data-side-value", opt[0]);
-      btn.disabled = true;
-      if (pref === opt[0]) {
-        btn.classList.add("is-selected");
-        btn.setAttribute("aria-pressed", "true");
-      } else {
-        btn.setAttribute("aria-pressed", "false");
-      }
-      btn.addEventListener("click", function () {
-        if (btn.disabled) return;
-        Array.prototype.forEach.call(
-          sel.querySelectorAll("[data-side-value]"),
-          function (other) {
-            other.classList.toggle("is-selected", other === btn);
-            other.setAttribute("aria-pressed", other === btn ? "true" : "false");
-          }
-        );
-        recoveryMaterialChoice = opt[0];
-        syncRecoveryMaterialReading();
-      });
-      sel.appendChild(btn);
-    });
-    Object.defineProperty(sel, "value", {
-      configurable: true,
-      get: function () {
-        const picked = sel.querySelector(".is-selected[data-side-value]");
-        return picked ? String(picked.getAttribute("data-side-value") || "") : "";
-      },
-      set: function (v) {
-        const want = String(v || "").toUpperCase();
-        Array.prototype.forEach.call(
-          sel.querySelectorAll("[data-side-value]"),
-          function (btn) {
-            const on = String(btn.getAttribute("data-side-value") || "") === want;
-            btn.classList.toggle("is-selected", on);
-            btn.setAttribute("aria-pressed", on ? "true" : "false");
-          }
-        );
-      },
-    });
-    row.appendChild(sel);
     const cont = recoveryPrimaryButton("Continuar", "btn-start", "material_continue");
     cont.disabled = true;
-    row.appendChild(cont);
-    required.appendChild(row);
-    els.recoveryActions.appendChild(required);
+    els.recoveryActions.appendChild(cont);
+    appendRecoveryHelpSep();
     const rutina = (latestProcessState && latestProcessState.rutina) || "";
     els.recoveryActions.appendChild(renderMaterialHelperGroup(busy, rutina));
   }
@@ -2327,6 +2303,7 @@
         required.appendChild(openBtn);
         required.appendChild(cont);
         els.recoveryActions.appendChild(required);
+        appendRecoveryHelpSep();
         els.recoveryActions.appendChild(renderMaterialHelperGroup(busy, rutina));
         return;
       }
@@ -2396,7 +2373,7 @@
       els.recoveryActions.appendChild(required);
       return;
     }
-    if (step === "seleccionar") {
+    if (step === "reponer") {
       renderMaterialSelectActions(busy);
       return;
     }
@@ -2422,12 +2399,12 @@
     }
     if (step === "purga_error") {
       if (kind === "material") {
-        renderMaterialSelectActions(busy);
-        const meta = recoveryActionsGroup("meta");
-        meta.appendChild(
+        els.recoveryActions.appendChild(
+          recoveryPrimaryButton("Reintentar", "btn-start", "purga_retry")
+        );
+        els.recoveryActions.appendChild(
           recoveryPrimaryButton("Detener", "btn-stop", "purga_cancel")
         );
-        els.recoveryActions.appendChild(meta);
         return;
       }
       const required = recoveryActionsGroup("required", "Reintentar");
@@ -2542,6 +2519,8 @@
       "|" +
       String(rec.selected_sides || "") +
       "|" +
+      (rec.need_replenish ? "n" : "") +
+      "|" +
       (rec.grippers_opened ? "g" : "") +
       "|" +
       (rec.sensors_confirmed ? "s" : "") +
@@ -2583,7 +2562,7 @@
         : stepGuideRaw;
     const stepMeta = recoveryStepMeta(kind, viewStep);
     if (els.recoveryStepLabel) {
-      if (stepMeta && viewStep !== "purga") {
+      if (stepMeta) {
         els.recoveryStepLabel.hidden = false;
         els.recoveryStepLabel.textContent = stepMeta;
         const row = els.recoveryStepLabel.closest(".recovery-step-row");
@@ -2627,6 +2606,7 @@
     const showErrorBox =
       viewStep === "error" ||
       viewStep === "liberar" ||
+      viewStep === "reponer" ||
       viewStep === "purga_error" ||
       (viewStep === "piezas" && !!enError);
     const parsed = parseRecoveryError(code, errorFixed);
@@ -2645,11 +2625,10 @@
 
     const materialLiberar =
       kind === "material" && (viewStep === "liberar" || viewStep === "error");
-    const materialSelectSensors =
-      kind === "material" &&
-      (viewStep === "seleccionar" || viewStep === "purga_error");
+    const materialSelectSensors = kind === "material" && viewStep === "reponer";
     const nameR = document.getElementById("recoverySensorNameR");
     const nameL = document.getElementById("recoverySensorNameL");
+    const sensorsTitle = document.getElementById("recoverySensorsTitle");
     if (nameR) {
       nameR.textContent = materialSelectSensors
         ? "Sensor material derecho"
@@ -2659,6 +2638,13 @@
       nameL.textContent = materialSelectSensors
         ? "Sensor material izquierdo"
         : "Sensor láser izquierdo";
+    }
+    if (sensorsTitle) {
+      const materialKind = kind === "material";
+      sensorsTitle.hidden = !materialKind;
+      sensorsTitle.textContent = materialSelectSensors
+        ? "Sensores de material"
+        : "Sensores láser";
     }
 
     const showHolguraGuide =
@@ -2688,6 +2674,8 @@
       els.recoveryModal.dataset.selectedSides = String(
         rec.selected_sides || ""
       );
+      els.recoveryModal.dataset.needReplenish = rec.need_replenish ? "1" : "";
+      els.recoveryModal.dataset.recoveryStep = String(viewStep || "");
       els.recoveryModal.dataset.grippersOpened = rec.grippers_opened ? "1" : "";
       els.recoveryModal.dataset.sensorsConfirmed = rec.sensors_confirmed
         ? "1"
@@ -4933,6 +4921,15 @@
       return;
     }
     if (op === "liberar_continue") {
+      if (recoveryMaterialSubmitting) return;
+      const liberarCont =
+        els.recoveryActions &&
+        els.recoveryActions.querySelector('[data-recovery="liberar_continue"]');
+      if (liberarCont && liberarCont.disabled) {
+        syncRecoveryLaserReading();
+        return;
+      }
+      recoveryMaterialSubmitting = true;
       markBusy();
       recoveryWantOpen = true;
       try {
@@ -4941,6 +4938,7 @@
           "recovery_material_liberar_continue"
         );
       } finally {
+        recoveryMaterialSubmitting = false;
         recoveryViewKey = "";
         openRecoveryModal();
         await fetchState();
@@ -4991,15 +4989,12 @@
       return;
     }
     if (op === "material_continue") {
-      if (!syncRecoveryMaterialReading()) return;
-      const selector = els.recoveryActions.querySelector("[data-recovery-side-select]");
-      const sides = String(selector.value || "").toUpperCase();
-      recoveryMaterialChoice = sides;
+      if (recoveryMaterialSubmitting || !syncRecoveryMaterialReading()) return;
       recoveryMaterialSubmitting = true;
       markBusy();
       syncRecoveryMaterialReading();
       try {
-        await sendAction("operacion_manual", "recovery_material_continue", { sides: sides });
+        await sendAction("operacion_manual", "recovery_material_continue");
       } finally {
         recoveryMaterialSubmitting = false;
         clearBusy();

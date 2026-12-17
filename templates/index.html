@@ -503,7 +503,7 @@
                       <span class="motion-validate__mark" aria-hidden="true">R</span>
                       <span class="motion-validate__name">Lado R</span>
                     </div>
-                    <p class="motion-laser" id="laserLedR" role="status" aria-label="Láser lado R sin detección">
+                    <p class="motion-laser motion-laser--feed" id="laserLedR" role="status" aria-label="Láser lado R sin detección">
                       <span class="motion-laser__led" aria-hidden="true"></span>
                       <span class="motion-laser__name">Láser</span>
                       <span class="motion-laser__state">Sin detección</span>
@@ -513,13 +513,17 @@
                       <span class="motion-laser__name">Material</span>
                       <span class="motion-laser__state">Ausente</span>
                     </p>
+                    <label class="motion-field motion-field--compact motion-validate__debounce">
+                      <span class="motion-field__label">Debounce láser (ms)</span>
+                      <input type="number" step="1" min="0" max="50" data-motion-path="feed_stage.R.laser_debounce_ms" title="Lado R. ON continuo antes de parar el alimentador. 0 = inmediato.">
+                    </label>
                   </div>
                   <div class="motion-validate__row">
                     <div class="motion-validate__id">
                       <span class="motion-validate__mark" aria-hidden="true">L</span>
                       <span class="motion-validate__name">Lado L</span>
                     </div>
-                    <p class="motion-laser" id="laserLedL" role="status" aria-label="Láser lado L sin detección">
+                    <p class="motion-laser motion-laser--feed" id="laserLedL" role="status" aria-label="Láser lado L sin detección">
                       <span class="motion-laser__led" aria-hidden="true"></span>
                       <span class="motion-laser__name">Láser</span>
                       <span class="motion-laser__state">Sin detección</span>
@@ -529,11 +533,9 @@
                       <span class="motion-laser__name">Material</span>
                       <span class="motion-laser__state">Ausente</span>
                     </p>
-                  </div>
-                  <div class="motion-validate__tools">
-                    <label class="motion-field motion-field--compact">
+                    <label class="motion-field motion-field--compact motion-validate__debounce">
                       <span class="motion-field__label">Debounce láser (ms)</span>
-                      <input type="number" step="1" min="0" max="50" data-motion-path="feed_stage.laser_debounce_ms" title="ON continuo antes de parar el alimentador. 0 = inmediato.">
+                      <input type="number" step="1" min="0" max="50" data-motion-path="feed_stage.L.laser_debounce_ms" title="Lado L. ON continuo antes de parar el alimentador. 0 = inmediato.">
                     </label>
                   </div>
                 </div>
@@ -740,6 +742,9 @@
                   <label class="motion-field">Tras flanco ON (s)
                     <input type="number" min="0.1" max="120" step="0.1" data-pf-side="L" data-pf-key="on_s">
                   </label>
+                  <label class="motion-field">Idle holgura vacía (ms)
+                    <input type="number" min="1000" max="20000" step="100" data-pf-side="L" data-pf-key="empty_idle_ms">
+                  </label>
                 </div>
                 <div class="pf-side-card__actions">
                   <button type="button" class="btn btn-config" data-pf-save="L">Guardar L</button>
@@ -777,6 +782,9 @@
                   </label>
                   <label class="motion-field">Tras flanco ON (s)
                     <input type="number" min="0.1" max="120" step="0.1" data-pf-side="R" data-pf-key="on_s">
+                  </label>
+                  <label class="motion-field">Idle holgura vacía (ms)
+                    <input type="number" min="1000" max="20000" step="100" data-pf-side="R" data-pf-key="empty_idle_ms">
                   </label>
                 </div>
                 <div class="pf-side-card__actions">
@@ -943,6 +951,7 @@
         </div>
         <p class="recovery-text" id="recoveryText"></p>
         <div class="recovery-sensors" id="recoverySensors" hidden>
+          <p class="recovery-sensors__title" id="recoverySensorsTitle">Sensores láser</p>
           <div class="recovery-sensor" data-side="R">
             <span class="recovery-sensor__name" id="recoverySensorNameR">Sensor láser derecho</span>
             <span class="recovery-sensor__state" id="recoverySensorR">—</span>

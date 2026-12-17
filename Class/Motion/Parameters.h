@@ -10,7 +10,7 @@
  * Claves JSON (data/Motion.json) ↔ tune:
  *   feeder.R/L.profile_velocity_pps, secondary_velocity_pps, target_position_counts
  *   feed_stage.dual_speed_enable
- *   feed_stage.laser_debounce_ms (ON continuo antes de parar; 0 = inmediato)
+ *   feed_stage.R/L.laser_debounce_ms (ON continuo antes de parar; 0 = inmediato)
  *   feeder.R/L.speed_switch_ms (cambio V1→V2 independiente por lado)
  *   lmguide.pr_speed_rpm, accel_ms, decel_ms (corte / PR1)
  *   lmguide.travel_pr_speed_rpm, travel_accel_ms, travel_decel_ms (viaje / PR2)
@@ -21,7 +21,7 @@
  *
  * FeedStage (PV): velocidad primaria por lado; opcional secundaria tras
  * speed_switch_ms de ese lado si dual_speed_enable. Paro en su láser tras
- * laser_debounce_ms de ON continuo (filtra parpadeos).
+ * laser_debounce_ms de ese lado de ON continuo (filtra parpadeos).
  *
  * Config vs ejecución: set_tune aplica perfiles a drives una vez
  * (LM PR + feeder PV/608x + mapeo RPDO1→60FF); lmguide_move / feed_stage
@@ -187,7 +187,7 @@ struct MotionTune {
   MotionFeederSideTune feeder[MOTION_SIDE_COUNT];
   MotionLMGuideTune lmguide;
   bool dualSpeedEnable;
-  uint32_t laserDebounceMs;
+  uint32_t laserDebounceMs[MOTION_SIDE_COUNT];
 };
 
 // ── [C] set_data / modelo (NVS) ────────────────────────────────────────────
@@ -216,7 +216,8 @@ static inline void motionTuneSetDefaults(MotionTune* tune) {
   tune->lmguide.travelDecelMs = PARAM_LM_DECEL_MS;
   tune->lmguide.posPuu = 0;
   tune->dualSpeedEnable = PARAM_FEED_DUAL_SPEED_ENABLE;
-  tune->laserDebounceMs = PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT;
+  tune->laserDebounceMs[MOTION_SIDE_R] = PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT;
+  tune->laserDebounceMs[MOTION_SIDE_L] = PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT;
 }
 
 static inline void motionDataSetDefaults(MotionData* data) {

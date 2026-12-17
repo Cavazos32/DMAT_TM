@@ -27,6 +27,9 @@ struct SideLive {
   uint32_t forceLinkId = 0;
   uint32_t forceLinkAt = 0;
   bool clearFault = false;
+  bool emptyIdle = false;
+  uint8_t holguraPhase = 0;
+  bool clearEmptyIdle = true;
 };
 
 static WebServer server(80);
@@ -106,6 +109,8 @@ static void clampSide(PfSideParams& p) {
   if (p.settleMs > 500) p.settleMs = 500;
   if (p.onSec < 0.1f) p.onSec = 0.1f;
   if (p.onSec > 120.0f) p.onSec = 120.0f;
+  if (p.emptyIdleMs < 1000) p.emptyIdleMs = 1000;
+  if (p.emptyIdleMs > 20000) p.emptyIdleMs = 20000;
 }
 
 static bool jsonNum(const String& j, const char* key, float& out) {
@@ -150,12 +155,14 @@ static void appendCfg(String& j, const PfSideParams& c) {
   j += String(c.settleMs);
   j += ",\"on_s\":";
   appendFloat(j, c.onSec, 2);
+  j += ",\"empty_idle_ms\":";
+  j += String(c.emptyIdleMs);
   j += "}";
 }
 
 static String slaveConfigJson(SideLive& live, uint32_t now) {
   String j;
-  j.reserve(340);
+  j.reserve(380);
   j += "{";
   appendCfg(j, live.cfg);
   j += ",\"feed_lock\":";
@@ -177,6 +184,8 @@ static String slaveConfigJson(SideLive& live, uint32_t now) {
   j += ",\"clear_fault\":";
   j += live.clearFault ? "true" : "false";
   if (live.clearFault) live.clearFault = false;
+  j += ",\"clear_empty_idle\":";
+  j += live.clearEmptyIdle ? "true" : "false";
   j += "}";
   return j;
 }
@@ -233,7 +242,11 @@ static void appendSide(String& j, const char* name, const SideLive& s, uint32_t 
   j += s.holgura ? "true" : "false";
   j += ",\"tension\":";
   j += s.tension ? "true" : "false";
-  j += "},";
+  j += "},\"empty_idle\":";
+  j += on && s.emptyIdle ? "true" : "false";
+  j += ",\"holgura_phase\":";
+  j += String(on ? s.holguraPhase : 0);
+  j += ",";
   appendCfg(j, s.cfg);
   j += ",\"force_feed\":";
   j += remainingForceFeed(s, now) ? "true" : "false";
@@ -244,7 +257,7 @@ static void fillStatusJson(String& j, bool serialEnvelope) {
   const uint32_t now = millis();
   const bool stable = masterStable(now);
   const bool ready = stable && gFeedLock;
-  j.reserve(serialEnvelope ? 1600 : 1500);
+  j.reserve(serialEnvelope ? 1800 : 1700);
   if (serialEnvelope) {
     j += "{\"op\":\"status\",\"mcu\":\"prefeeder\",";
     j += "\"feed_lock\":";
@@ -277,7 +290,7 @@ static void sendStatus() {
 
 static bool cfgSame(const PfSideParams& a, const PfSideParams& b) {
   return a.rpm == b.rpm && a.pullerRpm == b.pullerRpm && a.settleMs == b.settleMs
-    && a.onSec == b.onSec;
+    && a.onSec == b.onSec && a.emptyIdleMs == b.emptyIdleMs;
 }
 
 static void cfgLoadNvsSide(char side, PfSideParams& dst) {
@@ -290,6 +303,8 @@ static void cfgLoadNvsSide(char side, PfSideParams& dst) {
   dst.settleMs = (uint16_t)gPrefs.getUShort(key, dst.settleMs);
   snprintf(key, sizeof(key), "%c_on", side);
   dst.onSec = gPrefs.getFloat(key, dst.onSec);
+  snprintf(key, sizeof(key), "%c_idle", side);
+  dst.emptyIdleMs = (uint16_t)gPrefs.getUShort(key, dst.emptyIdleMs);
 }
 
 static void cfgSaveNvsSide(char side, const PfSideParams& src) {
@@ -302,6 +317,8 @@ static void cfgSaveNvsSide(char side, const PfSideParams& src) {
   gPrefs.putUShort(key, src.settleMs);
   snprintf(key, sizeof(key), "%c_on", side);
   gPrefs.putFloat(key, src.onSec);
+  snprintf(key, sizeof(key), "%c_idle", side);
+  gPrefs.putUShort(key, src.emptyIdleMs);
 }
 
 static void cfgLoadNvs() {
@@ -379,6 +396,13 @@ static void handleStatusPost() {
   const bool hasStandby = jsonBool(body, "standby", ignoredStandby);
   const bool hasManualStop = jsonBool(body, "manual_stopped", live->manualStopped);
   const bool hasMoving = jsonBool(body, "moving", live->moving);
+  jsonBool(body, "empty_idle", live->emptyIdle);
+  float phaseN = 0;
+  if (jsonNum(body, "holgura_phase", phaseN)) {
+    if (phaseN < 0) phaseN = 0;
+    if (phaseN > 3) phaseN = 3;
+    live->holguraPhase = (uint8_t)phaseN;
+  }
   live->autoControlSupported = hasStandby && hasManualStop && hasMoving;
   if (live->fault != FAULT_NONE) strncpy(live->state, "error", sizeof(live->state));
   live->lastMs = millis();
@@ -395,6 +419,7 @@ static bool readCfg(const String& body, PfSideParams& cfg) {
   if (jsonNum(body, "puller_rpm", v)) { cfg.pullerRpm = v; any = true; }
   if (jsonNum(body, "settle_ms", v)) { cfg.settleMs = (uint16_t)v; any = true; }
   if (jsonNum(body, "on_s", v)) { cfg.onSec = v; any = true; }
+  if (jsonNum(body, "empty_idle_ms", v)) { cfg.emptyIdleMs = (uint16_t)v; any = true; }
   if (any) clampSide(cfg);
   return any;
 }
@@ -444,18 +469,21 @@ static bool canRearm(const SideLive& live, uint32_t now) {
   return sideOnline(live, now) && forceLinkFresh(live, now) && live.autoControlSupported;
 }
 
-static void requestAutoRearm(SideLive& live, uint32_t now) {
+static void requestAutoRearm(SideLive& live, uint32_t now, bool clearEmptyIdle) {
   live.autoStop = false;
+  live.clearEmptyIdle = clearEmptyIdle;
   live.autoRearm.begin(newForceId(live.autoRearm.id), now, PF_AUTO_REARM_LIFETIME_MS);
 }
 
 static void replySetFeedLockSerial(const String& body) {
-  bool locked = true, rearm = false;
+  bool locked = true, rearm = false, clearEmptyIdle = true;
   if (!jsonBool(body, "locked", locked) ||
       (body.indexOf("\"rearm\":") >= 0 && !jsonBool(body, "rearm", rearm))) {
     Serial.println(F("{\"op\":\"set_feed_lock\",\"ok\":false}"));
     return;
   }
+  if (body.indexOf("\"clear_empty_idle\":") >= 0)
+    jsonBool(body, "clear_empty_idle", clearEmptyIdle);
   const char* target = rearm ? autoTarget(body) : "RL";
   const uint32_t now = millis();
   if (rearm && (!target || (strchr(target, 'L') && !canRearm(liveL, now)) ||
@@ -466,8 +494,8 @@ static void replySetFeedLockSerial(const String& body) {
   }
   gFeedLock = locked;
   if (rearm) {
-    if (strchr(target, 'L')) requestAutoRearm(liveL, now);
-    if (strchr(target, 'R')) requestAutoRearm(liveR, now);
+    if (strchr(target, 'L')) requestAutoRearm(liveL, now, clearEmptyIdle);
+    if (strchr(target, 'R')) requestAutoRearm(liveR, now, clearEmptyIdle);
   } else if (locked) {
     liveL.autoRearm.cancel();
     liveR.autoRearm.cancel();

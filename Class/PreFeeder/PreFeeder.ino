@@ -1,3 +1,4 @@
+#include "config.h"
 #include "ErrorCode.h"
 #include "ForceFeedLease.h"
 #include <HTTPClient.h>
@@ -18,6 +19,7 @@ struct FeedParams {
   float pullerRpm = PULLER_RPM;
   uint16_t settleMs = HOLGURA_SETTLE_MS;
   float onSec = HOLGURA_ON_FEED_SEC;
+  uint32_t emptyIdleMs = HOLGURA_EMPTY_IDLE_MS;
 };
 
 struct StatusPod {
@@ -28,6 +30,8 @@ struct StatusPod {
   uint8_t tension = 0;
   bool manualStopped = false;
   bool moving = false;
+  bool emptyIdle = false;
+  uint8_t holguraPhase = 0;
 };
 
 static FeedParams gFeed;
@@ -36,6 +40,7 @@ struct AutoFeedCommands {
   bool locked = true;
   bool stop = false;
   bool rearm = false;
+  bool clearEmptyIdle = true;
 };
 static AutoFeedCommands gAutoCommands;
 static portMUX_TYPE gAutoCommandsMux = portMUX_INITIALIZER_UNLOCKED;
@@ -97,6 +102,8 @@ static void clampFeed(FeedParams& p) {
   if (p.settleMs > HOLGURA_SETTLE_MS_MAX) p.settleMs = HOLGURA_SETTLE_MS_MAX;
   if (p.onSec < 0.1f) p.onSec = 0.1f;
   if (p.onSec > 120.0f) p.onSec = 120.0f;
+  if (p.emptyIdleMs < HOLGURA_EMPTY_IDLE_MS_MIN) p.emptyIdleMs = HOLGURA_EMPTY_IDLE_MS_MIN;
+  if (p.emptyIdleMs > HOLGURA_EMPTY_IDLE_MS_MAX) p.emptyIdleMs = HOLGURA_EMPTY_IDLE_MS_MAX;
 }
 
 // --- Motores vía MotorControl: Puller=A (loop, 10:1), Feeder=B (tarea, 1:1). ---
@@ -336,7 +343,7 @@ static void stopHolguraFeedCycle(const SensorSnapshot& s) {
   holguraSawOn = false;
 }
 
-static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
+static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s, const FeedParams& p) {
   if (s.holguraOn || !feederDemand || !feedOutputMoving()) {
     resetHolguraEmptyTimer();
     return;
@@ -345,7 +352,7 @@ static void serviceHolguraEmptyIdle(uint32_t nowMs, const SensorSnapshot& s) {
     holguraOffMoving = true;
     holguraOffSinceMs = nowMs;
   }
-  if ((nowMs - holguraOffSinceMs) < HOLGURA_EMPTY_IDLE_MS) return;
+  if ((nowMs - holguraOffSinceMs) < p.emptyIdleMs) return;
   gEmptyIdle = true;
   stopFeederDemand();
 }
@@ -419,7 +426,7 @@ static void FeedingMode(uint32_t nowMs) {
     gManualStopped = true;
     cancelRemoteForceFeed();
   } else if (automatic.rearm) {
-    gEmptyIdle = false;
+    if (automatic.clearEmptyIdle) gEmptyIdle = false;
     gManualStopped = false;
     resetHolguraEmptyTimer();
     holguraOffStoppedSinceMs = 0;
@@ -451,6 +458,11 @@ static void FeedingMode(uint32_t nowMs) {
     return;
   }
 
+  if (gEmptyIdle && s.holguraOn) {
+    gEmptyIdle = false;
+    resetHolguraEmptyTimer();
+  }
+
   if (automatic.locked || feedIdleLatched() || fault != FAULT_NONE) {
     stopFeederDemand();
     holguraOffStoppedSinceMs = 0;
@@ -462,7 +474,7 @@ static void FeedingMode(uint32_t nowMs) {
     beginHolguraFeed(s);
   serviceHolguraFeed(nowMs, s, p);
 
-  serviceHolguraEmptyIdle(nowMs, s);
+  serviceHolguraEmptyIdle(nowMs, s, p);
   applyFeedOutputs(p);
 }
 static StatusPod gStatus;
@@ -480,12 +492,16 @@ static void publishStatus() {
   n.cylinder = gSnap.cylinderOpen;
   n.holgura = gSnap.holguraOn;
   n.tension = gSnap.tensionOn;
+  n.emptyIdle = gEmptyIdle;
+  n.holguraPhase = (uint8_t)holguraPhase;
   if (!statusMux) return;
   if (xSemaphoreTake(statusMux, portMAX_DELAY)) {
     if (n.state != gStatus.state || n.fault != gStatus.fault || n.cylinder != gStatus.cylinder
         || n.holgura != gStatus.holgura || n.tension != gStatus.tension
         || n.manualStopped != gStatus.manualStopped
-        || n.moving != gStatus.moving) {
+        || n.moving != gStatus.moving
+        || n.emptyIdle != gStatus.emptyIdle
+        || n.holguraPhase != gStatus.holguraPhase) {
       gStatus = n;
       statusDirty = true;
     }
@@ -588,7 +604,10 @@ static void applyConfigJson(const String& body, uint32_t requestedAt) {
   if (jsonNum(cfg, "puller_rpm", v)) next.pullerRpm = v;
   if (jsonNum(cfg, "settle_ms", v)) next.settleMs = (uint16_t)v;
   if (jsonNum(cfg, "on_s", v)) next.onSec = v;
+  if (jsonNum(cfg, "empty_idle_ms", v)) next.emptyIdleMs = (uint32_t)v;
   bool locked = true, stop = false, bit = false;
+  bool clearEmptyIdle = true;
+  jsonBoolCfg(body, "clear_empty_idle", clearEmptyIdle);
   const bool hasLock = jsonBoolCfg(body, "feed_lock", locked);
   jsonBoolCfg(body, "auto_stop", stop);
   const uint32_t rearmId = configUInt(body, "auto_rearm_id");
@@ -603,7 +622,10 @@ static void applyConfigJson(const String& body, uint32_t requestedAt) {
   } else if (hasLock && rearmId && rearmId != gLastAutoRearmId && age < rearmMs &&
              age < PF_FORCE_CONFIG_GAP_MS) {
     gLastAutoRearmId = rearmId;
-    if (!gAutoCommands.stop) gAutoCommands.rearm = true;
+    if (!gAutoCommands.stop) {
+      gAutoCommands.rearm = true;
+      gAutoCommands.clearEmptyIdle = clearEmptyIdle;
+    }
   }
   portEXIT_CRITICAL(&gAutoCommandsMux);
   const bool remote = !stop && jsonBoolCfg(body, "force_feed", bit) && bit;
@@ -624,19 +646,20 @@ static void applyConfigJson(const String& body, uint32_t requestedAt) {
   if (!paramMux) return;
   if (xSemaphoreTake(paramMux, portMAX_DELAY)) {
     const bool changed = next.rpm != gFeed.rpm || next.pullerRpm != gFeed.pullerRpm
-      || next.settleMs != gFeed.settleMs || next.onSec != gFeed.onSec;
+      || next.settleMs != gFeed.settleMs || next.onSec != gFeed.onSec
+      || next.emptyIdleMs != gFeed.emptyIdleMs;
     gFeed = next;
     xSemaphoreGive(paramMux);
     if (changed)
-      Serial.printf("[PF] config rpm %.1f puller %.1f settle %u on %.2f\n",
-                    next.rpm, next.pullerRpm, next.settleMs, next.onSec);
+      Serial.printf("[PF] config rpm %.1f puller %.1f settle %u on %.2f idle %u\n",
+                    next.rpm, next.pullerRpm, next.settleMs, next.onSec, next.emptyIdleMs);
   }
 }
 
 static bool httpPostStatus(const StatusPod& pod) {
   const PfRunState state = (PfRunState)pod.state;
   String body;
-  body.reserve(220);
+  body.reserve(280);
   body += "{\"side\":\"";
   body += PF_SIDE_TAG;
   body += "\",\"state\":\"";
@@ -654,7 +677,11 @@ static bool httpPostStatus(const StatusPod& pod) {
   body += pod.holgura ? "true" : "false";
   body += ",\"tension\":";
   body += pod.tension ? "true" : "false";
-  body += "}}";
+  body += "},\"empty_idle\":";
+  body += pod.emptyIdle ? "true" : "false";
+  body += ",\"holgura_phase\":";
+  body += String(pod.holguraPhase);
+  body += "}";
 
   HTTPClient http;
   http.setConnectTimeout(600);

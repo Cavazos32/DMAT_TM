@@ -9,7 +9,8 @@ struct PfSideParams {
   float pullerRpm;
   uint16_t settleMs;
   float onSec;
+  uint16_t emptyIdleMs;
 };
 
-static constexpr PfSideParams PF_PARAMS_L = { 60.0f, 60.0f, 150, 2.0f };
-static constexpr PfSideParams PF_PARAMS_R = { 60.0f, 60.0f, 150, 2.0f };
+static constexpr PfSideParams PF_PARAMS_L = { 60.0f, 60.0f, 150, 2.0f, 5000 };
+static constexpr PfSideParams PF_PARAMS_R = { 60.0f, 60.0f, 150, 2.0f, 5000 };

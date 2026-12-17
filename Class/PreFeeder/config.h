@@ -61,4 +61,6 @@ constexpr uint16_t HOLGURA_SETTLE_MS = 150;
 constexpr uint16_t HOLGURA_SETTLE_MS_MIN = 10;
 constexpr uint16_t HOLGURA_SETTLE_MS_MAX = 500;
 constexpr float HOLGURA_ON_FEED_SEC = 2.0f;
-constexpr uint32_t HOLGURA_EMPTY_IDLE_MS = 8000;
+constexpr uint32_t HOLGURA_EMPTY_IDLE_MS = 5000;
+constexpr uint32_t HOLGURA_EMPTY_IDLE_MS_MIN = 1000;
+constexpr uint32_t HOLGURA_EMPTY_IDLE_MS_MAX = 20000;

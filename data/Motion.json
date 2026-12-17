@@ -25,6 +25,11 @@
   },
   "feed_stage": {
     "dual_speed_enable": true,
-    "laser_debounce_ms": 30
+    "R": {
+      "laser_debounce_ms": 50
+    },
+    "L": {
+      "laser_debounce_ms": 30
+    }
   }
 }

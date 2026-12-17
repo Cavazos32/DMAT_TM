@@ -354,7 +354,7 @@ static FeedStageSideWarn gFeedSideWarn[MOTION_SIDE_COUNT] = {
     FEED_WARN_NONE, FEED_WARN_NONE};
 static bool gFeedDualSpeed = false;
 static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};
-static uint32_t gFeedLaserDebounceMs = 0;
+static uint32_t gFeedLaserDebounceMs[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedLaserOnSince[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel1Pps[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedVel2Pps[MOTION_SIDE_COUNT] = {0, 0};
@@ -889,10 +889,10 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedMotionKickDone[MOTION_SIDE_R] = false;
   gFeedMotionKickDone[MOTION_SIDE_L] = false;
   gFeedDualSpeed = gTune.dualSpeedEnable;
-  gFeedLaserDebounceMs = gTune.laserDebounceMs;
-  if (gFeedLaserDebounceMs > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
-    gFeedLaserDebounceMs = PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
+    gFeedLaserDebounceMs[i] = gTune.laserDebounceMs[i];
+    if (gFeedLaserDebounceMs[i] > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
+      gFeedLaserDebounceMs[i] = PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
     gFeedSpeedSwitchMs[i] = gTune.feeder[i].speedSwitchMs;
     gFeedLaserOnSince[i] = 0;
     gFeedVel1Pps[i] = gTune.feeder[i].profileVelocityPps;
@@ -1239,8 +1239,8 @@ static bool feedStageTick() {
           if (laserOn) {
             if (!gFeedLaserOnSince[i]) gFeedLaserOnSince[i] = nowMs;
             if (!gFeedDiag[i].tLaserOn) gFeedDiag[i].tLaserOn = nowMs;
-            if (gFeedLaserDebounceMs == 0 ||
-                (nowMs - gFeedLaserOnSince[i]) >= gFeedLaserDebounceMs) {
+            if (gFeedLaserDebounceMs[i] == 0 ||
+                (nowMs - gFeedLaserOnSince[i]) >= gFeedLaserDebounceMs[i]) {
               if (!feedStageStopForLaser(side)) break;
             }
           } else {
@@ -1810,11 +1810,21 @@ static void applyTuneFromJson(const char* json) {
   if ((uint32_t)swL > PARAM_FEED_SPEED_SWITCH_MS_MAX) swL = (long)PARAM_FEED_SPEED_SWITCH_MS_MAX;
   gTune.feeder[MOTION_SIDE_R].speedSwitchMs = (uint32_t)swR;
   gTune.feeder[MOTION_SIDE_L].speedSwitchMs = (uint32_t)swL;
-  long debMs = jsonReadLong(json, "feed_laser_debounce_ms", (long)gTune.laserDebounceMs);
-  if (debMs < 0) debMs = 0;
-  if ((uint32_t)debMs > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
-    debMs = (long)PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
-  gTune.laserDebounceMs = (uint32_t)debMs;
+  long debLegacy = jsonReadLong(json, "feed_laser_debounce_ms", -1);
+  long debR = jsonReadLong(json, "feed_r_laser_debounce_ms", -1);
+  long debL = jsonReadLong(json, "feed_l_laser_debounce_ms", -1);
+  if (debR < 0)
+    debR = (debLegacy >= 0) ? debLegacy : (long)gTune.laserDebounceMs[MOTION_SIDE_R];
+  if (debL < 0)
+    debL = (debLegacy >= 0) ? debLegacy : (long)gTune.laserDebounceMs[MOTION_SIDE_L];
+  if (debR < 0) debR = 0;
+  if (debL < 0) debL = 0;
+  if ((uint32_t)debR > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
+    debR = (long)PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
+  if ((uint32_t)debL > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
+    debL = (long)PARAM_FEED_LASER_DEBOUNCE_MS_MAX;
+  gTune.laserDebounceMs[MOTION_SIDE_R] = (uint32_t)debR;
+  gTune.laserDebounceMs[MOTION_SIDE_L] = (uint32_t)debL;
 }
 
 static void applyDataFromJson(const char* json) {
@@ -1993,6 +2003,8 @@ static void handleSerialLine(char* line) {
         strstr(line, "feed_r_vel2_pps") || strstr(line, "feed_l_vel2_pps") ||
         strstr(line, "feed_dual_speed_enable") ||
         strstr(line, "feed_laser_debounce_ms") ||
+        strstr(line, "feed_r_laser_debounce_ms") ||
+        strstr(line, "feed_l_laser_debounce_ms") ||
         strstr(line, "feed_speed_switch_ms") || strstr(line, "feed_r_speed_switch_ms") ||
         strstr(line, "feed_l_speed_switch_ms") ||
         strstr(line, "feed_r_target_counts") || strstr(line, "feed_l_target_counts") ||

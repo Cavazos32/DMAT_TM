@@ -59,9 +59,9 @@ Las siguientes descripciones e instrucciones son literales. Las instrucciones de
 | E045 | Motion | Error | Alimentación interrumpida. | Verifica por qué se detuvo la alimentación y que no exista una orden de paro activa. |
 | E046 | Main | Error | No se confirmó el restablecimiento del sistema. | Consulta si existe un código específico activo; si no se identifica la causa, solicita revisión técnica. |
 | E047 | Motion | Error | Alarma del drive LM Guide. | Pulsa Reset para restablecer la alarma del drive; verifica la posición del LM Guide antes de continuar. |
-| E053 | Motion | Error | Material terminado en lado R. | Verifica el suministro derecho. Pulsa Reset y sigue la recuperación. |
-| E054 | Motion | Error | Material terminado en lado L. | Verifica el suministro izquierdo. Pulsa Reset y sigue la recuperación. |
-| E055 | Motion | Error | Material terminado en ambos lados. | Verifica el suministro de ambos lados. Pulsa Reset y sigue la recuperación. |
+| E053 | Motion | Error | Material terminado en lado R. | Libera las piezas, retira el material de los láseres y pulsa Continuar. La purga usa los lados con material. |
+| E054 | Motion | Error | Material terminado en lado L. | Libera las piezas, retira el material de los láseres y pulsa Continuar. La purga usa los lados con material. |
+| E055 | Motion | Error | Material terminado en ambos lados. | Libera las piezas y pulsa Continuar. Si ambos lados siguen vacíos, coloca material y vuelve a Continuar. |
 | E070 | Andon | Comunicación | No hay puerto seleccionado. | Abre Conexión, selecciona el puerto de Andon y pulsa Probar. |
 | E071 | Andon | Comunicación | El puerto seleccionado no es el MCU Andon. | Abre Conexión, selecciona el puerto correcto de Andon y pulsa Probar. |
 | E072 | Andon | Comunicación | El puerto no respondió. | Abre Conexión y prueba el puerto de Andon; si persiste, solicita revisión. |

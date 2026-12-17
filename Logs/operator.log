@@ -66,3 +66,137 @@
 16/12/26 10:25:56.628 | L006 | Continuar material
 16/12/26 10:27:08.313 | L006 | purga
 16/12/26 10:38:43.011 | L006 | parametros
+17/12/26 10:03:46.558 | Parámetro | Batch depósito 1→50
+17/12/26 10:03:49.739 | Parámetro | Despeje pinzas mm 0→20
+17/12/26 10:07:20.931 | Parámetro | Debounce láser L ms 30→18; Debounce láser R ms 30→12
+17/12/26 10:07:51.845 | Parámetro | Debounce láser L ms 18→30; Debounce láser R ms 12→30
+17/12/26 11:21:40.142 | Parámetro | Debounce láser R ms 30→50
+17/12/26 11:21:50.551 | Parámetro | Longitud 575→230 mm
+17/12/26 11:21:53.376 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+17/12/26 11:21:53.441 | R001 / L001 | Iniciar lote
+17/12/26 11:22:18.999 | ======== LOTE 1 | Completado ========
+17/12/26 11:22:32.026 | Parámetro | Comp Dual -1→0; Comp R 1.5→0; Comp L 1.8→0
+17/12/26 11:27:34.274 | Parámetro | Cantidad 10→6
+17/12/26 11:27:42.862 | ======== LOTE 2 | Cantidad: 6 | Lados: LR ========
+17/12/26 11:27:42.877 | R001 / L001 | Iniciar lote
+17/12/26 11:27:58.845 | ======== LOTE 2 | Completado ========
+17/12/26 11:29:19.728 | Parámetro | Comp L 0→0.5
+17/12/26 11:29:23.165 | Parámetro | Comp L 0.5→0.7
+17/12/26 11:29:42.663 | Parámetro | Cantidad 6→100
+17/12/26 11:30:11.339 | Parámetro | Batch depósito 50→25
+17/12/26 11:30:44.700 | ======== LOTE 3 | Cantidad: 100 | Lados: LR ========
+17/12/26 11:30:44.720 | R001 / L001 | Iniciar lote
+17/12/26 11:31:21.128 | L006 | Liberar piezas
+17/12/26 11:31:50.737 | L006 | Continuar liberación
+17/12/26 11:31:55.466 | L006 | Parámetro | Lados feed LR→L
+17/12/26 11:32:04.784 | L006 | Habilitar lado
+17/12/26 11:32:09.478 | L006 | Reanudar
+17/12/26 11:32:44.187 | L014 | Liberar piezas
+17/12/26 11:33:17.549 | L014 | Continuar liberación
+17/12/26 11:35:02.362 | L014 | Continuar material
+17/12/26 11:35:31.204 | L014 | Reintentar sensores
+17/12/26 11:35:59.121 | L014 | Detener purga
+17/12/26 11:36:01.891 | L014 | Continuar material
+17/12/26 11:36:07.429 | L014 | mute_buzzer
+17/12/26 11:37:01.514 | ======== LOTE 3 | Abortado ========
+17/12/26 11:37:04.019 | Parámetro | Lados feed L→LR
+17/12/26 11:38:59.330 | Parámetro | Cantidad 100→4
+17/12/26 11:41:29.063 | ERROR: E093 PreAlimentador L: Falla de cilindro.
+17/12/26 11:42:49.745 | ERROR: E093 PreAlimentador L: Falla de cilindro.
+17/12/26 11:43:47.391 | ERROR: E093 PreAlimentador L: Falla de cilindro.
+17/12/26 11:44:01.398 | ERROR: E093 PreAlimentador L: Falla de cilindro.
+17/12/26 11:47:48.615 | Parámetro | Longitud 575→230 mm
+17/12/26 11:48:05.077 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+17/12/26 11:48:05.094 | R001 / L001 | Iniciar lote
+17/12/26 11:48:31.049 | ======== LOTE 1 | Completado ========
+17/12/26 11:48:40.608 | Parámetro | Cantidad 10→30
+17/12/26 11:48:52.303 | ======== LOTE 2 | Cantidad: 30 | Lados: LR ========
+17/12/26 11:48:52.496 | R001 / L001 | Iniciar lote
+17/12/26 11:49:58.787 | R006 / L006 | Reanudar
+17/12/26 11:50:02.076 | R006 / L006 | Pausa
+17/12/26 11:50:15.080 | R007 / L007 | Reanudar
+17/12/26 11:50:28.608 | R010 / L010 | Pausa
+17/12/26 11:50:36.660 | R010 / L010 | Reanudar
+17/12/26 11:50:44.744 | R012 / L012 | Pausa
+17/12/26 11:52:01.501 | R013 / L013 | Reanudar
+17/12/26 11:52:02.948 | R013 / L013 | Pausa
+17/12/26 11:52:16.455 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 11:52:29.340 | R013 / L013 | Reset
+17/12/26 11:52:44.961 | R013 / L013 | mute_buzzer
+17/12/26 11:53:04.413 | R013 / L013 | Confirmar sensores apagados
+17/12/26 11:53:40.336 | R013 / L013 | parametros
+17/12/26 12:04:51.807 | Parámetro | Longitud 575→230 mm
+17/12/26 12:05:03.731 | Parámetro | Cantidad 10→30
+17/12/26 12:05:13.139 | ======== LOTE 1 | Cantidad: 30 | Lados: LR ========
+17/12/26 12:05:13.155 | R001 / L001 | Iniciar lote
+17/12/26 12:06:17.537 | ======== LOTE 1 | Completado ========
+17/12/26 12:06:46.869 | Parámetro | PreAlim L idle holgura vacía ms 5000→3000
+17/12/26 12:07:07.704 | ======== LOTE 2 | Cantidad: 30 | Lados: LR ========
+17/12/26 12:07:07.720 | R001 / L001 | Iniciar lote
+17/12/26 12:07:16.705 | R001 / L001 | Pausa
+17/12/26 12:07:21.483 | R002 / L002 | parametros
+17/12/26 12:07:35.212 | R002 / L002 | Parámetro | PreAlim R idle holgura vacía ms 5000→3000
+17/12/26 12:07:43.179 | R002 / L002 | parametros
+17/12/26 12:07:56.783 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:08:06.037 | R002 / L002 | mute_buzzer
+17/12/26 12:08:12.377 | R002 / L002 | Reset
+17/12/26 12:08:18.474 | R002 / L002 | Confirmar sensores apagados
+17/12/26 12:09:30.847 | ======== LOTE 2 | Abortado ========
+17/12/26 12:09:36.601 | R002 / L002 | parametros
+17/12/26 12:15:40.362 | Parámetro | Longitud 575→230 mm
+17/12/26 12:15:49.471 | Parámetro | Cantidad 10→300
+17/12/26 12:16:18.697 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:16:22.166 | Parámetro | Cantidad 300→200
+17/12/26 12:16:26.424 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:16:33.258 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:16:52.662 | Parámetro | Cantidad 200→20
+17/12/26 12:16:59.893 | ======== LOTE 1 | Cantidad: 20 | Lados: LR ========
+17/12/26 12:16:59.911 | R001 / L001 | Iniciar lote
+17/12/26 12:17:28.669 | R006 / L006 | Pausa
+17/12/26 12:17:32.745 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:17:43.460 | R007 / L007 | Reset
+17/12/26 12:17:50.695 | R007 / L007 | Confirmar sensores apagados
+17/12/26 12:18:00.015 | R007 / L007 | Reanudar
+17/12/26 12:18:08.114 | R008 / L008 | Pausa
+17/12/26 12:18:14.681 | R008 / L008 | parametros
+17/12/26 12:18:31.897 | R008 / L008 | Parámetro | PreAlim L idle holgura vacía ms 3000→2000
+17/12/26 12:18:32.066 | R008 / L008 | Parámetro | PreAlim L idle holgura vacía ms 3000→2000
+17/12/26 12:18:37.428 | R008 / L008 | Parámetro | PreAlim R idle holgura vacía ms 3000→2000
+17/12/26 12:18:37.612 | R008 / L008 | Parámetro | PreAlim R idle holgura vacía ms 3000→2000
+17/12/26 12:18:48.253 | R008 / L008 | Posición inicial
+17/12/26 12:18:54.249 | R008 / L008 | purga
+17/12/26 12:19:19.661 | R008 / L008 | purga_alimentar
+17/12/26 12:19:23.440 | R008 / L008 | purga_continuar
+17/12/26 12:19:31.973 | R008 / L008 | Reanudar
+17/12/26 12:19:46.131 | ======== LOTE 1 | Completado ========
+17/12/26 12:20:00.785 | Parámetro | Cantidad 20→30
+17/12/26 12:20:20.915 | ======== LOTE 2 | Cantidad: 30 | Lados: LR ========
+17/12/26 12:20:20.960 | R001 / L001 | Iniciar lote
+17/12/26 12:20:33.057 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 12:21:14.226 | R002 / L002 | Reset
+17/12/26 12:21:19.572 | R002 / L002 | Confirmar sensores apagados
+17/12/26 12:21:36.607 | R002 / L002 | Reanudar
+17/12/26 12:22:13.731 | R010 / L010 | Pausa
+17/12/26 12:22:17.010 | R011 / L011 | parametros
+17/12/26 12:22:31.588 | R011 / L011 | Parámetro | PreAlim L idle holgura vacía ms 2000→3500
+17/12/26 12:22:37.612 | R011 / L011 | Parámetro | PreAlim R idle holgura vacía ms 2000→3500
+17/12/26 12:23:02.592 | R011 / L011 | Reanudar
+17/12/26 12:23:12.851 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 12:23:20.589 | R013 / L013 | Reset
+17/12/26 12:23:25.928 | R013 / L013 | Confirmar sensores apagados
+17/12/26 12:23:35.158 | R013 / L013 | Reanudar
+17/12/26 12:23:46.230 | R015 / L015 | Pausa
+17/12/26 12:24:02.323 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 12:25:09.694 | R015 / L015 | mute_buzzer
+17/12/26 12:25:21.096 | R015 / L015 | Reset
+17/12/26 12:25:31.357 | R015 / L015 | Confirmar sensores apagados
+17/12/26 13:16:48.706 | Parámetro | Longitud 575→230 mm
+17/12/26 13:17:05.085 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+17/12/26 13:17:05.161 | R001 / L001 | Iniciar lote
+17/12/26 13:17:14.605 | ERROR: E033 Motion: Timeout de láser lado R.
+17/12/26 13:17:22.399 | R001 / L001 | Reset
+17/12/26 13:17:30.699 | R001 / L001 | Confirmar sensores apagados
+17/12/26 13:17:48.823 | R001 / L001 | Reanudar
+17/12/26 13:18:10.862 | ======== LOTE 1 | Completado ========
+17/12/26 13:18:22.251 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+17/12/26 13:18:50.682 | Reset

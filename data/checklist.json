@@ -1,66 +1,6 @@
 [
   {
     "empleado": "10432",
-    "fecha": "2026-12-03 12:12:38",
-    "resultado": "ok",
-    "ciclos_mant": 2436,
-    "ciclos_mant_r": 1477,
-    "ciclos_mant_l": 1556,
-    "mm_l": 410.0,
-    "mm_r": 410.0
-  },
-  {
-    "empleado": "10432",
-    "fecha": "2026-12-03 13:41:18",
-    "resultado": "ok",
-    "ciclos_mant": 2439,
-    "ciclos_mant_r": 1479,
-    "ciclos_mant_l": 1558,
-    "mm_l": 410.0,
-    "mm_r": 410.0
-  },
-  {
-    "empleado": "10432",
-    "fecha": "2026-12-03 13:58:35",
-    "resultado": "ok",
-    "ciclos_mant": 2451,
-    "ciclos_mant_r": 1490,
-    "ciclos_mant_l": 1569,
-    "mm_l": 603.0,
-    "mm_r": 603.0
-  },
-  {
-    "empleado": "10432",
-    "fecha": "2026-12-03 14:04:44",
-    "resultado": "ok",
-    "ciclos_mant": 2454,
-    "ciclos_mant_r": 1492,
-    "ciclos_mant_l": 1571,
-    "mm_l": 603.0,
-    "mm_r": 603.0
-  },
-  {
-    "empleado": "10432",
-    "fecha": "2026-12-03 15:20:26",
-    "resultado": "ok",
-    "ciclos_mant": 2534,
-    "ciclos_mant_r": 1526,
-    "ciclos_mant_l": 1650,
-    "mm_l": 710.0,
-    "mm_r": 710.0
-  },
-  {
-    "empleado": "10432",
-    "fecha": "2026-12-04 08:19:05",
-    "resultado": "ok",
-    "ciclos_mant": 2591,
-    "ciclos_mant_r": 1578,
-    "ciclos_mant_l": 1706,
-    "mm_l": 510.0,
-    "mm_r": 509.5
-  },
-  {
-    "empleado": "10432",
     "fecha": "2026-12-04 10:36:03",
     "resultado": "ok",
     "ciclos_mant": 2632,
@@ -496,6 +436,66 @@
     "ciclos_mant": 4227,
     "ciclos_mant_r": 3097,
     "ciclos_mant_l": 3279,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 10:02:47",
+    "resultado": "ok",
+    "ciclos_mant": 4245,
+    "ciclos_mant_r": 3107,
+    "ciclos_mant_l": 3296,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 11:21:01",
+    "resultado": "ok",
+    "ciclos_mant": 4246,
+    "ciclos_mant_r": 3107,
+    "ciclos_mant_l": 3296,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 11:46:35",
+    "resultado": "ok",
+    "ciclos_mant": 4268,
+    "ciclos_mant_r": 3119,
+    "ciclos_mant_l": 3317,
+    "mm_l": 200.0,
+    "mm_r": 203.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 12:04:48",
+    "resultado": "ok",
+    "ciclos_mant": 4286,
+    "ciclos_mant_r": 3136,
+    "ciclos_mant_l": 3334,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 12:15:34",
+    "resultado": "ok",
+    "ciclos_mant": 4303,
+    "ciclos_mant_r": 3152,
+    "ciclos_mant_l": 3350,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-17 13:16:42",
+    "resultado": "ok",
+    "ciclos_mant": 4328,
+    "ciclos_mant_r": 3176,
+    "ciclos_mant_l": 3374,
     "mm_l": 200.0,
     "mm_r": 200.0
   }

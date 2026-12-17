@@ -95,6 +95,7 @@ private:
   volatile float _accel_override = -1.0f; 
 
   volatile bool  _hold_on_zero = false;  
+  volatile bool  _enabled = false;
   volatile int   _dir_sign = +1;         
 
   uint16_t _microstep = STEPPERRMT_DEFAULT_MICROSTEP;  
