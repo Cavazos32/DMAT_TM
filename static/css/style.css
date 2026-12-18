@@ -542,6 +542,21 @@ html[data-theme="light"] body {
   background: rgba(234, 179, 8, 0.14);
 }
 
+.status-banner--materialista {
+  border-left-color: var(--pause);
+  background: rgba(234, 179, 8, 0.18);
+}
+
+.status-banner--materialista .status-banner__label {
+  color: color-mix(in srgb, var(--pause) 75%, #713f12);
+  font-weight: 800;
+}
+
+.status-banner--materialista .status-banner__detail {
+  font-weight: 700;
+  font-size: 1.15rem;
+}
+
 .status-banner__lead {
   display: flex;
   flex-direction: column;
@@ -602,7 +617,8 @@ html[data-theme="light"] body {
   background: var(--error);
 }
 
-.status-banner--warning .status-banner__dot {
+.status-banner--warning .status-banner__dot,
+.status-banner--materialista .status-banner__dot {
   background: var(--pause);
   box-shadow: 0 0 10px var(--pause);
 }
@@ -3694,6 +3710,16 @@ output.prod-field__input--readonly {
   letter-spacing: 0.02em;
   color: var(--error);
   line-height: 1.35;
+}
+
+.recovery-error-box.is-materialista {
+  border-color: var(--pause);
+  background: rgba(234, 179, 8, 0.14);
+}
+
+.recovery-error-box.is-materialista .recovery-error-box__title,
+.recovery-error-box.is-materialista .recovery-error-box__code {
+  color: color-mix(in srgb, var(--pause) 75%, #713f12);
 }
 
 .recovery-sensor {

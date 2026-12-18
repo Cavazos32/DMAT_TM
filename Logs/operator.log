@@ -629,3 +629,42 @@
 18/12/26 11:40:40.372 | L059 | Purga END
 18/12/26 11:40:47.121 | L059 | Reanudar
 18/12/26 11:43:05.022 | ======== LOTE 4 | Completado ========
+18/12/26 15:34:24.542 | Parámetro | Longitud 575→230 mm
+18/12/26 15:34:30.730 | Parámetro | Cantidad 10→30
+18/12/26 15:34:33.345 | ======== LOTE 1 | Cantidad: 30 | Lados: LR ========
+18/12/26 15:34:33.361 | R001 / L001 | Purga START
+18/12/26 15:34:33.362 | R001 / L001 | Iniciar lote
+18/12/26 15:34:37.544 | R001 / L001 | Purga END
+18/12/26 15:34:56.166 | L003 | Liberar piezas
+18/12/26 15:35:00.172 | L004 | Purga START
+18/12/26 15:35:00.173 | L004 | Continuar liberación
+18/12/26 15:35:05.629 | L004 | Parámetro | Lados feed LR→L
+18/12/26 15:35:05.630 | L004 | Purga END
+18/12/26 15:35:10.529 | L004 | Reanudar
+18/12/26 15:36:18.604 | L011 | Liberar piezas
+18/12/26 15:36:33.956 | L011 | Continuar liberación
+18/12/26 15:39:06.518 | L011 | Purga START
+18/12/26 15:39:06.519 | L011 | Continuar material
+18/12/26 15:39:17.559 | L011 | Parámetro | Lados feed L→LR
+18/12/26 15:39:17.560 | R003 | Purga END
+18/12/26 15:39:22.490 | R003 | Reanudar
+18/12/26 15:40:01.702 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 15:40:07.495 | R014 / L014 | Reset
+18/12/26 15:40:08.926 | R014 / L014 | Purga START
+18/12/26 15:40:08.926 | R014 / L014 | Confirmar sensores apagados
+18/12/26 15:40:14.568 | R014 / L014 | Purga END
+18/12/26 15:40:18.257 | R014 / L014 | Reanudar
+18/12/26 15:40:27.090 | ======== LOTE 1 | Completado ========
+18/12/26 15:41:05.824 | ======== LOTE 2 | Cantidad: 30 | Lados: LR ========
+18/12/26 15:41:05.839 | R001 / L001 | Purga START
+18/12/26 15:41:05.964 | R001 / L001 | Iniciar lote
+18/12/26 15:41:08.989 | R001 / L001 | Purga END
+18/12/26 15:41:31.340 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 15:41:36.343 | R006 / L006 | Reset
+18/12/26 15:41:57.680 | R006 / L006 | Purga START
+18/12/26 15:41:57.681 | R006 / L006 | Confirmar sensores apagados
+18/12/26 15:42:08.458 | R006 / L006 | Purga END
+18/12/26 15:42:37.175 | R006 / L006 | Reanudar
+18/12/26 15:43:12.234 | ======== LOTE 2 | Completado ========
+18/12/26 15:43:19.501 | ERROR: E096 PreAlimentador R: Falla de cilindro.
+18/12/26 15:43:57.457 | ERROR: E096 PreAlimentador R: Falla de cilindro.

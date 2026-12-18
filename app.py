@@ -239,6 +239,10 @@ _SIDE_READY = {
     "need_purge_L": False,
     "purge_ok_R": False,
     "purge_ok_L": False,
+    "mat_absent_R": False,
+    "mat_absent_L": False,
+    "require_holgura_R": False,
+    "require_holgura_L": False,
     "both_empty_lock": False,
 }
 _MATERIAL_REC = {
@@ -1329,6 +1333,7 @@ def _actuators_sync_from_motion_status(status: dict | None) -> bool:
     """Marca online solo si ready + servo_on + lm_homed. Baja a offline si falta algo."""
     if not isinstance(status, dict):
         return False
+    _side_note_motion_material(status)
     ready = (
         status.get("feeder_r_ready") is True
         and status.get("feeder_l_ready") is True
@@ -3886,6 +3891,7 @@ _PF_MANUAL_HOLD = {"L": 0.0, "R": 0.0}
 _PF_MANUAL_HOLD_S = 1.2
 _PF_MANUAL_COMMAND_S = 1.2
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
+_PF_MANUAL_REARMED: set[str] = set()
 _PF_CONTROL_LOCK = threading.RLock()
 _PF_STABILIZE_LOCK = threading.Lock()
 _PF_STABILIZE_ACTIVE = False
@@ -4200,15 +4206,18 @@ def _prefeeder_status_get() -> dict | None:
     return None
 
 
-def _prefeeder_fault_codes_active(status: dict | None) -> list[str]:
+def _prefeeder_fault_codes_active(status: dict | None, sides: str | None = None) -> list[str]:
     """Fallas vigentes del PreAlimentador.
 
-    Lado fuera de feed_sides: se ignora por completo (no espera ni bloquea).
+    Lado fuera de feed_sides (o de `sides` si se indica): se ignora por completo.
     """
     codes = error_codes.prefeeder_fault_codes(status)
     if not codes:
         return []
-    watched = set(_active_feed_sides())
+    if sides is None:
+        watched = set(_active_feed_sides())
+    else:
+        watched = {s for s in ("R", "L") if s in str(sides).upper()}
     out: list[str] = []
     for code in codes:
         if code in _PFEEDER_CODES_L and "L" not in watched:
@@ -4335,11 +4344,13 @@ def _prefeeder_set_feed_lock(
         data = {"op": "set_feed_lock", "locked": bool(locked)}
         if not rearm_side:
             return _prefeeder_reply_ok(_prefeeder_cmd(data), "set_feed_lock")
-        if not locked or rearm_side not in ("R", "L", "RL"):
+        if rearm_side not in ("R", "L", "RL"):
             return False
         data.update(rearm=True, side=rearm_side, clear_empty_idle=bool(clear_empty_idle))
         sent = _send_prefeeder_serial([_compact(data)], deadline=time.monotonic() + 1.0)
-        return _prefeeder_control_reply(sent, "set_feed_lock", side=rearm_side, rearm=True, locked=True)
+        return _prefeeder_control_reply(
+            sent, "set_feed_lock", side=rearm_side, rearm=True, locked=bool(locked)
+        )
 
 
 def _prefeeder_control_reply(sent: dict, op: str, **expected) -> bool:
@@ -4371,6 +4382,7 @@ def _prefeeder_wait_control_status(check, deadline: float) -> dict | None:
             _PF_CACHED_STATUS = status
             _PF_CACHED_AT = time.monotonic()
             _prefeeder_reconcile_pushed_from_status(status)
+            _prefeeder_note_status(status)
             if check(status):
                 return status
         time.sleep(0.05)
@@ -4582,11 +4594,17 @@ def _prefeeder_prepare_operator_rearm(sides: str, *, resume: bool = False) -> tu
                 and st_now[side].get("online") is True
                 and st_now[side].get("standby") is False
                 and st_now[side].get("manual_stopped") is False
+                and (
+                    st_now[side].get("empty_idle") is False
+                    or _prefeeder_side_holgura_on(st_now, side) is True
+                )
                 and st_now[side].get("moving") is False
                 for side in targets
             )
         if not _prefeeder_wait_control_status(ready, time.monotonic() + 2.0):
             return False, "No se confirmó el rearme del PreAlimentador."
+        for side in targets:
+            _PF_MANUAL_REARMED.discard(side)
         _PF_OPERATOR_STOP = False
         _PF_OPERATOR_STOP_ACK = False
         return True, ""
@@ -4600,6 +4618,33 @@ def _prefeeder_clear_fault() -> bool:
         _prefeeder_cmd({"op": "clear_fault"}),
         "clear_fault",
     )
+
+
+def _prefeeder_clear_fault_confirmed(
+    sides: str | None = None, *, ignore: set[str] | frozenset[str] = frozenset()
+) -> list[str]:
+    """clear_fault y relectura hasta que el lado publique el resultado.
+
+    El ok del maestro solo confirma que encoló la orden; el esclavo limpia en su
+    siguiente poll y solo si la causa física ya no está. Devuelve las fallas que
+    persisten (lista vacía si no hay lectura: sin status no es falla activa).
+    """
+    if not _prefeeder_required():
+        return []
+
+    def pending(status: dict | None) -> list[str]:
+        return [c for c in _prefeeder_fault_codes_active(status, sides) if c not in ignore]
+
+    if not pending(_prefeeder_refresh_cache()):
+        return []
+    for _ in range(2):
+        if not _prefeeder_clear_fault():
+            continue
+        if _prefeeder_wait_control_status(
+            lambda st: not pending(st), time.monotonic() + 0.8
+        ):
+            return []
+    return pending(_PF_CACHED_STATUS)
 
 
 def _prefeeder_set_force(
@@ -4627,6 +4672,142 @@ def _prefeeder_set_force(
                 and reply.get("on") is on
             )
     return False
+
+
+def _prefeeder_schedule_manual_rearm_guard(side: str) -> None:
+    """Si la pantalla pierde foco/pestaña sin mandar on=False, repone stop_feed del lado inactivo."""
+    def _guard() -> None:
+        while True:
+            time.sleep(0.25)
+            with _PF_MANUAL_HOLD_LOCK:
+                until = float(_PF_MANUAL_HOLD.get(side) or 0.0)
+            if until > time.monotonic():
+                continue
+            with _PF_CONTROL_LOCK:
+                with _PF_MANUAL_HOLD_LOCK:
+                    if float(_PF_MANUAL_HOLD.get(side) or 0.0) > time.monotonic():
+                        continue
+                if side not in _PF_MANUAL_REARMED:
+                    return
+                _PF_MANUAL_REARMED.discard(side)
+                if not _side_ready(side) and not _PF_OPERATOR_STOP:
+                    _send_prefeeder_serial(
+                        [_compact({"op": "stop_feed", "side": side})],
+                        deadline=time.monotonic() + 0.8,
+                    )
+            return
+
+    threading.Thread(target=_guard, daemon=True, name=f"pf-manual-guard-{side}").start()
+
+
+def _prefeeder_manual_force_feed(
+    side: str, on: bool, *, renew: bool = False, started: float | None = None
+) -> tuple[bool, str, int]:
+    """Alimentación manual desde pantalla por lado, sin bloqueo por autoStop de material.
+
+    Conserva el bloqueo por paro explícito del operador, no bloquea el lado sano
+    y no limpia fallas enclavadas (evita movimiento automático mientras persista
+    una falla física o al soltar el botón en un lado deshabilitado).
+    """
+    global _PF_CACHED_STATUS, _PF_CACHED_AT
+    side = str(side or "").upper()
+    if side not in ("L", "R") or type(on) is not bool or type(renew) is not bool or (renew and not on):
+        return False, "Orden de alimentación manual inválida.", 400
+    if not _prefeeder_required():
+        return False, "Sin COM del PreAlimentador.", 400
+    t0 = time.monotonic() if started is None else float(started)
+    cmd_deadline = t0 + _PF_MANUAL_COMMAND_S if on else None
+    if not on:
+        with _PF_MANUAL_HOLD_LOCK:
+            _PF_MANUAL_HOLD[side] = 0.0
+    with _PF_CONTROL_LOCK:
+        if on and _PF_OPERATOR_STOP:
+            return False, "PreAlimentador detenido. Usa Iniciar o Reanudar.", 409
+        ok = _prefeeder_set_force(side, on, renew=renew, deadline=cmd_deadline)
+        if not on:
+            if side in _PF_MANUAL_REARMED:
+                _PF_MANUAL_REARMED.discard(side)
+                if not _side_ready(side) and not _PF_OPERATOR_STOP:
+                    _send_prefeeder_serial(
+                        [_compact({"op": "stop_feed", "side": side})],
+                        deadline=time.monotonic() + 0.8,
+                    )
+        elif not ok and not renew:
+            sent_st = _send_prefeeder_serial(['{"op":"status"}'], deadline=cmd_deadline)
+            st = _prefeeder_status_from_replies(sent_st.get("replies"))
+            if sent_st.get("sent") and isinstance(st, dict):
+                _PF_CACHED_STATUS = st
+                _PF_CACHED_AT = time.monotonic()
+                _prefeeder_reconcile_pushed_from_status(st)
+                _prefeeder_note_status(st)
+            if not isinstance(st, dict):
+                return False, error_codes.format_message("E092"), 503
+            block = st.get(side)
+            if not isinstance(block, dict) or block.get("online") is not True:
+                return False, f"PreAlimentador {side}: sin enlace con el maestro.", 503
+            keep_locked = False if _cycle_thread_alive() else bool(st.get("feed_lock", True))
+            rearm_line = _compact(
+                {
+                    "op": "set_feed_lock",
+                    "locked": keep_locked,
+                    "rearm": True,
+                    "side": side,
+                    "clear_empty_idle": False,
+                }
+            )
+            force_line = _compact(
+                {"op": "set_force_feed_lease", "side": side, "on": True}
+            )
+            sent_pair = _send_prefeeder_serial([rearm_line, force_line], deadline=cmd_deadline)
+            rearm_ok = _prefeeder_control_reply(
+                sent_pair, "set_feed_lock", side=side, rearm=True, locked=keep_locked
+            )
+            ok = _prefeeder_control_reply(
+                sent_pair, "set_force_feed_lease", side=side, on=True
+            )
+            if not rearm_ok:
+                if not keep_locked and not _PF_OPERATOR_STOP:
+                    _prefeeder_set_feed_lock(False)
+            elif not ok:
+                _send_prefeeder_serial(
+                    [_compact({"op": "stop_feed", "side": side})],
+                    deadline=time.monotonic() + 0.8,
+                )
+            elif not keep_locked and not _side_ready(side):
+                _PF_MANUAL_REARMED.add(side)
+    if not ok:
+        with _PF_MANUAL_HOLD_LOCK:
+            _PF_MANUAL_HOLD[side] = 0.0
+        print(
+            f"[PF] set_force_feed {side} on={on} renew={renew} sin confirmar "
+            f"({time.monotonic() - t0:.2f} s)",
+            flush=True,
+        )
+        return False, "El PreAlimentador no confirmó la orden.", 503
+    guard_needed = False
+    with _PF_MANUAL_HOLD_LOCK:
+        if on:
+            _PF_MANUAL_HOLD[side] = t0 + _PF_MANUAL_HOLD_S
+            guard_needed = not renew and side in _PF_MANUAL_REARMED
+        any_hold = any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values())
+    if guard_needed:
+        _prefeeder_schedule_manual_rearm_guard(side)
+    if not on and not any_hold:
+        def after_release():
+            with _PF_MANUAL_HOLD_LOCK:
+                if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
+                    return
+            with _STATE_LOCK:
+                busy = (
+                    bool(_MACHINE_STATE.get("ciclo_en_curso"))
+                    or _MACHINE_STATE.get("estado") == "running"
+                    or bool(_MACHINE_STATE.get("rutina"))
+                )
+            if not busy:
+                _prefeeder_set_feed_lock(True)
+            _prefeeder_watch_once()
+        threading.Thread(target=after_release, daemon=True).start()
+    return True, "", 200
 
 
 def _prefeeder_side_idle_ok(block: dict | None, *, accept_standby: bool = False) -> bool:
@@ -4777,6 +4958,7 @@ def _prefeeder_refresh_cache() -> dict | None:
         _PF_CACHED_STATUS = st
         _PF_CACHED_AT = time.monotonic()
         _prefeeder_reconcile_pushed_from_status(st)
+        _prefeeder_note_status(st)
     return st
 
 
@@ -4949,11 +5131,64 @@ def _merge_side(a: str, b: str) -> str:
     return ""
 
 
+def _side_note_material_absent(side: str) -> None:
+    """Registra ausencia física de material para exigir holgura real al reponer."""
+    raw = str(side or "").strip().upper()
+    targets = ("R", "L") if raw in ("RL", "LR") else ((raw,) if raw in ("R", "L") else ())
+    for s in targets:
+        _SIDE_READY["mat_absent_" + s] = True
+        _SIDE_READY["require_holgura_" + s] = True
+
+
+def _side_note_motion_material(mst: dict | None) -> None:
+    """Actualiza evidencia de ausencia/reposición desde lecturas de Motion."""
+    if not isinstance(mst, dict):
+        return
+    for s in ("R", "L"):
+        block = mst.get("enc_" + s)
+        if not isinstance(block, dict):
+            continue
+        mat = block.get("material")
+        ev = block.get("material_event")
+        if mat is False or ev is True:
+            _SIDE_READY["mat_absent_" + s] = True
+            _SIDE_READY["require_holgura_" + s] = True
+        elif mat is True and _SIDE_READY.get("mat_absent_" + s):
+            _SIDE_READY["mat_absent_" + s] = False
+            _SIDE_READY["require_holgura_" + s] = True
+
+
+def _side_requires_fresh_holgura(side: str) -> bool:
+    """True si el lado repuso material y aún no confirma holgura asentada."""
+    return bool(_SIDE_READY.get("require_holgura_" + str(side or "").strip().upper()))
+
+
+def _prefeeder_note_status(status: dict | None) -> None:
+    """Detecta carga en PreFeeder tras vacío y limpia exigencia al confirmar holgura."""
+    if not isinstance(status, dict):
+        return
+    for s in ("R", "L"):
+        block = status.get(s)
+        if not isinstance(block, dict) or block.get("online") is not True:
+            continue
+        sensors = block.get("sensors") if isinstance(block.get("sensors"), dict) else {}
+        if sensors.get("cylinder") is True and block.get("empty_idle") is True:
+            _SIDE_READY["require_holgura_" + s] = True
+        elif (
+            _prefeeder_side_holgura_on(status, s) is True
+            and _prefeeder_side_recovery_settled(status, s)
+            and not _prefeeder_fault_codes_active(status, s)
+            and not _SIDE_READY.get("mat_absent_" + s)
+        ):
+            _SIDE_READY["require_holgura_" + s] = False
+
+
 def _poll_material_events_from_status(mst: dict | None) -> list[str]:
     """Lados con material terminado real: event latcheado y sensor aún ausente."""
     out: list[str] = []
     if not isinstance(mst, dict):
         return out
+    _side_note_motion_material(mst)
     for side in ("R", "L"):
         block = mst.get("enc_" + side)
         if not isinstance(block, dict):
@@ -5043,7 +5278,10 @@ def _force_sides_ambos_startup(*, reason: str = "") -> bool:
         _SIDE_READY[s] = True
         _SIDE_READY["need_purge_" + s] = False
         _SIDE_READY["purge_ok_" + s] = False
+        _SIDE_READY["mat_absent_" + s] = False
+        _SIDE_READY["require_holgura_" + s] = False
     _SIDE_READY["both_empty_lock"] = False
+    _PF_MANUAL_REARMED.clear()
     if sides_changed or ready_changed:
         note = reason.strip() if reason else "arranque"
         _push_event(f"Lados → Ambos ({note}).")
@@ -5052,6 +5290,7 @@ def _force_sides_ambos_startup(*, reason: str = "") -> bool:
 
 def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     """Habilita lados elegidos (mismo criterio que feed_sides) y guarda el parámetro."""
+    global _pf_last_fault_sig
     raw = str(sides or "").strip().upper().replace(" ", "").replace("+", "")
     if raw not in ("R", "L", "LR", "RL", "BOTH", "AMBOS"):
         return False, "Elige Derecho, Izquierdo o Ambos."
@@ -5059,8 +5298,168 @@ def _sides_enable_manual(sides: str) -> tuple[bool, str]:
     ok_mat, err_mat = _material_sides_validate_want(want)
     if not ok_mat:
         return False, err_mat
+    if _serial_port("motion"):
+        mst0 = _motion_status_get()
+        if isinstance(mst0, dict):
+            _side_note_motion_material(mst0)
+            if mst0.get("safety") is True:
+                return False, error_codes.format_message("E039")
     params = _load_cycle_params()
     prev_sides = _feed_sides_of(params)
+    want_targets = tuple(s for s in ("R", "L") if s in want)
+    was_active = {
+        s for s in ("R", "L") if _SIDE_READY.get(s) and s in prev_sides
+    }
+    rejoining = tuple(s for s in want_targets if s not in was_active)
+    if _prefeeder_required():
+        if _PF_OPERATOR_STOP:
+            return False, "El PreAlimentador está detenido. Usa Iniciar o Reanudar."
+        st = _prefeeder_refresh_cache()
+        if not isinstance(st, dict) or not _prefeeder_cache_fresh():
+            return False, error_codes.format_message("E092")
+        offline = [
+            s for s in want_targets
+            if not isinstance(st.get(s), dict) or st[s].get("online") is not True
+        ]
+        if offline:
+            return False, " ".join(_prefeeder_side_block_reason(st, s) for s in offline)
+        persisting = _prefeeder_clear_fault_confirmed(want)
+        st = _PF_CACHED_STATUS
+        if not isinstance(st, dict) or not _prefeeder_cache_fresh():
+            return False, error_codes.format_message("E092")
+        blocked = [
+            s for s in want_targets
+            if (
+                not isinstance(st.get(s), dict)
+                or st[s].get("online") is not True
+                or bool(_prefeeder_fault_codes_active(st, s))
+                or (
+                    isinstance(st[s].get("sensors"), dict)
+                    and (
+                        st[s]["sensors"].get("tension") is True
+                        or st[s]["sensors"].get("cylinder") is True
+                    )
+                )
+            )
+        ]
+        if persisting or blocked:
+            sides_msg = blocked or list(want_targets)
+            return False, " ".join(_prefeeder_side_block_reason(st, s) for s in sides_msg)
+        running_now = _cycle_thread_alive()
+        keep_locked = False if running_now else bool(st.get("feed_lock", True))
+        to_rearm = tuple(
+            s for s in rejoining
+            if _prefeeder_side_recovery_settled(st, s)
+            and (st[s].get("manual_stopped") is True or st[s].get("empty_idle") is True)
+        )
+        if to_rearm:
+            for s in to_rearm:
+                if not _prefeeder_set_feed_lock(keep_locked, rearm_side=s, clear_empty_idle=True):
+                    if not keep_locked and not _PF_OPERATOR_STOP:
+                        _prefeeder_set_feed_lock(False)
+                    return False, f"PreAlimentador {s}: no confirmó el rearme."
+
+            def _rearmed_enable(status: dict) -> bool:
+                return all(
+                    isinstance(status.get(s), dict)
+                    and status[s].get("online") is True
+                    and status[s].get("manual_stopped") is False
+                    and (
+                        status[s].get("empty_idle") is False
+                        or _prefeeder_side_holgura_on(status, s) is True
+                    )
+                    for s in to_rearm
+                )
+
+            if not _prefeeder_wait_control_status(_rearmed_enable, time.monotonic() + 2.0):
+                if not keep_locked and not _PF_OPERATOR_STOP:
+                    _prefeeder_set_feed_lock(False)
+                st_now = _PF_CACHED_STATUS
+                return False, (
+                    " ".join(_prefeeder_side_block_reason(st_now, s) for s in to_rearm)
+                    if isinstance(st_now, dict)
+                    else f"PreAlimentador {'/'.join(to_rearm)}: no confirmó el rearme."
+                )
+            st = _PF_CACHED_STATUS or st
+        if running_now and rejoining:
+            if st.get("feed_lock") is True and not _PF_OPERATOR_STOP:
+                _prefeeder_set_feed_lock(False)
+            rejoin_mask = "".join(rejoining)
+            wait_s = _prefeeder_holgura_wait_seconds(st, rejoin_mask, require_ready=False)
+            deadline = time.monotonic() + wait_s
+            mat_readings = {"R": True, "L": True}
+            mst = _motion_status_get() if _serial_port("motion") else None
+            if isinstance(mst, dict):
+                _side_note_motion_material(mst)
+                for s in ("R", "L"):
+                    blk = mst.get("enc_" + s)
+                    val = blk.get("material") if isinstance(blk, dict) else None
+                    if type(val) is bool:
+                        mat_readings[s] = val
+            confirmed = False
+            fail_msg = ""
+            while time.monotonic() < deadline:
+                if _PF_OPERATOR_STOP:
+                    fail_msg = "El PreAlimentador está detenido. Usa Iniciar o Reanudar."
+                    break
+                if _CYCLE_CTRL["stop"].is_set():
+                    fail_msg = "Detener solicitado."
+                    break
+                st = _prefeeder_refresh_cache()
+                if not st:
+                    time.sleep(0.1)
+                    continue
+                if _prefeeder_fault_codes_active(st, rejoin_mask):
+                    fail_msg = " ".join(_prefeeder_side_block_reason(st, s) for s in rejoining)
+                    break
+                if _serial_port("motion"):
+                    mst = _motion_status_get()
+                    if isinstance(mst, dict):
+                        _side_note_motion_material(mst)
+                        if mst.get("safety") is True:
+                            fail_msg = error_codes.format_message("E039")
+                            break
+                        for s in ("R", "L"):
+                            blk = mst.get("enc_" + s)
+                            val = blk.get("material") if isinstance(blk, dict) else None
+                            if type(val) is bool:
+                                mat_readings[s] = val
+                if all(_prefeeder_side_recovery_settled(st, s) for s in rejoining):
+                    ok_h, msg_h = _prefeeder_holgura_on_sides(
+                        st,
+                        rejoin_mask,
+                        allow_remaining_material=True,
+                        material_readings=mat_readings,
+                        motion_status=mst,
+                        require_ready=False,
+                    )
+                    if ok_h:
+                        confirmed = True
+                        break
+                    msg_codes = set(error_codes.codes_from_text(msg_h) or [])
+                    if msg_codes & _MATERIAL_CODES or any(
+                        _side_requires_fresh_holgura(s)
+                        and _prefeeder_side_holgura_on(st, s) is False
+                        and _prefeeder_side_empty_idle(st, s) is True
+                        for s in rejoining
+                    ):
+                        fail_msg = msg_h
+                        break
+                time.sleep(0.1)
+            if not confirmed:
+                for s in rejoining:
+                    _prefeeder_stop_now(s)
+                if not fail_msg:
+                    st_end = _PF_CACHED_STATUS
+                    if isinstance(st_end, dict) and _prefeeder_cache_fresh():
+                        fail_msg = " ".join(
+                            _prefeeder_side_block_reason(st_end, s) for s in rejoining
+                        )
+                    else:
+                        fail_msg = error_codes.format_message("E092")
+                return False, fail_msg
+        for s in want_targets:
+            _PF_MANUAL_REARMED.discard(s)
     params["feed_sides"] = want
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -5223,6 +5622,7 @@ def _side_mark_material_down(side: str) -> None:
     """Inhabilita el lado afectado y exige purga antes de reincorporarlo."""
     s = str(side or "").strip().upper()
     targets = ("R", "L") if s == "RL" else ((s,) if s in ("R", "L") else ())
+    _side_note_material_absent(s)
     for t in targets:
         _SIDE_READY[t] = False
         _SIDE_READY["need_purge_" + t] = True
@@ -5342,6 +5742,7 @@ def _material_motion_sensor_readings() -> dict[str, bool | None]:
     status = _motion_status_get()
     out: dict[str, bool | None] = {"R": None, "L": None}
     if isinstance(status, dict):
+        _side_note_motion_material(status)
         for side in out:
             block = status.get("enc_" + side)
             value = block.get("material") if isinstance(block, dict) else None
@@ -5463,6 +5864,7 @@ def _material_keep_origin() -> None:
 def _material_enter_reponer() -> None:
     """Ambos sensores sin material: paso de reposición. Conserva error y lado original."""
     _material_keep_origin()
+    _side_note_material_absent("RL")
     rec = _recovery_get()
     msg = error_codes.format_message("E055")
     _recovery_set(
@@ -5759,6 +6161,7 @@ def _material_fail(side: str, *, origin: str = "current") -> None:
             origin_s = "overlap"
 
     _material_clear_sensor_events(side_m)
+    _side_note_material_absent(side_m)
     if origin_s != "overlap":
         _side_mark_material_down(side_m)
     else:
@@ -6299,7 +6702,10 @@ def _prefeeder_stabilize_and_lock() -> tuple[bool, str]:
             waiting = False
             _PF_STABILIZE_ACTIVE = True
     if waiting:
-        ok_idle, err_idle = _prefeeder_wait_halt_idle(_PF_STABILIZE_TIMEOUT_S + 2.0)
+        stab_s = _prefeeder_holgura_wait_seconds(
+            _PF_CACHED_STATUS, "".join(_active_feed_sides()), require_ready=True
+        )
+        ok_idle, err_idle = _prefeeder_wait_halt_idle(stab_s + 2.0)
         if not ok_idle:
             return False, err_idle
         return _PF_STABILIZE_RESULT
@@ -6321,7 +6727,10 @@ def _prefeeder_stabilize_and_lock_body() -> tuple[bool, str]:
     ):
         return True, ""
     _prefeeder_set_feed_lock(False)
-    deadline = time.time() + _PF_STABILIZE_TIMEOUT_S
+    stab_wait = _prefeeder_holgura_wait_seconds(
+        st0, "".join(_active_feed_sides()), require_ready=True
+    )
+    deadline = time.time() + max(_PF_STABILIZE_TIMEOUT_S, stab_wait)
     can_lock = False
     while time.time() < deadline:
         reason = _prefeeder_priority_block_reason()
@@ -6447,6 +6856,36 @@ def _prefeeder_remaining_material_ok(
     return True
 
 
+def _prefeeder_holgura_wait_seconds(
+    status: dict | None, sides: str, *, require_ready: bool = True
+) -> float:
+    """Límite de espera coherente con empty_idle_ms + settle_ms + on_s configurados."""
+    wait_s = float(_PF_HOLGURA_WAIT_S)
+    targets = _prefeeder_holgura_targets(sides, require_ready=require_ready)
+    tune_fallback = None
+    for side in targets:
+        cfg = _prefeeder_cfg_from_status_side(status, side)
+        if cfg is None:
+            if tune_fallback is None:
+                try:
+                    tune_fallback = _load_prefeeder_tune()
+                except Exception:
+                    tune_fallback = {}
+            raw_cfg = tune_fallback.get(side) if isinstance(tune_fallback, dict) else None
+            cfg = (
+                _canonical_prefeeder_side({side: raw_cfg}, side)
+                if isinstance(raw_cfg, dict)
+                else {}
+            )
+        empty_ms = min(20000.0, max(1000.0, float(cfg.get("empty_idle_ms") or 5000)))
+        settle_ms = min(500.0, max(10.0, float(cfg.get("settle_ms") or 150)))
+        on_s = min(120.0, max(0.1, float(cfg.get("on_s") or 2.0)))
+        budget = (empty_ms / 1000.0) + (settle_ms / 1000.0) + on_s + 1.5
+        if budget > wait_s:
+            wait_s = budget
+    return wait_s
+
+
 def _prefeeder_holgura_on_sides(
     status: dict | None,
     sides: str,
@@ -6464,22 +6903,27 @@ def _prefeeder_holgura_on_sides(
         return False, "Sin lados activos para holgura."
     missing: list[str] = []
     material_off: list[str] = []
+    replenish_no_holgura: list[str] = []
     for side in targets:
         holgura = _prefeeder_side_holgura_on(status, side)
         material = None
         if isinstance(material_readings, dict):
             raw_mat = material_readings.get(side)
             material = raw_mat if type(raw_mat) is bool else None
+        needs_fresh = _side_requires_fresh_holgura(side)
+        side_remnant_allowed = allow_remaining_material and not needs_fresh
         if holgura is True and (not allow_remaining_material or material is True or material is None):
             if allow_remaining_material and material is False:
                 material_off.append(side)
                 continue
-            if allow_remaining_material and not _prefeeder_side_recovery_settled(status, side):
+            if (allow_remaining_material or needs_fresh) and not _prefeeder_side_recovery_settled(status, side):
                 missing.append(side)
                 continue
+            if _prefeeder_side_recovery_settled(status, side) and material is not False:
+                _SIDE_READY["require_holgura_" + side] = False
             continue
         if (
-            allow_remaining_material
+            side_remnant_allowed
             and holgura is False
             and material is True
             and _prefeeder_remaining_material_ok(status, side, material, motion_status)
@@ -6488,12 +6932,28 @@ def _prefeeder_holgura_on_sides(
         if allow_remaining_material and material is False:
             material_off.append(side)
             continue
+        if (
+            needs_fresh
+            and holgura is False
+            and material is True
+            and _prefeeder_side_empty_idle(status, side) is True
+        ):
+            replenish_no_holgura.append(side)
+            continue
         missing.append(side)
     if material_off:
         sides_off = "".join(material_off)
         if sides_off == "RL" or sides_off == "LR" or len(material_off) == 2:
             return False, error_codes.format_message("E055")
         return False, error_codes.format_message(_material_code_for_side(material_off[0]))
+    if replenish_no_holgura:
+        parts = [
+            f"PreAlimentador {s}: material repuesto sin recuperar holgura."
+            for s in replenish_no_holgura
+        ]
+        if missing:
+            parts.append("Holgura sin detección en " + "/".join(missing) + ".")
+        return False, " ".join(parts)
     if missing:
         return False, "Holgura sin detección en " + "/".join(missing) + "."
     return True, ""
@@ -6514,12 +6974,18 @@ def _prefeeder_unlock_and_wait_holgura(
         return False, "El PreAlimentador está detenido. Pulsa Iniciar o Reanudar de nuevo."
     _prefeeder_unlock_for_cycle(stop_epoch=stop_epoch)
     st = _prefeeder_refresh_cache()
+    targets = _prefeeder_holgura_targets(sides, require_ready=True)
+    saw_fresh_attempt = {
+        s: (_prefeeder_side_empty_idle(st, s) is False) if isinstance(st, dict) else False
+        for s in targets
+    }
     material_readings = None
     motion_status = None
-    if allow_remaining_material:
+    if allow_remaining_material or any(_side_requires_fresh_holgura(s) for s in targets):
         motion_status = _motion_status_get()
         material_readings = {"R": None, "L": None}
         if isinstance(motion_status, dict):
+            _side_note_motion_material(motion_status)
             for side in ("R", "L"):
                 block = motion_status.get("enc_" + side)
                 value = block.get("material") if isinstance(block, dict) else None
@@ -6539,20 +7005,7 @@ def _prefeeder_unlock_and_wait_holgura(
         _prefeeder_set_feed_lock(True)
         return False, _msg
     _set_machine_ui(mensaje="Esperando holgura…")
-    wait_s = _PF_HOLGURA_WAIT_S
-    if isinstance(st, dict):
-        extra = 0.0
-        for side in _prefeeder_holgura_targets(sides):
-            cfg = _prefeeder_cfg_from_status_side(st, side) or {}
-            extra = max(
-                extra,
-                (float(cfg.get("empty_idle_ms") or 5000) / 1000.0)
-                + (float(cfg.get("settle_ms") or 150) / 1000.0)
-                + float(cfg.get("on_s") or 2.0)
-                + 2.0,
-            )
-        if extra > wait_s:
-            wait_s = min(9.0, extra)
+    wait_s = _prefeeder_holgura_wait_seconds(st, sides, require_ready=True)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if error := _cycle_fence_error(stop_epoch):
@@ -6565,14 +7018,20 @@ def _prefeeder_unlock_and_wait_holgura(
         if not st:
             time.sleep(0.1)
             continue
+        for s in targets:
+            if _prefeeder_side_empty_idle(st, s) is False or (
+                isinstance(st.get(s), dict) and st[s].get("moving") is True
+            ):
+                saw_fresh_attempt[s] = True
         faults = _prefeeder_fault_codes_active(st)
         if faults:
             _prefeeder_set_feed_lock(True)
             return False, error_codes.format_messages(faults)
-        if allow_remaining_material:
+        if allow_remaining_material or any(_side_requires_fresh_holgura(s) for s in targets):
             motion_status = _motion_status_get()
             material_readings = {"R": None, "L": None}
             if isinstance(motion_status, dict):
+                _side_note_motion_material(motion_status)
                 if motion_status.get("safety") is True:
                     _prefeeder_set_feed_lock(True)
                     return False, error_codes.format_message("E039")
@@ -6592,6 +7051,19 @@ def _prefeeder_unlock_and_wait_holgura(
             return True, ""
         msg_codes = set(error_codes.codes_from_text(msg) or [])
         if allow_remaining_material and (msg_codes & _MATERIAL_CODES or msg == "Sin material"):
+            _prefeeder_set_feed_lock(True)
+            return False, msg
+        if (
+            targets
+            and all(_prefeeder_side_recovery_settled(st, s) for s in targets)
+            and any(
+                saw_fresh_attempt.get(s)
+                and _side_requires_fresh_holgura(s)
+                and _prefeeder_side_holgura_on(st, s) is False
+                and _prefeeder_side_empty_idle(st, s) is True
+                for s in targets
+            )
+        ):
             _prefeeder_set_feed_lock(True)
             return False, msg
         time.sleep(0.1)
@@ -6656,11 +7128,95 @@ def _prefeeder_purge_sides(sides: str | None) -> str:
     return "LR"
 
 
+def _prefeeder_side_needs_purge_rearm(status: dict | None, side: str) -> bool:
+    """Lado que requiere rearme en purga: manual_stopped por material (con holgura ON u OFF) o empty_idle sin holgura.
+
+    No toca paro explícito del operador, lados ya operativos ni recuperaciones en curso.
+    """
+    if _PF_OPERATOR_STOP:
+        return False
+    block = status.get(side) if isinstance(status, dict) else None
+    if not isinstance(block, dict) or block.get("online") is not True:
+        return False
+    if not _prefeeder_side_recovery_settled(status, side):
+        return False
+    if block.get("manual_stopped") is True:
+        return True
+    if _prefeeder_side_holgura_on(status, side) is not False:
+        return False
+    return block.get("empty_idle") is True
+
+
+def _prefeeder_side_block_reason(status: dict | None, side: str) -> str:
+    """Condición concreta que impide al lado recuperar holgura (texto de operador)."""
+    block = status.get(side) if isinstance(status, dict) else None
+    if not isinstance(block, dict) or block.get("online") is not True:
+        return f"PreAlimentador {side}: sin enlace con el maestro."
+    sensors = block.get("sensors") if isinstance(block.get("sensors"), dict) else {}
+    codes = _prefeeder_fault_codes_active(status, side)
+    if codes:
+        if sensors.get("tension") is True:
+            cond = "el sensor de tensión sigue activo"
+        elif sensors.get("cylinder") is True:
+            cond = "el cilindro sigue abierto"
+        else:
+            cond = "el lado no confirmó la limpieza de la falla"
+        return f"{error_codes.format_messages(codes)} Persiste: {cond}."
+    if sensors.get("tension") is True:
+        reason = "sensor de tensión activo"
+    elif sensors.get("cylinder") is True:
+        reason = "cilindro abierto"
+    elif block.get("manual_stopped") is True:
+        reason = "detenido; no se rearmó"
+    elif status.get("feed_lock") is True:
+        reason = "alimentación bloqueada"
+    elif not _prefeeder_side_recovery_settled(status, side):
+        reason = "recuperando holgura; no terminó a tiempo"
+    elif block.get("empty_idle") is True:
+        reason = (
+            "material repuesto sin recuperar holgura"
+            if _side_requires_fresh_holgura(side)
+            else "sin material; no recuperó holgura"
+        )
+    elif _side_requires_fresh_holgura(side) and _prefeeder_side_holgura_on(status, side) is False:
+        reason = "material repuesto sin recuperar holgura"
+    else:
+        reason = "holgura sin detección"
+    return f"PreAlimentador {side}: {reason}."
+
+
+def _prefeeder_purge_block_message(
+    status: dict | None,
+    sides: tuple[str, ...],
+    material_readings: dict | None = None,
+    motion_status: dict | None = None,
+) -> str:
+    """Purga bloqueada: lado y condición de cada lado sin holgura ni remanente válido."""
+    if not isinstance(status, dict) or not _prefeeder_cache_fresh():
+        return "Purga detenida. " + error_codes.format_message("E092")
+    parts: list[str] = []
+    for side in sides:
+        ok, _ = _prefeeder_holgura_on_sides(
+            status,
+            side,
+            allow_remaining_material=True,
+            material_readings=material_readings,
+            motion_status=motion_status,
+            require_ready=False,
+        )
+        if ok and not _prefeeder_fault_codes_active(status, side):
+            continue
+        parts.append(_prefeeder_side_block_reason(status, side))
+    return ("Purga detenida. " + " ".join(parts)) if parts else ""
+
+
 def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
     """Antes de alimentar en purga de recuperación: confirma holgura o remanente.
 
-    Si ya está lista avanza al instante; si falta holgura con feed_lock puesto,
-    desbloquea temporalmente para que reponga y vuelve a bloquear al terminar.
+    Fallas enclavadas de los lados de la purga: clear_fault confirmado; si la
+    causa sigue, la purga no avanza. Lados detenidos o con vacío previo se
+    rearman (sin bloquear al otro lado); así el remanente solo vale si el lado
+    vuelve a agotar un intento nuevo. Si ya hay holgura avanza al instante.
     """
     if not _prefeeder_required():
         return True, ""
@@ -6669,16 +7225,23 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
         _prefeeder_stop_now()
         return False, reason0
     want = _prefeeder_purge_sides(sides)
+    targets = _prefeeder_holgura_targets(want, require_ready=False)
     st = _prefeeder_refresh_cache()
+    if _prefeeder_fault_codes_active(st, want):
+        if _prefeeder_clear_fault_confirmed(want):
+            return False, _prefeeder_purge_block_message(_PF_CACHED_STATUS, targets)
+        st = _PF_CACHED_STATUS
     motion_status = _motion_status_get() if _serial_port("motion") else None
     material_readings = {"R": None, "L": None}
     if isinstance(motion_status, dict):
+        _side_note_motion_material(motion_status)
         for side in ("R", "L"):
             block = motion_status.get("enc_" + side)
             value = block.get("material") if isinstance(block, dict) else None
             if type(value) is bool:
                 material_readings[side] = value
-    if st and not _prefeeder_fault_codes_active(st):
+    rearm = tuple(side for side in targets if _prefeeder_side_needs_purge_rearm(st, side))
+    if st and not rearm:
         ok0, _ = _prefeeder_holgura_on_sides(
             st,
             want,
@@ -6689,26 +7252,63 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
         )
         if ok0:
             return True, ""
+    originally_locked = isinstance(st, dict) and st.get("feed_lock") is True
+    need_unlock = any(_prefeeder_side_holgura_on(st, s) is not True for s in targets)
+    rearm_locked = True if (originally_locked and not need_unlock) else False
     unlocked = False
-    if isinstance(st, dict) and st.get("feed_lock") is True:
-        _prefeeder_unlock_for_cycle()
-        unlocked = True
-    wait_s = _PF_HOLGURA_WAIT_S
-    extra = 0.0
-    if isinstance(st, dict):
-        for side in _prefeeder_holgura_targets(want, require_ready=False):
-            cfg = _prefeeder_cfg_from_status_side(st, side) or {}
-            extra = max(
-                extra,
-                (float(cfg.get("empty_idle_ms") or 5000) / 1000.0)
-                + (float(cfg.get("settle_ms") or 150) / 1000.0)
-                + float(cfg.get("on_s") or 2.0)
-                + 1.0,
-            )
-    if extra > wait_s:
-        wait_s = min(8.0, extra)
-    deadline = time.monotonic() + wait_s
     try:
+        if rearm:
+            if originally_locked and not rearm_locked:
+                unlocked = True
+            for side in rearm:
+                if not _prefeeder_set_feed_lock(
+                    rearm_locked, rearm_side=side, clear_empty_idle=True
+                ):
+                    if not originally_locked and not _PF_OPERATOR_STOP:
+                        _prefeeder_set_feed_lock(False)
+                    return False, (
+                        f"Purga detenida. PreAlimentador {side}: no confirmó el rearme "
+                        "para recuperar holgura."
+                    )
+
+            def rearmed(status: dict) -> bool:
+                return all(
+                    isinstance(status.get(side), dict)
+                    and status[side].get("online") is True
+                    and status[side].get("manual_stopped") is False
+                    and (
+                        status[side].get("empty_idle") is False
+                        or _prefeeder_side_holgura_on(status, side) is True
+                    )
+                    for side in rearm
+                )
+
+            if not _prefeeder_wait_control_status(rearmed, time.monotonic() + 2.0):
+                if not originally_locked and not _PF_OPERATOR_STOP:
+                    _prefeeder_set_feed_lock(False)
+                return False, _prefeeder_purge_block_message(_PF_CACHED_STATUS, rearm) or (
+                    f"Purga detenida. PreAlimentador {'/'.join(rearm)}: no confirmó el rearme "
+                    "para recuperar holgura."
+                )
+            for side in rearm:
+                _PF_MANUAL_REARMED.discard(side)
+            st = _PF_CACHED_STATUS or st
+            if st and targets and all(_prefeeder_side_recovery_settled(st, s) for s in targets):
+                ok_rearm, _ = _prefeeder_holgura_on_sides(
+                    st,
+                    want,
+                    allow_remaining_material=True,
+                    material_readings=material_readings,
+                    motion_status=motion_status,
+                    require_ready=False,
+                )
+                if ok_rearm:
+                    return True, ""
+        elif originally_locked:
+            _prefeeder_unlock_for_cycle()
+            unlocked = True
+        wait_s = _prefeeder_holgura_wait_seconds(st, want, require_ready=False)
+        deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             reason = _prefeeder_priority_block_reason()
             if reason:
@@ -6718,18 +7318,17 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
             if not st:
                 time.sleep(0.1)
                 continue
-            faults = _prefeeder_fault_codes_active(st)
-            if faults:
+            if _prefeeder_fault_codes_active(st, want):
                 _prefeeder_stop_now()
-                return False, error_codes.format_messages(faults)
+                return False, _prefeeder_purge_block_message(st, targets)
             motion_status = _motion_status_get() if _serial_port("motion") else None
             if isinstance(motion_status, dict):
+                _side_note_motion_material(motion_status)
                 for side in ("R", "L"):
                     block = motion_status.get("enc_" + side)
                     value = block.get("material") if isinstance(block, dict) else None
                     if type(value) is bool:
                         material_readings[side] = value
-            targets = _prefeeder_holgura_targets(want, require_ready=False)
             if targets and all(_prefeeder_side_recovery_settled(st, side) for side in targets):
                 ok, msg = _prefeeder_holgura_on_sides(
                     st,
@@ -6744,6 +7343,16 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
                 msg_codes = set(error_codes.codes_from_text(msg) or [])
                 if msg_codes & _MATERIAL_CODES or msg == "Sin material":
                     return False, msg
+                if any(
+                    _side_requires_fresh_holgura(s)
+                    and _prefeeder_side_holgura_on(st, s) is False
+                    and _prefeeder_side_empty_idle(st, s) is True
+                    for s in targets
+                ):
+                    return False, (
+                        _prefeeder_purge_block_message(st, targets, material_readings, motion_status)
+                        or msg
+                    )
             time.sleep(0.1)
         st = _PF_CACHED_STATUS
         ok, msg = _prefeeder_holgura_on_sides(
@@ -6756,7 +7365,13 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
         )
         if ok:
             return True, ""
-        return False, msg or "Holgura no confirmada a tiempo."
+        if set(error_codes.codes_from_text(msg) or []) & _MATERIAL_CODES:
+            return False, msg
+        return False, (
+            _prefeeder_purge_block_message(st, targets, material_readings, motion_status)
+            or msg
+            or "Holgura no confirmada a tiempo."
+        )
     finally:
         if unlocked:
             _prefeeder_set_feed_lock(True)
@@ -8613,12 +9228,18 @@ def _clear_lote_terminado_banner_if_due() -> bool:
 
 
 def _andon_desired(machine: dict) -> str:
-    """Estado torre Andon. Prioridad: error > recuperación > llamada > kanban > ciclo > idle."""
+    """Estado torre Andon. Prioridad: error > materialista (E053..E055) > llamada > kanban > ciclo > idle."""
     code = str(machine.get("ciclo_error") or "").strip()
     call = str(machine.get("andon_call") or "").strip()
     rec = machine.get("recovery") if isinstance(machine.get("recovery"), dict) else {}
     recovery_open = bool(rec.get("active")) or bool(machine.get("post_error_purga"))
+    codes = set(error_codes.codes_from_text(code)) or ({code.upper()} if code else set())
+    material = (codes <= _MATERIAL_CODES) and (
+        bool(codes) or (bool(rec.get("active")) and rec.get("kind") == "material")
+    )
 
+    if material:
+        return "materialista"
     if code or machine.get("estado") == "error" or recovery_open:
         return "error"
     if call in _ANDON_CALLS:
@@ -9272,6 +9893,7 @@ def _motion_status_get() -> dict | None:
         except (TypeError, json.JSONDecodeError):
             continue
         if isinstance(msg, dict) and msg.get("op") == "status":
+            _side_note_motion_material(msg)
             return msg
     return None
 
@@ -11307,6 +11929,20 @@ def _motion_keep_async_lines(replies) -> None:
     """Conserva feed_stage/laser_log si otra lectura (status) los sacó del COM."""
     if not replies:
         return
+    for raw in replies:
+        if not isinstance(raw, str) or "sensor_event" not in raw:
+            continue
+        try:
+            ev = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if (
+            isinstance(ev, dict)
+            and ev.get("op") == "sensor_event"
+            and ev.get("kind") == "material"
+            and ev.get("active") is False
+        ):
+            _side_note_material_absent(str(ev.get("side") or ""))
     if _OVERLAP.get("on"):
         _overlap_try_accept_from_replies(replies)
         return
@@ -11958,6 +12594,9 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     _push_event(f"Lote terminado. QTY {qty} | R{pr}/L{pl}.")
                     _finish_piece_idle("Lote terminado")
                 return
+            batch = int(_LOT.get("batch_size") or 0)
+            if batch and done % batch == 0 and _serial_port("andon"):
+                _send_andon_serial([_compact({"op": "batch_terminado"})])
             if deposits and done % deposits == 0:
                 _feed_prime_prepare_after_segment()
                 _enter_tray_wait(deposits)
@@ -12778,13 +13417,7 @@ def _recovery_recheck_faults(keep: bool) -> bool:
         mst = _motion_status_get()
         if isinstance(mst, dict) and mst.get("safety") is True:
             codes.append("E039")
-    if _prefeeder_required():
-        st = _prefeeder_refresh_cache()
-        if _prefeeder_fault_codes_active(st):
-            _prefeeder_clear_fault()
-            time.sleep(0.35)
-            st = _prefeeder_refresh_cache()
-        codes.extend(_prefeeder_fault_codes_active(st))
+    codes.extend(_prefeeder_clear_fault_confirmed())
     if not codes:
         return False
     primary, msg = _machine_fault_message(tuple(dict.fromkeys(codes)))
@@ -13008,39 +13641,18 @@ def _cycle_reset_error() -> tuple[bool, str]:
 
     pf_codes = set(error_codes.codes_from_text(code) or [])
     pf_codes.update(error_codes.codes_from_text(msg_now))
-    if _prefeeder_required():
-        st_pf = _prefeeder_refresh_cache()
-        remaining = [
-            c
-            for c in _prefeeder_fault_codes_active(st_pf)
-            if c not in ignore_pf
-        ]
-        for _ in range(2 if remaining else 0):
-            _prefeeder_clear_fault()
-            time.sleep(0.15)
-            st_pf = _prefeeder_refresh_cache()
-            remaining = [
-                c
-                for c in _prefeeder_fault_codes_active(st_pf)
-                if c not in ignore_pf
-            ]
-            if not remaining:
-                break
+    _prefeeder_clear_fault_confirmed(ignore=ignore_pf)
 
     if not _wait_error_physical_clear_stable(ignore_codes=ignore_pf):
         return False, _error_reset_blocked_message(ignore_codes=ignore_pf)
     if _prefeeder_required():
         if not _prefeeder_keep_recovery_now():
             _prefeeder_stop_now()
-    st = _PF_CACHED_STATUS
-    leftover = set(_prefeeder_fault_codes_active(st)) - known_codes if st else set()
+    # Secundarias: el Reset cierra todas juntas; solo se registran las que siguen tras limpiar.
+    leftover = set(_prefeeder_clear_fault_confirmed()) - known_codes
     if leftover:
         _park_secondary_fault(*sorted(leftover))
-    # Intentar limpiar también latches secundarios; el Reset cierra todas juntas.
-    if _prefeeder_required() and leftover:
-        for _ in range(2):
-            _prefeeder_clear_fault()
-            time.sleep(0.1)
+    st = _PF_CACHED_STATUS
     _pf_last_fault_sig = _prefeeder_fault_sig(st) if st else ()
     _PF_ERROR_LATCH = False
     en_curso = bool(
@@ -17643,48 +18255,11 @@ def prefeeder_cmd():
     side = str(body.get("side") or "").upper()
     on = body.get("on")
     renew = body.get("renew", False)
-    if side not in ("L", "R") or type(on) is not bool or type(renew) is not bool or (renew and not on):
-        return jsonify({"ok": False, "error": "Orden de alimentación manual inválida."}), 400
-    if not _prefeeder_required():
-        return jsonify({"ok": False, "error": "Sin COM del PreAlimentador."}), 400
-    started = time.monotonic()
-    if not on:
-        with _PF_MANUAL_HOLD_LOCK:
-            _PF_MANUAL_HOLD[side] = 0.0
-    with _PF_CONTROL_LOCK:
-        if on and _PF_OPERATOR_STOP:
-            return jsonify({"ok": False, "error": "PreAlimentador detenido. Usa Iniciar o Reanudar."}), 409
-        ok = _prefeeder_set_force(
-            side, on, renew=renew, deadline=started + _PF_MANUAL_COMMAND_S if on else None,
-        )
-    if not ok:
-        with _PF_MANUAL_HOLD_LOCK:
-            _PF_MANUAL_HOLD[side] = 0.0
-        print(
-            f"[PF] set_force_feed {side} on={on} renew={renew} sin confirmar "
-            f"({time.monotonic() - started:.2f} s)",
-            flush=True,
-        )
-        return jsonify({"ok": False, "error": "El PreAlimentador no confirmó la orden."}), 503
-    with _PF_MANUAL_HOLD_LOCK:
-        if on:
-            _PF_MANUAL_HOLD[side] = started + _PF_MANUAL_HOLD_S
-        any_hold = any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values())
-    if not on and not any_hold:
-        def after_release():
-            with _PF_MANUAL_HOLD_LOCK:
-                if any(until > time.monotonic() for until in _PF_MANUAL_HOLD.values()):
-                    return
-            with _STATE_LOCK:
-                busy = (
-                    bool(_MACHINE_STATE.get("ciclo_en_curso"))
-                    or _MACHINE_STATE.get("estado") == "running"
-                    or bool(_MACHINE_STATE.get("rutina"))
-                )
-            if not busy:
-                _prefeeder_set_feed_lock(True)
-            _prefeeder_watch_once()
-        threading.Thread(target=after_release, daemon=True).start()
+    ok_force, err_force, code_http = _prefeeder_manual_force_feed(
+        side, on, renew=renew, started=time.monotonic()
+    )
+    if not ok_force:
+        return jsonify({"ok": False, "error": err_force}), code_http
     return jsonify({"ok": True, "op": "set_force_feed", "side": side, "on": on})
 
 

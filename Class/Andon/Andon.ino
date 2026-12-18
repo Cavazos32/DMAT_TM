@@ -3,15 +3,16 @@
  * Estado general de la máquina. Ethernet no se usa.
  *
  * Órdenes por Serial (JSON, una línea).
- *   set_state / status / mute_buzzer
+ *   set_state / batch_terminado / status / mute_buzzer
  *
  * Indicadores:
- *   idle/simple     = todo off
- *   trabajando      = LED verde
+ *   idle/simple     = todo off (espera)
+ *   trabajando      = LED verde fijo
  *   error / tecnico = LED rojo + buzzer
- *   falta_material / materialista = LED amarillo
+ *   falta_material / materialista = LED amarillo + buzzer
  *   jefe            = buzzer
- *   terminado       = LED verde parpadeando + buzzer (~10 s); luego todo off
+ *   terminado       = lote terminado: rojo → amarillo → verde secuencial + buzzer (~10 s); luego todo off
+ *   batch_terminado = verde parpadeando + buzzer 3 s; solo sobre trabajando/simple
  *   presostato HIGH = LED rojo + buzzer (prioridad)
  *   mute_buzzer     = silencia solo el buzzer (LEDs siguen); persiste hasta unmute
  */
@@ -22,6 +23,7 @@
 static const uint32_t PARAM_SERIAL_BAUD = 115200;
 static const uint32_t PARAM_BLINK_MS = 500;
 static const uint32_t PARAM_TERMINADO_BUZZ_MS = 10000;
+static const uint32_t PARAM_BATCH_BUZZ_MS = 3000;
 
 static const int PIN_LED_GREEN = 16;
 static const int PIN_LED_YELLOW = 17;
@@ -52,6 +54,8 @@ static const uint8_t kStateCount = sizeof(kStateName) / sizeof(kStateName[0]);
 static uint8_t gState = ANDON_SIMPLE;
 static bool gBuzzerMuted = false;
 static uint32_t gTerminadoSinceMs = 0;
+static bool gBatchActive = false;
+static uint32_t gBatchSinceMs = 0;
 static char gSerialLine[96];
 static size_t gSerialLineLen = 0;
 
@@ -103,7 +107,11 @@ static void applyIndicators() {
   bool yellow = false;
   bool red = false;
   bool buzz = false;
-  bool blink_green = false;
+  uint32_t now = millis();
+
+  if (gBatchActive && (now - gBatchSinceMs) >= PARAM_BATCH_BUZZ_MS) {
+    gBatchActive = false;
+  }
 
   if (!pressureOk() || gState == ANDON_ERROR || gState == ANDON_TECNICO) {
     red = true;
@@ -111,19 +119,23 @@ static void applyIndicators() {
   } else if (gState == ANDON_JEFE) {
     buzz = true;
   } else if (gState == ANDON_TERMINADO) {
-    if ((millis() - gTerminadoSinceMs) < PARAM_TERMINADO_BUZZ_MS) {
-      blink_green = true;
+    uint32_t elapsed = now - gTerminadoSinceMs;
+    if (elapsed < PARAM_TERMINADO_BUZZ_MS) {
+      uint32_t step = (elapsed / PARAM_BLINK_MS) % 3u;
+      red = step == 0u;
+      yellow = step == 1u;
+      green = step == 2u;
       buzz = true;
     }
   } else if (
       gState == ANDON_FALTA_MATERIAL || gState == ANDON_MATERIALISTA) {
     yellow = true;
+    buzz = true;
+  } else if (gBatchActive) {
+    green = ((now / PARAM_BLINK_MS) & 1u) == 0u;
+    buzz = true;
   } else if (gState == ANDON_TRABAJANDO) {
     green = true;
-  }
-
-  if (blink_green) {
-    green = ((millis() / PARAM_BLINK_MS) & 1u) == 0u;
   }
 
   digitalWrite(PIN_LED_GREEN, green ? HIGH : LOW);
@@ -168,6 +180,13 @@ static void handleSerialLine(char* line) {
     Serial.print(F("\",\"buzzer_muted\":"));
     Serial.print(gBuzzerMuted ? "true" : "false");
     Serial.println(F("}"));
+    return;
+  }
+  if (strstr(line, "\"op\":\"batch_terminado\"")) {
+    gBatchActive = true;
+    gBatchSinceMs = millis();
+    applyIndicators();
+    Serial.println(F("{\"op\":\"batch_terminado\",\"ok\":true}"));
     return;
   }
   if (strstr(line, "\"op\":\"mute_buzzer\"")) {

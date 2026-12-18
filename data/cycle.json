@@ -20,9 +20,9 @@
   "deposit_max_travel_mm": 1460.0,
   "gripper_clearance_mm": 15.0,
   "feed_sides": "LR",
-  "cantidad": 200,
+  "cantidad": 30,
   "numero_modelo": "TRIAL-TUBE",
-  "longitud_modelo_mm": 173.0,
+  "longitud_modelo_mm": 230.0,
   "modelo_desc": "Modelo trial (develop)",
   "modelo_color": "GREEN",
   "app_mode": "develop"

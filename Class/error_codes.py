@@ -73,7 +73,7 @@ CATALOG: dict[str, tuple[str, str]] = {
     "E100": ("PreAlimentador R", "Insuficiencia de holgura para trabajar."),
 }
 
-# Error | Comunicación — según ERRORS.md.
+# Error | Comunicación | Materialista — según ERRORS.md.
 CLASSIFICATION: dict[str, str] = {
     "E000": "Error",
     "E001": "Error",
@@ -114,9 +114,9 @@ CLASSIFICATION: dict[str, str] = {
     "E045": "Error",
     "E046": "Error",
     "E047": "Error",
-    "E053": "Error",
-    "E054": "Error",
-    "E055": "Error",
+    "E053": "Materialista",
+    "E054": "Materialista",
+    "E055": "Materialista",
     "E070": "Comunicación",
     "E071": "Comunicación",
     "E072": "Comunicación",

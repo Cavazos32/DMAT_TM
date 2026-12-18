@@ -23,6 +23,11 @@
     E094: 1,
     E097: 1,
   };
+  const MATERIALISTA_CODES = {
+    E053: 1,
+    E054: 1,
+    E055: 1,
+  };
 
   const els = {
     statusBanner: document.getElementById("statusBanner"),
@@ -303,6 +308,7 @@
     paused: "status-banner--paused",
     stopped: "status-banner--stopped",
     error: "status-banner--error",
+    materialista: "status-banner--materialista",
     manual: "status-banner--manual",
     warning: "status-banner--warning",
     done: "status-banner--done",
@@ -996,8 +1002,11 @@
       !state.lote_activo &&
       (estado === "idle" || !estado);
     const loteTerminado = !!state.lote_terminado;
+    const materialista =
+      (recoveryErrorActive || estado === "error") && isMaterialistaState(state);
     if (state.rutina_manos) bannerEstado = "stopped";
     else if (state.rutina) bannerEstado = "manual";
+    else if (materialista) bannerEstado = "materialista";
     else if (recoveryErrorActive || estado === "error") bannerEstado = "error";
     else if (loteTerminado) bannerEstado = "done";
     else if (checklistBanner) bannerEstado = "warning";
@@ -1006,7 +1015,9 @@
       (bannerClassByEstado[bannerEstado] || bannerClassByEstado.idle);
     const showErrorLine =
       (recoveryErrorActive || estado === "error") && !helperPurgeUi;
-    if (showErrorLine) {
+    if (showErrorLine && materialista) {
+      els.statusBannerLabel.textContent = "Materialista";
+    } else if (showErrorLine) {
       const errCode = recNow.code || state.ciclo_error || "";
       const errMsg = recNow.mensaje || state.mensaje || "";
       const parsed = parseRecoveryError(errCode, errMsg);
@@ -1026,6 +1037,12 @@
       let detail = "";
       if (handsWarn) {
         detail = "NO INTRODUCIR MANOS";
+      } else if (showErrorLine && materialista) {
+        const matCode = recNow.code || state.ciclo_error || "";
+        detail = formatErrorStandard(
+          parseRecoveryError(matCode, recNow.mensaje || state.mensaje || ""),
+          matCode
+        );
       } else if (!recoveryUi && checklistBanner) {
         detail = "Completa la revisión para poder iniciar el ciclo.";
       } else if (!recoveryUi && state.sin_material) {
@@ -1585,6 +1602,13 @@
       .trim()
       .toUpperCase();
     return !!LINK_COM_ERROR_CODES[c];
+  }
+
+  function isMaterialistaState(state) {
+    const rec = state.recovery || {};
+    const code = String(state.ciclo_error || "").trim().toUpperCase();
+    if (code) return !!MATERIALISTA_CODES[code];
+    return !!rec.active && rec.kind === "material";
   }
 
   function stripLinkComSolution(desc) {
@@ -2651,8 +2675,10 @@
       viewStep === "purga_error" ||
       (viewStep === "piezas" && !!enError);
     const parsed = parseRecoveryError(code, errorFixed);
+    const materialistaBox = isMaterialistaState(state);
     if (els.recoveryErrorBox) {
       els.recoveryErrorBox.hidden = !showErrorBox;
+      els.recoveryErrorBox.classList.toggle("is-materialista", materialistaBox);
     }
     if (showErrorBox) {
       const standard = formatErrorStandard(parsed, code);
@@ -2660,7 +2686,9 @@
         els.recoveryCode.textContent = standard;
       }
       if (els.recoveryErrorDesc) {
-        els.recoveryErrorDesc.textContent = "Descripción del error";
+        els.recoveryErrorDesc.textContent = materialistaBox
+          ? "Materialista"
+          : "Descripción del error";
       }
     }
 

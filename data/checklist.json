@@ -1,16 +1,6 @@
 [
   {
     "empleado": "10432",
-    "fecha": "2026-12-04 14:12:42",
-    "resultado": "ok",
-    "ciclos_mant": 2659,
-    "ciclos_mant_r": 1609,
-    "ciclos_mant_l": 1762,
-    "mm_l": 200.0,
-    "mm_r": 200.0
-  },
-  {
-    "empleado": "10432",
     "fecha": "2026-12-04 14:51:12",
     "resultado": "ok",
     "ciclos_mant": 2680,
@@ -496,6 +486,16 @@
     "ciclos_mant": 4943,
     "ciclos_mant_r": 3777,
     "ciclos_mant_l": 3973,
+    "mm_l": 200.0,
+    "mm_r": 200.0
+  },
+  {
+    "empleado": "10432",
+    "fecha": "2026-12-18 15:34:12",
+    "resultado": "ok",
+    "ciclos_mant": 5666,
+    "ciclos_mant_r": 4498,
+    "ciclos_mant_l": 4693,
     "mm_l": 200.0,
     "mm_r": 200.0
   }
