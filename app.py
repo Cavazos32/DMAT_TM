@@ -921,6 +921,9 @@ _OP_UI_ACTION_LABELS = {
     "recovery_material_liberar_helper": "Liberar",
     "recovery_material_continue": "Continuar material",
     "recovery_material_inspect": "Inspección material",
+    "purga_start": "Purga START",
+    "purga_end": "Purga END",
+    "purga_abort": "Purga ABORTADA",
     "posicion_inicial": "Posición inicial",
     "habilitar_lado": "Habilitar lado",
     "materialista": "Andon materialista",
@@ -1014,6 +1017,7 @@ _OP_UI_NESTED_PARAM_LABELS = {
     "feed_stage.R.laser_debounce_ms": "Debounce láser R ms",
     "feed_stage.L.laser_debounce_ms": "Debounce láser L ms",
     "feed_stage.dual_speed_enable": "Doble velocidad feed",
+    "feed_stage.laser_confirm_enable": "Confirmación láser tras el paro",
     "feeder.R.profile_velocity_pps": "Feed R primaria RPM",
     "feeder.R.secondary_velocity_pps": "Feed R secundaria RPM",
     "feeder.R.speed_switch_ms": "Feed R cambio vel ms",
@@ -1495,6 +1499,7 @@ def _canonical_motion_tune(src):
         },
         "feed_stage": {
             "dual_speed_enable": _as_bool(src, ("feed_stage", "dual_speed_enable"), True),
+            "laser_confirm_enable": _as_bool(src, ("feed_stage", "laser_confirm_enable"), True),
             "R": {"laser_debounce_ms": deb_r},
             "L": {"laser_debounce_ms": deb_l},
         },
@@ -1660,6 +1665,7 @@ def _motion_tune_flat(tune: dict) -> dict:
         "feed_l_target_counts": feed["L"]["target_position_counts"],
         "lm_pos_puu": lm["pos_puu"],
         "feed_dual_speed_enable": fs["dual_speed_enable"],
+        "feed_laser_confirm_enable": fs["laser_confirm_enable"],
         "feed_r_laser_debounce_ms": fs["R"]["laser_debounce_ms"],
         "feed_l_laser_debounce_ms": fs["L"]["laser_debounce_ms"],
         "feed_r_speed_switch_ms": feed["R"]["speed_switch_ms"],
@@ -2789,6 +2795,11 @@ def _checklist_dual_active() -> bool:
 
 
 def _run_sides() -> str:
+    rec = _MACHINE_STATE.get("recovery") or {}
+    if rec.get("active") and rec.get("kind") == "material" and rec.get("step") == "purga":
+        selected = str(rec.get("selected_sides") or "").strip().upper()
+        if selected in ("R", "L", "LR"):
+            return selected
     if _checklist_dual_active():
         return "LR"
     if _LOT["active"]:
@@ -2961,7 +2972,7 @@ def _build_motion_lines(op: str, tune: dict, body: dict):
 _MOTION_FEED_TIMEOUT_S = 5.0
 _MOTION_FEED_OVERLAP_TIMEOUT_S = 5.0
 _MOTION_LM_MOVE_TIMEOUT_S = 4.0
-_MOTION_RELEASE_PART_TIMEOUT_S = 16.0
+_MOTION_RELEASE_PART_TIMEOUT_S = 10.0
 _MS_BLOWER_DELAY = 0
 _MOTION_STATUS_TIMEOUT_S = 3.0
 _MOTION_SIMPLE_CMD_TIMEOUT_S = 3.0
@@ -3863,8 +3874,8 @@ _PF_CACHED_AT = 0.0
 _PF_CACHE_STALE_S = 2.5
 _PF_ERROR_LATCH = False
 _PF_NEED_REOPEN = False
-_PF_STABILIZE_TIMEOUT_S = 45.0
-_PF_HOLGURA_WAIT_S = 20.0
+_PF_STABILIZE_TIMEOUT_S = 6.0
+_PF_HOLGURA_WAIT_S = 6.0
 _PF_SERIAL_REPLY_S = 6.0
 _PF_SOFT_ERRORS = frozenset({"E090", "E091", "E092", "E094", "E097"})
 _PF_FIELD_FAULTS = frozenset({"E093", "E095", "E096", "E098", "E099", "E100"})
@@ -3873,7 +3884,7 @@ _PF_WATCH_LOCK = threading.Lock()
 _RESET_SECONDARY_FAULTS: set[str] = set()
 _PF_MANUAL_HOLD = {"L": 0.0, "R": 0.0}
 _PF_MANUAL_HOLD_S = 1.2
-_PF_MANUAL_COMMAND_S = 0.65
+_PF_MANUAL_COMMAND_S = 1.2
 _PF_MANUAL_HOLD_LOCK = threading.Lock()
 _PF_CONTROL_LOCK = threading.RLock()
 _PF_STABILIZE_LOCK = threading.Lock()
@@ -4562,7 +4573,7 @@ def _prefeeder_prepare_operator_rearm(sides: str, *, resume: bool = False) -> tu
             if not _prefeeder_set_feed_lock(
                 True, rearm_side=side, clear_empty_idle=True
             ):
-                return False, "El PreAlimentador no confirmó el rearme."
+                return False, f"El PreAlimentador no confirmó el rearme del lado {side} (rearmando {'/'.join(targets)})."
         def ready(st_now):
             if st_now.get("feed_lock") is not True:
                 return False
@@ -5281,11 +5292,14 @@ def _material_guide_reponer() -> str:
     )
 
 
-def _material_guide_purga_error() -> str:
-    return (
-        "1. Revisa la causa del error y verifica que la máquina está en condiciones seguras. "
-        "2. Pulsa Reintentar para volver a comprobar el material y ejecutar la purga."
-    )
+def _material_guide_purga_error(cause: str = "") -> str:
+    steps = [
+        "Revisa la causa del error y verifica que la máquina está en condiciones seguras.",
+        "Pulsa Reintentar para volver a comprobar el material y ejecutar la purga.",
+    ]
+    if cause:
+        steps.insert(0, cause)
+    return " ".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
 
 
 def _material_guide_for_step(step: str = "", rec: dict | None = None) -> str:
@@ -5977,13 +5991,28 @@ def _error_ui_locked() -> bool:
 def _park_secondary_fault(*codes: str, mensaje: str = "") -> None:
     """Registra en log fallas nuevas sin mostrarlas ni encolar purgas.
 
-    Quedan solo como ignoradas para no bloquear el Reset del error en curso.
-    Al Reset exitoso se limpian todas juntas.
+    Las fallas de manipulación del PreFeeder no bloquean el Reset del error en curso.
+    El código de la recuperación activa nunca cuenta como secundario.
+    Al terminar la recuperación se limpian todas juntas y se relee el estado real.
     """
     cleaned = [str(c or "").strip().upper() for c in codes if str(c or "").strip()]
     if not cleaned:
         return
     with _STATE_LOCK:
+        rec = _MACHINE_STATE.get("recovery") or {}
+        primary = set(
+            error_codes.codes_from_text(
+                " ".join(
+                    str(x or "")
+                    for x in (
+                        _MACHINE_STATE.get("ciclo_error"),
+                        rec.get("code"),
+                        rec.get("mensaje"),
+                    )
+                )
+            )
+        )
+        cleaned = [c for c in cleaned if c not in primary]
         new_ones = [c for c in cleaned if c not in _RESET_SECONDARY_FAULTS]
         _RESET_SECONDARY_FAULTS.update(cleaned)
     if not new_ones:
@@ -6270,7 +6299,7 @@ def _prefeeder_stabilize_and_lock() -> tuple[bool, str]:
             waiting = False
             _PF_STABILIZE_ACTIVE = True
     if waiting:
-        ok_idle, err_idle = _prefeeder_wait_halt_idle(_PF_STABILIZE_TIMEOUT_S + 12.0)
+        ok_idle, err_idle = _prefeeder_wait_halt_idle(_PF_STABILIZE_TIMEOUT_S + 2.0)
         if not ok_idle:
             return False, err_idle
         return _PF_STABILIZE_RESULT
@@ -6284,6 +6313,13 @@ def _prefeeder_stabilize_and_lock() -> tuple[bool, str]:
 
 
 def _prefeeder_stabilize_and_lock_body() -> tuple[bool, str]:
+    st0 = _prefeeder_refresh_cache()
+    if (
+        st0
+        and _prefeeder_status_ready(st0, accept_standby=True)
+        and all(_prefeeder_side_holgura_on(st0, s) is True for s in _active_feed_sides())
+    ):
+        return True, ""
     _prefeeder_set_feed_lock(False)
     deadline = time.time() + _PF_STABILIZE_TIMEOUT_S
     can_lock = False
@@ -6307,7 +6343,7 @@ def _prefeeder_stabilize_and_lock_body() -> tuple[bool, str]:
                 break
         time.sleep(0.3)
     _prefeeder_set_feed_lock(True)
-    ready_deadline = time.time() + 8.0
+    ready_deadline = time.time() + 2.5
     st = None
     while time.time() < ready_deadline:
         reason = _prefeeder_priority_block_reason()
@@ -6516,7 +6552,7 @@ def _prefeeder_unlock_and_wait_holgura(
                 + 2.0,
             )
         if extra > wait_s:
-            wait_s = extra
+            wait_s = min(9.0, extra)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if error := _cycle_fence_error(stop_epoch):
@@ -6621,20 +6657,43 @@ def _prefeeder_purge_sides(sides: str | None) -> str:
 
 
 def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
-    """Antes de alimentar en purga de recuperación: espera holgura o remanente.
+    """Antes de alimentar en purga de recuperación: confirma holgura o remanente.
 
-    No reabre feed_lock ni limpia gEmptyIdle. Cada lado se evalúa aparte.
+    Si ya está lista avanza al instante; si falta holgura con feed_lock puesto,
+    desbloquea temporalmente para que reponga y vuelve a bloquear al terminar.
     """
     if not _prefeeder_required():
         return True, ""
-    ok_idle, err_idle = _prefeeder_wait_halt_idle(_PF_STABILIZE_TIMEOUT_S + 12.0)
-    if not ok_idle:
-        if error_codes.format_message("E039") == err_idle or _PF_OPERATOR_STOP or _cycle_should_stop():
-            _prefeeder_stop_now()
-        return False, err_idle
+    reason0 = _prefeeder_priority_block_reason()
+    if reason0:
+        _prefeeder_stop_now()
+        return False, reason0
     want = _prefeeder_purge_sides(sides)
-    wait_s = _PF_HOLGURA_WAIT_S
     st = _prefeeder_refresh_cache()
+    motion_status = _motion_status_get() if _serial_port("motion") else None
+    material_readings = {"R": None, "L": None}
+    if isinstance(motion_status, dict):
+        for side in ("R", "L"):
+            block = motion_status.get("enc_" + side)
+            value = block.get("material") if isinstance(block, dict) else None
+            if type(value) is bool:
+                material_readings[side] = value
+    if st and not _prefeeder_fault_codes_active(st):
+        ok0, _ = _prefeeder_holgura_on_sides(
+            st,
+            want,
+            allow_remaining_material=True,
+            material_readings=material_readings,
+            motion_status=motion_status,
+            require_ready=False,
+        )
+        if ok0:
+            return True, ""
+    unlocked = False
+    if isinstance(st, dict) and st.get("feed_lock") is True:
+        _prefeeder_unlock_for_cycle()
+        unlocked = True
+    wait_s = _PF_HOLGURA_WAIT_S
     extra = 0.0
     if isinstance(st, dict):
         for side in _prefeeder_holgura_targets(want, require_ready=False):
@@ -6644,61 +6703,63 @@ def _prefeeder_wait_recovery_for_purge(sides: str | None) -> tuple[bool, str]:
                 (float(cfg.get("empty_idle_ms") or 5000) / 1000.0)
                 + (float(cfg.get("settle_ms") or 150) / 1000.0)
                 + float(cfg.get("on_s") or 2.0)
-                + 2.0,
+                + 1.0,
             )
     if extra > wait_s:
-        wait_s = extra
+        wait_s = min(8.0, extra)
     deadline = time.monotonic() + wait_s
-    motion_status = None
-    material_readings = {"R": None, "L": None}
-    while time.monotonic() < deadline:
-        reason = _prefeeder_priority_block_reason()
-        if reason:
-            _prefeeder_stop_now()
-            return False, reason
-        st = _prefeeder_refresh_cache()
-        if not st:
+    try:
+        while time.monotonic() < deadline:
+            reason = _prefeeder_priority_block_reason()
+            if reason:
+                _prefeeder_stop_now()
+                return False, reason
+            st = _prefeeder_refresh_cache()
+            if not st:
+                time.sleep(0.1)
+                continue
+            faults = _prefeeder_fault_codes_active(st)
+            if faults:
+                _prefeeder_stop_now()
+                return False, error_codes.format_messages(faults)
+            motion_status = _motion_status_get() if _serial_port("motion") else None
+            if isinstance(motion_status, dict):
+                for side in ("R", "L"):
+                    block = motion_status.get("enc_" + side)
+                    value = block.get("material") if isinstance(block, dict) else None
+                    if type(value) is bool:
+                        material_readings[side] = value
+            targets = _prefeeder_holgura_targets(want, require_ready=False)
+            if targets and all(_prefeeder_side_recovery_settled(st, side) for side in targets):
+                ok, msg = _prefeeder_holgura_on_sides(
+                    st,
+                    want,
+                    allow_remaining_material=True,
+                    material_readings=material_readings,
+                    motion_status=motion_status,
+                    require_ready=False,
+                )
+                if ok:
+                    return True, ""
+                msg_codes = set(error_codes.codes_from_text(msg) or [])
+                if msg_codes & _MATERIAL_CODES or msg == "Sin material":
+                    return False, msg
             time.sleep(0.1)
-            continue
-        faults = _prefeeder_fault_codes_active(st)
-        if faults:
-            _prefeeder_stop_now()
-            return False, error_codes.format_messages(faults)
-        motion_status = _motion_status_get() if _serial_port("motion") else None
-        if isinstance(motion_status, dict):
-            for side in ("R", "L"):
-                block = motion_status.get("enc_" + side)
-                value = block.get("material") if isinstance(block, dict) else None
-                if type(value) is bool:
-                    material_readings[side] = value
-        targets = _prefeeder_holgura_targets(want, require_ready=False)
-        if targets and all(_prefeeder_side_recovery_settled(st, side) for side in targets):
-            ok, msg = _prefeeder_holgura_on_sides(
-                st,
-                want,
-                allow_remaining_material=True,
-                material_readings=material_readings,
-                motion_status=motion_status,
-                require_ready=False,
-            )
-            if ok:
-                return True, ""
-            msg_codes = set(error_codes.codes_from_text(msg) or [])
-            if msg_codes & _MATERIAL_CODES or msg == "Sin material":
-                return False, msg
-        time.sleep(0.1)
-    st = _PF_CACHED_STATUS
-    ok, msg = _prefeeder_holgura_on_sides(
-        st,
-        want,
-        allow_remaining_material=True,
-        material_readings=material_readings,
-        motion_status=motion_status,
-        require_ready=False,
-    )
-    if ok:
-        return True, ""
-    return False, msg or "Holgura no confirmada a tiempo."
+        st = _PF_CACHED_STATUS
+        ok, msg = _prefeeder_holgura_on_sides(
+            st,
+            want,
+            allow_remaining_material=True,
+            material_readings=material_readings,
+            motion_status=motion_status,
+            require_ready=False,
+        )
+        if ok:
+            return True, ""
+        return False, msg or "Holgura no confirmada a tiempo."
+    finally:
+        if unlocked:
+            _prefeeder_set_feed_lock(True)
 
 
 def _prefeeder_fault_clear_now(*, ignore_codes: set[str] | None = None) -> bool:
@@ -6722,14 +6783,14 @@ def _error_reset_blocked_message(*, ignore_codes: set[str] | None = None) -> str
         st = _plc_status_get()
         if st is None:
             return error_codes.format_message("E019")
-        faults = [c for c in _plc_fault_codes_ops(st) if c not in ignore]
+        faults = _plc_fault_codes_ops(st)
         if faults:
             return error_codes.format_message(faults[0])
     if _serial_port("motion"):
         mst = _motion_status_get()
         if mst is None:
             return error_codes.format_message("E043")
-        if mst.get("safety") is True and "E039" not in ignore:
+        if mst.get("safety") is True:
             return error_codes.format_message("E039")
     if _prefeeder_required():
         st = _prefeeder_refresh_cache() or _PF_CACHED_STATUS
@@ -7013,7 +7074,7 @@ def _check_module_link(which: str, *, status_timeout_s: float | None = None) -> 
         if status_timeout_s is None:
             sent = _send_motion_serial(
                 ['{"op":"status"}'],
-                line_timeout_s=90.0,
+                line_timeout_s=8.0,
                 reply_until_op="status",
             )
         else:
@@ -9606,7 +9667,7 @@ def _format_laser_log_event(msg: dict) -> str | None:
 def _note_laser_logs(replies) -> None:
     for raw in replies or []:
         text = str(raw or "")
-        if '"op":"laser_log"' not in text and '"op":"feed_diag"' not in text:
+        if '"op":"laser_log"' not in text:
             continue
         if text not in _LASER_LOG_PENDING:
             _LASER_LOG_PENDING.append(text)
@@ -9638,13 +9699,9 @@ def _flush_laser_logs() -> None:
                     if side in ("R", "L"):
                         _PROD_FEED_SIDES_ROUND.add(side)
                     _prod_enqueue_feed_line(side, label)
-                elif _prod_in_purge_feed_log():
-                    # Purga: evento UI sí; cycle.log solo Feeds de pieza.
-                    pass
                 else:
-                    _prod_write(label)
-            elif isinstance(msg, dict) and msg.get("op") == "feed_diag":
-                continue
+                    # Purga o feed fuera de pieza: se registra con (X) = lectura omitida.
+                    _prod_write(label + " (X)")
             else:
                 _prod_write("LASER | " + raw)
         except Exception:
@@ -10993,7 +11050,7 @@ def _overlap_feed_hook():
 
 
 def _overlap_on_feed_line(msg: dict) -> None:
-    if msg.get("op") in ("laser_log", "feed_diag"):
+    if msg.get("op") == "laser_log":
         _note_laser_logs([_compact(msg)])
         return
     if msg.get("op") != "feed_stage" or _OVERLAP["feed_done"] or _OVERLAP.get("feed_error"):
@@ -11396,7 +11453,7 @@ def _overlap_start_feed_task() -> None:
 def _overlap_wait_feed_done(timeout_s: float = _MOTION_FEED_OVERLAP_TIMEOUT_S) -> bool:
     """Punto único de sync: ReleasePart ya OK; espera FeedStage antes del STEP 04.
 
-    Tope Python = firmware FeedStage (4 s) + margen COM; el MCU reporta E033/E034.
+    Tope Python = firmware FeedStage (5 s) + margen COM; el MCU reporta E033/E034.
     """
     if not _OVERLAP["on"]:
         return True
@@ -11758,7 +11815,11 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                     estado_label="Ciclo en marcha",
                     mensaje="Purga inicial…",
                 )
+                _prod_write("PURGA | START")
+                _op_ui_log_action("purga_start")
                 ok_purge = _auto_purge_core(dual=dual)
+                _prod_write("PURGA | END" if ok_purge else "PURGA | ABORTADA")
+                _op_ui_log_action("purga_end" if ok_purge else "purga_abort")
                 if not _cycle_worker_is_current(gen) or _cycle_should_abort():
                     return
                 if not ok_purge or _ROUTINE["stop"].is_set():
@@ -11992,6 +12053,18 @@ def _cycle_worker(start_index: int = 0, gen: int = 0) -> None:
                 )
 
 
+def _active_fault_message(*, safety: bool = True) -> str:
+    """Falla vigente de PLC (y seguridad Motion si safety) en lectura puntual; "" si no hay."""
+    codes: list[str] = []
+    if _serial_port("plc"):
+        codes.extend(_plc_fault_codes_ops(_plc_status_get()))
+    if safety and _serial_port("motion"):
+        mst = _motion_status_get()
+        if isinstance(mst, dict) and mst.get("safety") is True:
+            codes.append("E039")
+    return error_codes.format_messages(codes) if codes else ""
+
+
 def _cycle_blocked_by_routine() -> str:
     if not (_MACHINE_STATE.get("checklist") or {}).get("ok"):
         return "Completa la revisión de arranque antes de Iniciar."
@@ -12021,6 +12094,8 @@ def _cycle_start(
     blocked = _cycle_blocked_by_routine()
     if blocked:
         return False, blocked
+    if _MACHINE_STATE.get("ciclo_error"):
+        return False, "Hay un error activo. Usa Reset cuando la condición se haya corregido."
     if _LOT["tray_wait"]:
         return False, "La charola está llena. Vacía y confirma, o pulsa Detener."
     rec_block = _recovery_get()
@@ -12097,6 +12172,9 @@ def _cycle_start(
     ready, link_err = _links_ready_for_cycle()
     if not ready:
         return False, link_err
+    plc_fault = _active_fault_message(safety=False)
+    if plc_fault:
+        return False, plc_fault
     ready, motion_err = _motion_ready_for_cycle()
     if not ready:
         return False, motion_err
@@ -12310,7 +12388,11 @@ def _cycle_resume(
         ready = _sides_ready_mask()
         if ready != mat_on:
             return False, f"CONFIRM_SIDE:{mat_on}"
-    armed, arm_msg = _prefeeder_prepare_operator_rearm(mat_on, resume=True)
+    # Los lados habilitados al Continuar/Purgar (según sensores en ese momento) mandan:
+    # el PreAlimentador solo rearma esos, aunque el otro sensor marque material después.
+    selected = _sides_ready_mask()
+    rearm_sides = "".join(s for s in mat_on if s in selected) or mat_on
+    armed, arm_msg = _prefeeder_prepare_operator_rearm(rearm_sides, resume=True)
     if not armed:
         return False, arm_msg
     if mat_on in ("R", "L") and (
@@ -12352,6 +12434,9 @@ def _cycle_resume(
     ready, link_err = _links_ready_for_cycle()
     if not ready:
         return False, link_err
+    active_fault = _active_fault_message()
+    if active_fault:
+        return False, active_fault
     if idx >= len(CYCLE_STEPS):
         idx = len(CYCLE_STEPS) - 1
     if idx < 0:
@@ -12632,7 +12717,10 @@ def _cycle_stop() -> None:
 
 
 def _error_physical_clear_now(*, ignore_codes: set[str] | None = None) -> bool:
-    """True si no hay fallas PLC ni seguridad Motion activas (lectura puntual)."""
+    """True si no hay fallas PLC ni seguridad Motion activas (lectura puntual).
+
+    ignore_codes solo aplica a fallas de manipulación del PreFeeder.
+    """
     ignore = {str(c or "").strip().upper() for c in (ignore_codes or set()) if c}
     plc_port = bool(_serial_port("plc"))
     motion_port = bool(_serial_port("motion"))
@@ -12640,13 +12728,13 @@ def _error_physical_clear_now(*, ignore_codes: set[str] | None = None) -> bool:
         st = _plc_status_get()
         if st is None:
             return False
-        if any(c not in ignore for c in _plc_fault_codes_ops(st)):
+        if _plc_fault_codes_ops(st):
             return False
     if motion_port:
         mst = _motion_status_get()
         if mst is None:
             return False
-        if mst.get("safety") is True and "E039" not in ignore:
+        if mst.get("safety") is True:
             return False
     if not _prefeeder_fault_clear_now(ignore_codes=ignore):
         return False
@@ -12657,7 +12745,7 @@ def _wait_error_physical_clear_stable(*, ignore_codes: set[str] | None = None) -
     """Condiciones despejadas durante _ERROR_RESET_STABLE_MS seguidos."""
     need_s = max(0.05, _ERROR_RESET_STABLE_MS / 1000.0)
     clear_since = None
-    deadline = time.time() + 10.0
+    deadline = time.time() + 0.6
     while time.time() < deadline:
         if not _error_physical_clear_now(ignore_codes=ignore_codes):
             clear_since = None
@@ -12671,11 +12759,56 @@ def _wait_error_physical_clear_stable(*, ignore_codes: set[str] | None = None) -
     return False
 
 
+def _recovery_recheck_faults(keep: bool) -> bool:
+    """Fin de recuperación: limpia secundarias, hace Reset y relee el estado real.
+
+    True si persiste una falla: pasa a ser un evento nuevo con su propia recuperación.
+    El lote, las cantidades y los contadores no se tocan.
+    """
+    with _STATE_LOCK:
+        _RESET_SECONDARY_FAULTS.clear()
+    codes: list[str] = []
+    if _serial_port("plc"):
+        st = _plc_status_get()
+        if _plc_fault_codes_ops(st):
+            _cycle_plc_send({"op": "reset"})
+            st = _plc_status_get()
+        codes.extend(_plc_fault_codes_ops(st))
+    if _serial_port("motion"):
+        mst = _motion_status_get()
+        if isinstance(mst, dict) and mst.get("safety") is True:
+            codes.append("E039")
+    if _prefeeder_required():
+        st = _prefeeder_refresh_cache()
+        if _prefeeder_fault_codes_active(st):
+            _prefeeder_clear_fault()
+            time.sleep(0.35)
+            st = _prefeeder_refresh_cache()
+        codes.extend(_prefeeder_fault_codes_active(st))
+    if not codes:
+        return False
+    primary, msg = _machine_fault_message(tuple(dict.fromkeys(codes)))
+    _recovery_clear()
+    with _STATE_LOCK:
+        _MACHINE_STATE["post_error_purga"] = False
+        _MACHINE_STATE["ciclo_error"] = ""
+        _MACHINE_STATE["estado"] = "paused" if keep else "idle"
+    _enter_machine_error(primary, msg, en_curso=keep)
+    return True
+
+
 def _cycle_reset_error() -> tuple[bool, str]:
     global _pf_last_fault_sig, _PF_ERROR_LATCH
     with _STATE_LOCK:
-        code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
-        in_err = _MACHINE_STATE.get("estado") == "error" or bool(code)
+        orig_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
+        orig_estado = _MACHINE_STATE.get("estado")
+        rec_raw = dict(_MACHINE_STATE.get("recovery") or {})
+        rec_step = str(rec_raw.get("step") or "").strip()
+        rec_needs_reset = bool(
+            rec_raw.get("active") and rec_step in ("error", "liberar", "")
+        )
+        code = orig_code or (str(rec_raw.get("code") or "").strip() if rec_needs_reset else "")
+        in_err = orig_estado == "error" or bool(orig_code) or rec_needs_reset
         msg_now = str(_MACHINE_STATE.get("mensaje") or "")
     if not in_err:
         return True, ""
@@ -12789,14 +12922,12 @@ def _cycle_reset_error() -> tuple[bool, str]:
     known_codes = set(primary_codes)
     for text in (msg_now, rec_now.get("code"), rec_now.get("mensaje")):
         known_codes.update(error_codes.codes_from_text(text or ""))
-    # Fallas de manipulación: no bloquean Reset del error en curso; al éxito se limpian todas.
+    # Solo fallas de manipulación del PreFeeder ajenas al error en curso no bloquean el Reset.
+    # El error principal, PLC, seguridad y comunicación siempre se validan.
     active_pf = set(_prefeeder_fault_codes_active(_PF_CACHED_STATUS))
-    ignore_pf = set()
     with _STATE_LOCK:
-        ignore_pf.update(_RESET_SECONDARY_FAULTS)
-        ignore_pf.update(active_pf - known_codes)
-        if ignore_pf:
-            _RESET_SECONDARY_FAULTS.update(ignore_pf)
+        ignore_pf = ((set(_RESET_SECONDARY_FAULTS) | active_pf) & _PF_FIELD_FAULTS) - known_codes
+        _RESET_SECONDARY_FAULTS.update(ignore_pf)
         communication_only = bool(primary_codes) and all(
             error_codes.CLASSIFICATION.get(c) == "Comunicación" for c in known_codes
         )
@@ -12811,7 +12942,7 @@ def _cycle_reset_error() -> tuple[bool, str]:
             if _cycle_thread_alive():
                 return False, "El ciclo está terminando de detenerse. Vuelve a pulsar Reset."
             current_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
-            if current_code != code or _MACHINE_STATE.get("estado") != "error":
+            if current_code != orig_code or _MACHINE_STATE.get("estado") != orig_estado:
                 return False, "Cambió la falla activa. Revisa el aviso antes de Reset."
             keep = _keep_lot()
             _RESET_SECONDARY_FAULTS.clear()
@@ -12828,12 +12959,13 @@ def _cycle_reset_error() -> tuple[bool, str]:
             if _cycle_thread_alive():
                 return False, "El ciclo está terminando de detenerse. Vuelve a pulsar Reset."
             current_code = str(_MACHINE_STATE.get("ciclo_error") or "").strip()
-            if current_code != code or _MACHINE_STATE.get("estado") != "error":
+            if current_code != orig_code or _MACHINE_STATE.get("estado") != orig_estado:
                 return False, "Cambió la falla activa. Revisa el aviso antes de Reset."
     if communication_only:
         _feed_prime_clear()
         _andon_publish_from_state()
         _push_event("Reset — falla de comunicación limpiada, sin reanudar.")
+        _recovery_recheck_faults(_keep_lot())
         return True, ""
     if lmguide_alarm_only:
         ok_ar, err_ar = _lmguide_alarm_reset_now()
@@ -12857,8 +12989,9 @@ def _cycle_reset_error() -> tuple[bool, str]:
         _feed_prime_clear()
         _andon_publish_from_state()
         _push_event("Reset — alarma LM Guide limpiada, sin reanudar.")
+        _recovery_recheck_faults(keep)
         return True, ""
-    if not known_codes and not code and _MACHINE_STATE.get("estado") == "error":
+    if not known_codes and not code and (_MACHINE_STATE.get("estado") == "error" or rec_needs_reset):
         return _finish_reset_to_purge(_keep_lot())
 
     if "E047" in known_codes or "E047" in primary_codes:
@@ -12875,11 +13008,16 @@ def _cycle_reset_error() -> tuple[bool, str]:
 
     pf_codes = set(error_codes.codes_from_text(code) or [])
     pf_codes.update(error_codes.codes_from_text(msg_now))
-    field_pf = bool(pf_codes & _PF_FIELD_FAULTS) or code in _PF_FIELD_FAULTS
     if _prefeeder_required():
-        for _ in range(8):
+        st_pf = _prefeeder_refresh_cache()
+        remaining = [
+            c
+            for c in _prefeeder_fault_codes_active(st_pf)
+            if c not in ignore_pf
+        ]
+        for _ in range(2 if remaining else 0):
             _prefeeder_clear_fault()
-            time.sleep(0.35)
+            time.sleep(0.15)
             st_pf = _prefeeder_refresh_cache()
             remaining = [
                 c
@@ -12892,42 +13030,17 @@ def _cycle_reset_error() -> tuple[bool, str]:
     if not _wait_error_physical_clear_stable(ignore_codes=ignore_pf):
         return False, _error_reset_blocked_message(ignore_codes=ignore_pf)
     if _prefeeder_required():
-        keep_pf = _prefeeder_keep_recovery_now()
-        if not keep_pf:
+        if not _prefeeder_keep_recovery_now():
             _prefeeder_stop_now()
-        soft_pf = code in _PF_SOFT_ERRORS or bool(pf_codes & _PF_SOFT_ERRORS)
-        if not soft_pf and not field_pf:
-            if keep_pf:
-                ok_pf, msg_pf = _prefeeder_wait_halt_idle(_PF_STABILIZE_TIMEOUT_S + 12.0)
-                if not ok_pf:
-                    return False, msg_pf
-                st_pf = _prefeeder_refresh_cache() or _PF_CACHED_STATUS
-                sig_pf = tuple(
-                    c for c in _prefeeder_fault_sig(st_pf) if c not in ignore_pf
-                )
-                if sig_pf:
-                    _, msg_pf = _machine_fault_message(sig_pf)
-                    return False, msg_pf
-            else:
-                ok_pf, msg_pf = _prefeeder_stabilize_and_lock()
-                if not ok_pf:
-                    st_pf = _prefeeder_refresh_cache() or _PF_CACHED_STATUS
-                    sig_all = _prefeeder_fault_sig(st_pf) if st_pf else ()
-                    sig_block = tuple(c for c in sig_all if c not in ignore_pf)
-                    if sig_block or not sig_all:
-                        return False, msg_pf
-                    if sig_all:
-                        _park_secondary_fault(*sig_all, mensaje=msg_pf)
-            _prefeeder_refresh_cache()
     st = _PF_CACHED_STATUS
     leftover = set(_prefeeder_fault_codes_active(st)) - known_codes if st else set()
     if leftover:
         _park_secondary_fault(*sorted(leftover))
     # Intentar limpiar también latches secundarios; el Reset cierra todas juntas.
     if _prefeeder_required() and leftover:
-        for _ in range(4):
+        for _ in range(2):
             _prefeeder_clear_fault()
-            time.sleep(0.2)
+            time.sleep(0.1)
     _pf_last_fault_sig = _prefeeder_fault_sig(st) if st else ()
     _PF_ERROR_LATCH = False
     en_curso = bool(
@@ -13370,6 +13483,8 @@ def _claim_purge_ui(*, manos: bool, label: str, message: str) -> None:
             rutina="purga", rutina_fase="segura", rutina_manos=manos,
             estado_label=label, mensaje=message,
         )
+    _prod_write("PURGA | START")
+    _op_ui_log_action("purga_start")
 
 
 def _motion_cmd_ok(sent: dict, op: str) -> bool:
@@ -13426,7 +13541,7 @@ def _routine_try_reset_fault() -> bool:
         _set_machine_ui(mensaje="No se confirmó el estado del PLC.")
         return False
     faults = _plc_active_errors(status)
-    if not faults and not _MACHINE_STATE.get("ciclo_error"):
+    if not faults:
         return True
     if not _routine_plc_ack(_cycle_plc_send({"op": "reset"}), "reset"):
         _set_machine_ui(mensaje="El PLC no confirmó Reset.")
@@ -13440,8 +13555,6 @@ def _routine_try_reset_fault() -> bool:
         _push_event(faults[0]["message"], "error")
         _set_machine_ui(mensaje="La falla sigue presente.")
         return False
-    if _MACHINE_STATE.get("ciclo_error"):
-        _set_machine_ui(ciclo_error="")
     return True
 
 
@@ -13595,6 +13708,7 @@ def _feed_stage_payload(side: str | None = None, *, with_tune: bool = False, edg
         fs = tune["feed_stage"]
         payload = {
             "op": "feed_stage",
+            "feed_laser_confirm_enable": fs["laser_confirm_enable"],
             "feed_r_laser_debounce_ms": fs["R"]["laser_debounce_ms"],
             "feed_l_laser_debounce_ms": fs["L"]["laser_debounce_ms"],
         }
@@ -13635,11 +13749,20 @@ def _feeder_test(side: str, tune: dict) -> dict:
         }
 
     feed_payload = _motion_tune_flat(tune)
+    for k in (
+        "lm_pr_speed_rpm",
+        "lm_accel_ms",
+        "lm_decel_ms",
+        "lm_travel_pr_speed_rpm",
+        "lm_travel_accel_ms",
+        "lm_travel_decel_ms",
+    ):
+        feed_payload.pop(k, None)
     feed_payload["op"] = "feed_stage"
     feed_payload["side"] = side
     feed_payload["mode"] = "laser"
-    feed_payload["timeout_ms"] = 60000
-    feed_sent = _cycle_motion_send(feed_payload, timeout_s=65.0)
+    feed_payload["timeout_ms"] = 8000
+    feed_sent = _cycle_motion_send(feed_payload, timeout_s=10.0)
     found, feed_ok, error_name, feed, _warn = _read_feed_stage(feed_sent)
     _set_machine_ui(feed=feed)
     replies = feed_sent.get("replies") or []
@@ -13881,7 +14004,7 @@ def _routine_move_lm_mm(mm: float, *, for_cut: bool = False) -> bool:
     _lm_confirm_invalidate()
     payload = {"op": "lmguide_move", "puu": _mm_to_puu(mm), "move_id": _next_lm_move_id()}
     payload.update(_lm_cmd_fields(tune, for_cut=for_cut))
-    move = _cycle_motion_send(payload, timeout_s=40.0)
+    move = _cycle_motion_send(payload, timeout_s=_MOTION_LM_MOVE_TIMEOUT_S)
     return _motion_cmd_ok(move, "lmguide_move")
 
 
@@ -13925,6 +14048,8 @@ def _purga_finish(cancelled: bool) -> None:
     with _STATE_LOCK:
         if _MACHINE_STATE.get("rutina") != "purga":
             return
+    _prod_write("PURGA | ABORTADA" if cancelled else "PURGA | END")
+    _op_ui_log_action("purga_abort" if cancelled else "purga_end")
     _ROUTINE["soft_stop"] = False
     _ROUTINE.pop("checklist_dual", None)
     _send_motion_urgent(['{"op":"feeder_stop"}'])
@@ -13952,7 +14077,11 @@ def _purga_finish(cancelled: bool) -> None:
             or _LOT.get("tray_wait")
         )
     if not off_confirmed:
-        _enter_machine_error("E010", error_codes.format_message("E010"))
+        if rec_now.get("active"):
+            # La recuperación original sigue; la causa va en las instrucciones del paso.
+            _recovery_auto_purga_fail(code="E010")
+        else:
+            _enter_machine_error("E010", error_codes.format_message("E010"))
         return
     if cancelled:
         _push_event("Purga cancelada.", "warn")
@@ -13972,8 +14101,9 @@ def _purga_finish(cancelled: bool) -> None:
         if recovery:
             with _STATE_LOCK:
                 _MACHINE_STATE["post_error_purga"] = False
-                _RESET_SECONDARY_FAULTS.clear()
             _recovery_clear()
+            if _recovery_recheck_faults(keep):
+                return
             if keep:
                 if _LOT.get("tray_wait"):
                     deposits = int(_LOT.get("deposits_per_tray") or 0)
@@ -14314,7 +14444,7 @@ def _purge_cut(side: str | None = None) -> bool:
         "home_settle_ms": int(params["ms_at_home_end"]),
     }
     payload.update(_lm_cmd_fields(_load_motion_tune(), for_cut=False))
-    sent = _cycle_motion_send(payload, timeout_s=40.0)
+    sent = _cycle_motion_send(payload, timeout_s=_MOTION_RELEASE_PART_TIMEOUT_S)
     if _ROUTINE["stop"].is_set():
         _send_motion_urgent(['{"op":"blower_off"}', '{"op":"lmguide_stop"}'])
         return False
@@ -14565,7 +14695,7 @@ def _posicion_inicial_run() -> None:
             "move_id": _next_lm_move_id(),
             **_lm_cmd_fields(_load_motion_tune(), for_cut=False),
         },
-        timeout_s=40.0,
+        timeout_s=_MOTION_RELEASE_PART_TIMEOUT_S,
     )
     if _ROUTINE["stop"].is_set() or not _motion_cmd_ok(home, "lmguide_move"):
         if in_purge:
@@ -14612,6 +14742,18 @@ def _posicion_inicial(_data=None) -> tuple[bool, str]:
         return False, "Hay otra rutina en curso."
     if _MACHINE_STATE.get("estado") == "running":
         return False, "Detén el ciclo antes de la posición inicial."
+    rec = _recovery_get()
+    if (
+        _MACHINE_STATE.get("estado") == "error"
+        or _MACHINE_STATE.get("ciclo_error")
+        or (rec.get("active") and str(rec.get("step") or "") in ("error", "liberar", ""))
+    ):
+        return False, "Limpia el error con Reset antes de la posición inicial."
+    if rutina != "purga" and (
+        _MACHINE_STATE.get("post_error_purga")
+        or (rec.get("active") and str(rec.get("step") or "") != "listo")
+    ):
+        return False, "Completa la recuperación antes de la posición inicial."
     ready, err = _require_links()
     if not ready:
         return False, err
@@ -14706,6 +14848,8 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
         need_idle = (
             _MACHINE_STATE.get("estado") == "error"
             and not _MACHINE_STATE.get("ciclo_en_curso")
+            and not _MACHINE_STATE.get("post_error_purga")
+            and not bool((_MACHINE_STATE.get("recovery") or {}).get("active"))
         )
     if need_idle:
         _set_machine_ui(
@@ -14719,6 +14863,14 @@ def _prealimentador_iniciar(_data=None) -> tuple[bool, str]:
 
 
 def _checklist_motion_free() -> str:
+    rec = _recovery_get()
+    if (
+        _MACHINE_STATE.get("estado") == "error"
+        or _MACHINE_STATE.get("ciclo_error")
+        or _MACHINE_STATE.get("post_error_purga")
+        or rec.get("active")
+    ):
+        return "Completa la recuperación del error antes de continuar la revisión."
     if _MACHINE_STATE.get("ciclo_en_curso") or _LOT.get("active") or _LOT.get("tray_wait"):
         return "Termina el ciclo antes de este paso de la revisión."
     if _MACHINE_STATE.get("rutina"):
@@ -15276,7 +15428,12 @@ def _checklist_piezas_run() -> None:
                 mensaje="Piezas de prueba detenidas.",
             )
             return
-        if not _auto_purge_core(dual=True):
+        _prod_write("PURGA | START")
+        _op_ui_log_action("purga_start")
+        ok_purge = _auto_purge_core(dual=True)
+        _prod_write("PURGA | END" if ok_purge else "PURGA | ABORTADA")
+        _op_ui_log_action("purga_end" if ok_purge else "purga_abort")
+        if not ok_purge:
             _set_routine_ui(
                 rutina="",
                 rutina_fase="",
@@ -15313,7 +15470,7 @@ def _checklist_piezas_run() -> None:
         _overlap_reset()
         _CYCLE_CTRL["stop"].clear()
         _CYCLE_CTRL["pause_after_step"].clear()
-        _set_machine_ui(ciclo_error="", feed={"R": None, "L": None})
+        _set_machine_ui(feed={"R": None, "L": None})
         for s in ("R", "L"):
             _SIDE_READY[s] = True
             _SIDE_READY["need_purge_" + s] = False
@@ -15959,7 +16116,7 @@ def _recovery_material_purga_run():
         else:
             _recovery_auto_purga_fail("Falló el corte de purga.")
         return
-    _side_mark_purge_ok(str(rec.get("side") or ""))
+    _side_mark_purge_ok("RL" if selected == "LR" else selected)
     ok_en, en_err = _sides_enable_manual(selected)
     if _ROUTINE["stop"].is_set():
         _recovery_auto_purga_fail("Purga cancelada.")
@@ -16097,6 +16254,8 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
             mensaje=_recovery_banner_hint(),
         )
         return
+    # Código y mensaje de la recuperación original no se tocan: la causa de la
+    # falla de purga va en las instrucciones del paso y en el log como secundaria.
     fail_code = str(code or "").strip().upper()
     fail_msg = str(msg or "").strip()
     if fail_code:
@@ -16105,26 +16264,18 @@ def _recovery_auto_purga_fail(msg: str = "", *, code: str = "") -> None:
         except Exception:
             if not fail_msg:
                 fail_msg = fail_code
-        _recovery_set(
-            step="purga_error",
-            busy=False,
-            code=fail_code,
-            mensaje=fail_msg,
-        )
-    else:
-        fields = {"step": "purga_error", "busy": False}
-        if fail_msg:
-            fields["mensaje"] = fail_msg
-        _recovery_set(**fields)
+        _park_secondary_fault(fail_code, mensaje=fail_msg)
+    if fail_msg and fail_msg[-1] not in ".!?…":
+        fail_msg += "."
+    _recovery_set(step="purga_error", busy=False)
     if material:
-        _recovery_set_guide(_material_guide_purga_error())
+        _recovery_set_guide(_material_guide_purga_error(fail_msg))
     else:
-        _recovery_set_guide(
-            _purga_error_action_guide(
-                fail_code,
-                fallback="Revisa el material y pulsa Retry.",
-            )
+        action = _purga_error_action_guide(
+            fail_code,
+            fallback="Revisa el material y pulsa Retry.",
         )
+        _recovery_set_guide(f"{fail_msg} {action}".strip())
     _set_machine_ui(
         estado_label="Purga — error",
         mensaje=_recovery_banner_hint(),
@@ -16414,7 +16565,6 @@ def _recovery_skip(data=None) -> tuple[bool, str]:
     _prod_log_error_outcome("skip")
     with _STATE_LOCK:
         _MACHINE_STATE["post_error_purga"] = False
-        _RESET_SECONDARY_FAULTS.clear()
     _gripper_holding_set(False)
     _recovery_clear()
     keep = bool(
@@ -16422,6 +16572,8 @@ def _recovery_skip(data=None) -> tuple[bool, str]:
         or _LOT.get("active")
         or _LOT.get("tray_wait")
     )
+    if _recovery_recheck_faults(keep):
+        return True, "Recuperación omitida. Persiste una falla; revisa el aviso."
     if keep:
         if _LOT.get("tray_wait"):
             deposits = int(_LOT.get("deposits_per_tray") or 0)
@@ -16471,19 +16623,20 @@ def _recovery_done(data=None) -> tuple[bool, str]:
         return False, "Hay un error activo. No se puede reanudar."
     if _MACHINE_STATE.get("post_error_purga"):
         return False, "Completa la purga antes de reanudar."
-    if _LOT.get("active") or _lot_resume_pending() or _MACHINE_STATE.get("ciclo_en_curso"):
+    keep = bool(
+        _LOT.get("active") or _lot_resume_pending() or _MACHINE_STATE.get("ciclo_en_curso")
+    )
+    if _recovery_recheck_faults(keep):
+        return False, "Persiste una falla. Revisa el aviso."
+    if keep:
         conf = str((data or {}).get("confirm_single_side") or "")
         ok_res, err_res = _cycle_resume(confirm_single_side=conf)
         if not ok_res:
             return False, err_res or "No se pudo reanudar."
         if _recovery_get().get("active"):
             _recovery_clear()
-        with _STATE_LOCK:
-            _RESET_SECONDARY_FAULTS.clear()
         return True, "Recuperación terminada. Producción reanudada."
     _recovery_clear()
-    with _STATE_LOCK:
-        _RESET_SECONDARY_FAULTS.clear()
     return True, "Listo."
 
 
@@ -17507,6 +17660,11 @@ def prefeeder_cmd():
     if not ok:
         with _PF_MANUAL_HOLD_LOCK:
             _PF_MANUAL_HOLD[side] = 0.0
+        print(
+            f"[PF] set_force_feed {side} on={on} renew={renew} sin confirmar "
+            f"({time.monotonic() - started:.2f} s)",
+            flush=True,
+        )
         return jsonify({"ok": False, "error": "El PreAlimentador no confirmó la orden."}), 503
     with _PF_MANUAL_HOLD_LOCK:
         if on:
@@ -17710,17 +17868,13 @@ def serial_module_test():
 def _action_rejected(err: str):
     """El rechazo queda en el letrero. El panel de eventos puede estar cerrado."""
     if err:
-        rec = _recovery_get()
         locked = _error_ui_locked()
         if locked:
-            # No empalmar ni reemplazar el error/recuperación en curso.
+            # No reemplazar el error/recuperación en curso ni sus instrucciones.
             head = (err.split(maxsplit=1)[0] if err else "") or ""
             if len(head) >= 4 and head[0] == "E" and head[1:].isdigit():
                 _park_secondary_fault(head)
-            if rec.get("active"):
-                _recovery_set_guide(err)
-            else:
-                _push_event(err, "warn")
+            _push_event(err, "warn")
         else:
             _push_event(err, "error")
             head = (err.split(maxsplit=1)[0] if err else "") or ""

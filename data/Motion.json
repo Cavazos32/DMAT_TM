@@ -3,13 +3,13 @@
     "R": {
       "profile_velocity_pps": 7500,
       "secondary_velocity_pps": 833,
-      "speed_switch_ms": 410,
+      "speed_switch_ms": 510,
       "target_position_counts": 42500
     },
     "L": {
       "profile_velocity_pps": 7500,
       "secondary_velocity_pps": 833,
-      "speed_switch_ms": 410,
+      "speed_switch_ms": 430,
       "target_position_counts": 42500
     }
   },
@@ -20,16 +20,17 @@
     "travel_pr_speed_rpm": 5000.0,
     "travel_accel_ms": 80,
     "travel_decel_ms": 80,
-    "pos_puu": -22238,
-    "steps_per_mm": 17.10623208562631
+    "pos_puu": -8570,
+    "steps_per_mm": 17.14051311185001
   },
   "feed_stage": {
     "dual_speed_enable": true,
+    "laser_confirm_enable": true,
     "R": {
       "laser_debounce_ms": 50
     },
     "L": {
-      "laser_debounce_ms": 30
+      "laser_debounce_ms": 25
     }
   }
 }

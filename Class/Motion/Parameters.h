@@ -10,6 +10,8 @@
  * Claves JSON (data/Motion.json) ↔ tune:
  *   feeder.R/L.profile_velocity_pps, secondary_velocity_pps, target_position_counts
  *   feed_stage.dual_speed_enable
+ *   feed_stage.laser_confirm_enable (true: relee el láser tras el paro y reintenta en V2 si está OFF;
+ *                                    false: el ON con debounce basta y se valida sin relectura)
  *   feed_stage.R/L.laser_debounce_ms (ON continuo antes de parar; 0 = inmediato)
  *   feeder.R/L.speed_switch_ms (cambio V1→V2 independiente por lado)
  *   lmguide.pr_speed_rpm, accel_ms, decel_ms (corte / PR1)
@@ -80,8 +82,9 @@ static const int   PARAM_PIN_SAFETY         = 26;
 
 // ── [A] FeedStage (solo firmware) ─────────────────────────────────────────
 
-static const uint32_t PARAM_FEED_STAGE_LASER_TIMEOUT_MS = 4000u;
+static const uint32_t PARAM_FEED_STAGE_LASER_TIMEOUT_MS = 5000u;
 static const bool     PARAM_FEED_DUAL_SPEED_ENABLE       = true;
+static const bool     PARAM_FEED_LASER_CONFIRM_ENABLE    = true;
 static const uint32_t PARAM_FEED_SPEED_SWITCH_MS_DEFAULT = 800u;
 static const uint32_t PARAM_FEED_SPEED_SWITCH_MS_MAX     = 15000u;
 static const uint32_t PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT = 5u;
@@ -187,6 +190,7 @@ struct MotionTune {
   MotionFeederSideTune feeder[MOTION_SIDE_COUNT];
   MotionLMGuideTune lmguide;
   bool dualSpeedEnable;
+  bool laserConfirmEnable;
   uint32_t laserDebounceMs[MOTION_SIDE_COUNT];
 };
 
@@ -216,6 +220,7 @@ static inline void motionTuneSetDefaults(MotionTune* tune) {
   tune->lmguide.travelDecelMs = PARAM_LM_DECEL_MS;
   tune->lmguide.posPuu = 0;
   tune->dualSpeedEnable = PARAM_FEED_DUAL_SPEED_ENABLE;
+  tune->laserConfirmEnable = PARAM_FEED_LASER_CONFIRM_ENABLE;
   tune->laserDebounceMs[MOTION_SIDE_R] = PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT;
   tune->laserDebounceMs[MOTION_SIDE_L] = PARAM_FEED_LASER_DEBOUNCE_MS_DEFAULT;
 }

@@ -1,0 +1,75 @@
+18/12/26 10:33:58.712 | ======== LOTE 1 | Cantidad: 600 | Lados: LR ========
+18/12/26 10:33:58.726 | R001 / L001 | Iniciar lote
+18/12/26 10:33:58.727 | R001 / L001 | Purga START
+18/12/26 10:34:03.158 | R001 / L001 | Purga END
+18/12/26 10:43:25.337 | Parámetro | Longitud 575→173 mm
+18/12/26 10:43:44.047 | Parámetro | Cantidad 10→388
+18/12/26 10:43:47.845 | ======== LOTE 1 | Cantidad: 388 | Lados: LR ========
+18/12/26 10:43:47.860 | R001 / L001 | Purga START
+18/12/26 10:43:47.863 | R001 / L001 | Iniciar lote
+18/12/26 10:43:52.063 | R001 / L001 | Purga END
+18/12/26 10:56:54.853 | ======== LOTE 1 | Completado ========
+18/12/26 10:57:35.138 | Parámetro | Cantidad 388→600
+18/12/26 10:57:42.034 | ======== LOTE 2 | Cantidad: 600 | Lados: LR ========
+18/12/26 10:57:42.087 | R001 / L001 | Iniciar lote
+18/12/26 10:57:42.089 | R001 / L001 | Purga START
+18/12/26 10:57:45.185 | R001 / L001 | Purga END
+18/12/26 11:01:05.424 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+18/12/26 11:01:31.327 | R053 / L053 | Reset
+18/12/26 11:01:43.398 | R053 / L053 | Purga START
+18/12/26 11:01:43.399 | R053 / L053 | Confirmar sensores apagados
+18/12/26 11:01:48.870 | R053 / L053 | Purga END
+18/12/26 11:01:53.834 | R053 / L053 | Reanudar
+18/12/26 11:02:03.630 | ERROR: E034 Motion: Timeout de láser lado L.
+18/12/26 11:02:12.804 | R054 / L054 | Reset
+18/12/26 11:02:32.670 | R054 / L054 | Purga START
+18/12/26 11:02:32.671 | R054 / L054 | Confirmar sensores apagados
+18/12/26 11:02:37.353 | R054 / L054 | Purga END
+18/12/26 11:02:41.717 | R054 / L054 | Reanudar
+18/12/26 11:02:54.410 | ERROR: E034 Motion: Timeout de láser lado L.
+18/12/26 11:03:00.010 | R055 / L055 | Reset
+18/12/26 11:03:03.481 | R055 / L055 | Purga START
+18/12/26 11:03:03.482 | R055 / L055 | Confirmar sensores apagados
+18/12/26 11:03:07.827 | R055 / L055 | Purga END
+18/12/26 11:03:10.562 | R055 / L055 | Purga START
+18/12/26 11:03:10.563 | R055 / L055 | purga
+18/12/26 11:03:12.860 | R055 / L055 | calibracion_parametros
+18/12/26 11:03:15.583 | R055 / L055 | purga_alimentar
+18/12/26 11:03:19.459 | R055 / L055 | purga_continuar
+18/12/26 11:03:22.189 | R055 / L055 | Purga END
+18/12/26 11:03:35.296 | R055 / L055 | Reanudar
+18/12/26 11:11:38.560 | L164 | Liberar piezas
+18/12/26 11:13:04.918 | L165 | Purga START
+18/12/26 11:13:04.919 | L165 | Continuar liberación
+18/12/26 11:13:05.098 | ERROR (secundario): E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 11:13:07.604 | L165 | Purga ABORTADA
+18/12/26 11:13:11.224 | L165 | Purga START
+18/12/26 11:13:11.225 | L165 | Reintentar sensores
+18/12/26 11:13:13.105 | L165 | Purga ABORTADA
+18/12/26 11:13:22.360 | L165 | Purga START
+18/12/26 11:13:22.361 | L165 | purga
+18/12/26 11:13:24.514 | L165 | purga_alimentar
+18/12/26 11:13:41.281 | L165 | purga_alimentar
+18/12/26 11:13:54.899 | L165 | purga_alimentar
+18/12/26 11:13:57.765 | L165 | purga_continuar
+18/12/26 11:14:00.503 | L165 | Purga END
+18/12/26 11:14:06.105 | R164 | Habilitar lado
+18/12/26 11:14:06.457 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 11:14:10.189 | R164 | Reset
+18/12/26 11:14:12.572 | R164 | Purga START
+18/12/26 11:14:12.573 | R164 | Confirmar sensores apagados
+18/12/26 11:14:17.275 | R164 | Purga END
+18/12/26 11:14:21.915 | R164 | Reanudar
+18/12/26 11:20:56.767 | R251 / L251 | charola_vacia
+18/12/26 11:24:06.473 | ======== LOTE 2 | Completado ========
+18/12/26 11:24:22.682 | ======== LOTE 3 | Cantidad: 600 | Lados: LR ========
+18/12/26 11:24:22.697 | R001 / L001 | Purga START
+18/12/26 11:24:22.714 | R001 / L001 | Iniciar lote
+18/12/26 11:24:25.795 | R001 / L001 | Purga END
+18/12/26 11:27:22.802 | L039 | Liberar piezas
+18/12/26 11:27:35.996 | L040 | Purga START
+18/12/26 11:27:35.997 | L040 | Continuar liberación
+18/12/26 11:27:41.420 | R039 | Purga END
+18/12/26 11:27:45.772 | R039 | Reanudar
+18/12/26 11:33:44.463 | R128 / L128 | Pausa
+18/12/26 11:34:38.943 | ======== LOTE 3 | Abortado ========

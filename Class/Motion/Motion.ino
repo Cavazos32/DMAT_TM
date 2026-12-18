@@ -353,6 +353,7 @@ static uint32_t gFeedStartLAt = 0;
 static FeedStageSideWarn gFeedSideWarn[MOTION_SIDE_COUNT] = {
     FEED_WARN_NONE, FEED_WARN_NONE};
 static bool gFeedDualSpeed = false;
+static bool gFeedConfirmAfterStop = true;
 static uint32_t gFeedSpeedSwitchMs[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedLaserDebounceMs[MOTION_SIDE_COUNT] = {0, 0};
 static uint32_t gFeedLaserOnSince[MOTION_SIDE_COUNT] = {0, 0};
@@ -781,7 +782,7 @@ static bool feedStageStopForLaser(MotionSide side) {
     return false;
   }
   feedLaserLogAfter(side);
-  if (!laserIsOn(side)) {
+  if (gFeedConfirmAfterStop && !laserIsOn(side)) {
     if (gLmAbortRequested || gFeedAbortRequested || safetyIsActive()) {
       gFeedFail = safetyIsActive() ? FEED_STAGE_ERR_SAFETY : FEED_STAGE_ERR_STOP;
       return false;
@@ -889,6 +890,7 @@ static bool feedStageBegin(FeedStageRequest req) {
   gFeedMotionKickDone[MOTION_SIDE_R] = false;
   gFeedMotionKickDone[MOTION_SIDE_L] = false;
   gFeedDualSpeed = gTune.dualSpeedEnable;
+  gFeedConfirmAfterStop = gTune.laserConfirmEnable;
   for (int i = 0; i < MOTION_SIDE_COUNT; i++) {
     gFeedLaserDebounceMs[i] = gTune.laserDebounceMs[i];
     if (gFeedLaserDebounceMs[i] > PARAM_FEED_LASER_DEBOUNCE_MS_MAX)
@@ -1799,6 +1801,7 @@ static void applyTuneFromJson(const char* json) {
   }
   gTune.lmguide.posPuu = (int32_t)jsonReadLong(json, "lm_pos_puu", gTune.lmguide.posPuu);
   gTune.dualSpeedEnable = jsonReadBool(json, "feed_dual_speed_enable", gTune.dualSpeedEnable);
+  gTune.laserConfirmEnable = jsonReadBool(json, "feed_laser_confirm_enable", gTune.laserConfirmEnable);
   long swLegacy = jsonReadLong(json, "feed_speed_switch_ms", -1);
   long swR = jsonReadLong(json, "feed_r_speed_switch_ms", -1);
   long swL = jsonReadLong(json, "feed_l_speed_switch_ms", -1);
@@ -2005,6 +2008,7 @@ static void handleSerialLine(char* line) {
     if (strstr(line, "feed_r_vel_pps") || strstr(line, "feed_l_vel_pps") ||
         strstr(line, "feed_r_vel2_pps") || strstr(line, "feed_l_vel2_pps") ||
         strstr(line, "feed_dual_speed_enable") ||
+        strstr(line, "feed_laser_confirm_enable") ||
         strstr(line, "feed_laser_debounce_ms") ||
         strstr(line, "feed_r_laser_debounce_ms") ||
         strstr(line, "feed_l_laser_debounce_ms") ||

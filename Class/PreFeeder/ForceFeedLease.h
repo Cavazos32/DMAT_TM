@@ -24,7 +24,7 @@ struct ForceFeedLease {
   }
 
   bool receive(uint32_t key, uint32_t ms, uint32_t requestedAt, uint32_t now) {
-    if (!key || !ms || (key == id && !remaining(now))) {
+    if (!key || !ms) {
       cancel();
       return false;
     }

@@ -350,3 +350,282 @@
 17/12/26 15:33:46.565 | Parámetro | Debounce láser L ms 9→30; Debounce láser R ms 7→50
 17/12/26 15:34:20.406 | Parámetro | Debounce láser R ms 50→11
 17/12/26 15:36:27.470 | Parámetro | Debounce láser R ms 11→50
+18/12/26 07:42:02.308 | ERROR: E034 Motion: Timeout de láser lado L.
+18/12/26 07:42:02.420 | Purga ABORTADA
+18/12/26 07:42:12.736 | mute_buzzer
+18/12/26 07:43:03.682 | Reset
+18/12/26 07:43:18.611 | Purga START
+18/12/26 07:43:18.612 | Confirmar sensores apagados
+18/12/26 07:43:58.944 | Detener purga
+18/12/26 07:43:59.061 | Purga ABORTADA
+18/12/26 07:44:00.876 | Purga START
+18/12/26 07:44:00.877 | Confirmar sensores apagados
+18/12/26 07:44:06.798 | Purga END
+18/12/26 07:44:59.847 | Parámetro | Longitud 575→230 mm
+18/12/26 07:45:10.814 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+18/12/26 07:45:10.841 | R001 / L001 | Iniciar lote
+18/12/26 07:45:10.842 | R001 / L001 | Purga START
+18/12/26 07:45:14.869 | R001 / L001 | Purga END
+18/12/26 07:45:19.954 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 07:45:31.775 | R001 / L001 | Reset
+18/12/26 07:45:35.832 | R001 / L001 | Purga START
+18/12/26 07:45:35.833 | R001 / L001 | Confirmar sensores apagados
+18/12/26 07:45:40.295 | R001 / L001 | Purga END
+18/12/26 07:45:43.945 | R001 / L001 | Reanudar
+18/12/26 07:46:03.260 | R004 / L004 | Pausa
+18/12/26 07:46:05.440 | R004 / L004 | parametros
+18/12/26 07:46:37.114 | R004 / L004 | Parámetro | Debounce láser L ms 30→25
+18/12/26 07:46:45.217 | R004 / L004 | Parámetro | Validación y reintento de láser sí→no
+18/12/26 07:46:49.798 | R004 / L004 | Reanudar
+18/12/26 07:46:58.592 | ======== LOTE 1 | Completado ========
+18/12/26 08:16:25.716 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 08:16:29.667 | mute_buzzer
+18/12/26 08:16:47.643 | Reset
+18/12/26 08:17:10.219 | Purga START
+18/12/26 08:17:10.223 | Confirmar sensores apagados
+18/12/26 08:17:14.500 | Purga END
+18/12/26 08:17:53.996 | Parámetro | Longitud 575→230 mm
+18/12/26 08:17:57.351 | Parámetro | Cantidad 10→5
+18/12/26 08:17:58.697 | Parámetro | Cantidad 5→6
+18/12/26 08:18:09.353 | ======== LOTE 1 | Cantidad: 6 | Lados: LR ========
+18/12/26 08:18:09.388 | R001 / L001 | Iniciar lote
+18/12/26 08:18:09.391 | R001 / L001 | Purga START
+18/12/26 08:18:13.971 | R001 / L001 | Purga END
+18/12/26 08:18:23.697 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 08:18:50.815 | R002 / L002 | Reset
+18/12/26 08:18:52.055 | R002 / L002 | Purga START
+18/12/26 08:18:52.061 | R002 / L002 | Confirmar sensores apagados
+18/12/26 08:18:56.597 | R002 / L002 | Purga END
+18/12/26 08:19:57.714 | R002 / L002 | Posición inicial
+18/12/26 08:20:51.427 | R002 / L002 | parametros
+18/12/26 08:21:02.285 | R002 / L002 | Parámetro | Validación y reintento de láser no→sí
+18/12/26 08:21:09.851 | R002 / L002 | Reanudar
+18/12/26 08:21:15.041 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 08:21:22.281 | R002 / L002 | Reset
+18/12/26 08:21:23.815 | R002 / L002 | Purga START
+18/12/26 08:21:23.820 | R002 / L002 | Confirmar sensores apagados
+18/12/26 08:21:28.195 | R002 / L002 | Purga END
+18/12/26 08:21:36.202 | R002 / L002 | Reanudar
+18/12/26 08:21:46.611 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 08:25:34.705 | R003 / L003 | Reset
+18/12/26 08:25:37.408 | R003 / L003 | Purga START
+18/12/26 08:25:37.411 | R003 / L003 | Confirmar sensores apagados
+18/12/26 08:25:46.546 | R003 / L003 | Purga END
+18/12/26 08:26:21.148 | R003 / L003 | Reanudar
+18/12/26 08:26:28.159 | ======== LOTE 1 | Completado ========
+18/12/26 09:30:23.909 | Parámetro | Longitud 575→230 mm
+18/12/26 09:30:26.037 | Parámetro | Cantidad 10→4
+18/12/26 09:30:29.695 | ======== LOTE 1 | Cantidad: 4 | Lados: LR ========
+18/12/26 09:30:29.710 | R001 / L001 | Iniciar lote
+18/12/26 09:30:29.712 | R001 / L001 | Purga START
+18/12/26 09:30:33.975 | R001 / L001 | Purga END
+18/12/26 09:30:44.319 | ERROR: E033 Motion: Timeout de láser lado R.
+18/12/26 09:30:52.830 | R002 / L002 | mute_buzzer
+18/12/26 09:31:33.995 | R002 / L002 | Posición inicial
+18/12/26 09:32:29.549 | R002 / L002 | parametros
+18/12/26 09:32:39.916 | R002 / L002 | Parámetro | Debounce láser L ms 25→50
+18/12/26 09:33:03.806 | R002 / L002 | Parámetro | Feed R cambio vel ms 410→610; LM pos mm 1299.99→399.971
+18/12/26 09:33:13.407 | R002 / L002 | Reset
+18/12/26 09:33:15.158 | R002 / L002 | Reset
+18/12/26 09:33:16.066 | R002 / L002 | Reset
+18/12/26 09:33:21.266 | R002 / L002 | Reset
+18/12/26 09:33:22.013 | R002 / L002 | Reset
+18/12/26 09:33:22.351 | R002 / L002 | Reset
+18/12/26 09:33:22.541 | R002 / L002 | Reset
+18/12/26 09:33:22.712 | R002 / L002 | Reset
+18/12/26 09:33:22.880 | R002 / L002 | Reset
+18/12/26 09:33:23.056 | R002 / L002 | Reset
+18/12/26 09:33:23.226 | R002 / L002 | Reset
+18/12/26 09:33:23.406 | R002 / L002 | Reset
+18/12/26 09:33:23.580 | R002 / L002 | Reset
+18/12/26 09:33:23.770 | R002 / L002 | Reset
+18/12/26 09:33:23.960 | R002 / L002 | Reset
+18/12/26 09:33:24.143 | R002 / L002 | Reset
+18/12/26 09:33:24.320 | R002 / L002 | Reset
+18/12/26 09:33:24.503 | R002 / L002 | Reset
+18/12/26 09:33:24.695 | R002 / L002 | Reset
+18/12/26 09:33:24.891 | R002 / L002 | Reset
+18/12/26 09:33:25.087 | R002 / L002 | Reset
+18/12/26 09:33:25.292 | R002 / L002 | Reset
+18/12/26 09:33:25.470 | R002 / L002 | Reset
+18/12/26 09:33:25.669 | R002 / L002 | Reset
+18/12/26 09:33:25.879 | R002 / L002 | Reset
+18/12/26 09:33:26.085 | R002 / L002 | Reset
+18/12/26 09:33:26.294 | R002 / L002 | Reset
+18/12/26 09:33:26.480 | R002 / L002 | Reset
+18/12/26 09:33:26.684 | R002 / L002 | Reset
+18/12/26 09:33:26.873 | R002 / L002 | Reset
+18/12/26 09:33:27.078 | R002 / L002 | Reset
+18/12/26 09:33:27.263 | R002 / L002 | Reset
+18/12/26 09:33:31.605 | R002 / L002 | Reset
+18/12/26 09:33:48.307 | R002 / L002 | Reset
+18/12/26 09:33:52.128 | R002 / L002 | parametros
+18/12/26 09:34:00.226 | R002 / L002 | Reset
+18/12/26 09:34:27.829 | R002 / L002 | Reset
+18/12/26 09:34:27.997 | R002 / L002 | Reset
+18/12/26 09:34:28.179 | R002 / L002 | Reset
+18/12/26 09:34:29.715 | ======== LOTE 1 | Abortado ========
+18/12/26 09:35:17.081 | Parámetro | Feed R cambio vel ms 610→410
+18/12/26 09:35:36.253 | Parámetro | Feed R cambio vel ms 410→510
+18/12/26 09:36:02.514 | Parámetro | Feed R cambio vel ms 510→530
+18/12/26 09:36:14.196 | Parámetro | Feed R cambio vel ms 530→550
+18/12/26 09:37:32.310 | Parámetro | Feed R cambio vel ms 550→530
+18/12/26 09:38:36.277 | Parámetro | Feed R cambio vel ms 530→500
+18/12/26 09:38:40.195 | Parámetro | Feed R cambio vel ms 500→510
+18/12/26 09:40:34.516 | Parámetro | Debounce láser L ms 50→25
+18/12/26 09:40:43.454 | Parámetro | Feed L cambio vel ms 410→430
+18/12/26 09:41:11.702 | ======== LOTE 2 | Cantidad: 4 | Lados: LR ========
+18/12/26 09:41:11.728 | R001 / L001 | Purga START
+18/12/26 09:41:11.734 | R001 / L001 | Iniciar lote
+18/12/26 09:41:16.416 | R001 / L001 | Purga END
+18/12/26 09:41:26.142 | ======== LOTE 2 | Completado ========
+18/12/26 09:47:23.779 | Parámetro | Cantidad 4→6
+18/12/26 09:47:28.381 | ======== LOTE 3 | Cantidad: 6 | Lados: LR ========
+18/12/26 09:47:28.447 | R001 / L001 | Iniciar lote
+18/12/26 09:47:28.449 | R001 / L001 | Purga START
+18/12/26 09:47:31.543 | R001 / L001 | Purga END
+18/12/26 09:47:45.672 | ======== LOTE 3 | Completado ========
+18/12/26 09:48:35.894 | Parámetro | Despeje pinzas mm 20→0
+18/12/26 09:48:51.542 | Parámetro | PreAlim R idle holgura vacía ms 3500→5000
+18/12/26 09:49:18.631 | Parámetro | Cantidad 6→100
+18/12/26 09:49:25.053 | ======== LOTE 4 | Cantidad: 100 | Lados: LR ========
+18/12/26 09:49:25.118 | R001 / L001 | Iniciar lote
+18/12/26 09:49:25.120 | R001 / L001 | Purga START
+18/12/26 09:49:28.257 | R001 / L001 | Purga END
+18/12/26 09:52:28.741 | ======== LOTE 4 | Completado ========
+18/12/26 10:09:56.484 | Parámetro | Longitud 575→230 mm
+18/12/26 10:10:06.071 | Parámetro | Despeje pinzas mm 0→15
+18/12/26 10:10:47.523 | ======== LOTE 1 | Cantidad: 10 | Lados: LR ========
+18/12/26 10:10:47.543 | R001 / L001 | Purga START
+18/12/26 10:10:47.575 | R001 / L001 | Iniciar lote
+18/12/26 10:10:51.908 | R001 / L001 | Purga END
+18/12/26 10:10:57.913 | ERROR: E038 Motion: Fallo durante la alimentación.
+18/12/26 10:11:01.879 | R001 / L001 | Reset
+18/12/26 10:11:09.171 | R001 / L001 | Purga START
+18/12/26 10:11:09.173 | R001 / L001 | Confirmar sensores apagados
+18/12/26 10:11:13.522 | R001 / L001 | Purga END
+18/12/26 10:11:16.896 | R001 / L001 | mute_buzzer
+18/12/26 10:11:19.557 | R001 / L001 | Reanudar
+18/12/26 10:11:39.127 | L003 | Liberar piezas
+18/12/26 10:11:48.519 | L004 | Purga START
+18/12/26 10:11:48.522 | L004 | Continuar liberación
+18/12/26 10:11:53.740 | L004 | Parámetro | Lados feed LR→L
+18/12/26 10:11:53.744 | L004 | Purga END
+18/12/26 10:12:44.587 | L004 | Habilitar lado
+18/12/26 10:12:47.651 | L004 | Reanudar
+18/12/26 10:12:55.780 | L005 | Pausa
+18/12/26 10:15:17.382 | L006 | Reanudar
+18/12/26 10:15:23.883 | L006 | Liberar piezas
+18/12/26 10:15:40.641 | L006 | Continuar liberación
+18/12/26 10:16:49.351 | L006 | Purga START
+18/12/26 10:16:49.355 | L006 | Continuar material
+18/12/26 10:16:54.500 | L006 | Parámetro | Lados feed L→LR
+18/12/26 10:16:54.507 | R003 | Purga END
+18/12/26 10:17:55.509 | R003 | Reanudar
+18/12/26 10:18:08.054 | ======== LOTE 1 | Completado ========
+18/12/26 10:18:13.443 | Parámetro | Cantidad 10→6
+18/12/26 10:18:23.450 | ======== LOTE 2 | Cantidad: 6 | Lados: LR ========
+18/12/26 10:18:23.482 | R001 / L001 | Iniciar lote
+18/12/26 10:18:23.484 | R001 / L001 | Purga START
+18/12/26 10:18:26.654 | R001 / L001 | Purga END
+18/12/26 10:18:40.705 | ======== LOTE 2 | Completado ========
+18/12/26 10:32:10.860 | Parámetro | LM pasos/mm 17.1062→17.1405
+18/12/26 10:33:38.739 | Parámetro | Longitud 575→173 mm
+18/12/26 10:33:51.825 | Parámetro | Cantidad 10→600
+18/12/26 10:33:58.712 | ======== LOTE 1 | Cantidad: 600 | Lados: LR ========
+18/12/26 10:33:58.726 | R001 / L001 | Iniciar lote
+18/12/26 10:33:58.727 | R001 / L001 | Purga START
+18/12/26 10:34:03.158 | R001 / L001 | Purga END
+18/12/26 10:43:25.337 | Parámetro | Longitud 575→173 mm
+18/12/26 10:43:44.047 | Parámetro | Cantidad 10→388
+18/12/26 10:43:47.845 | ======== LOTE 1 | Cantidad: 388 | Lados: LR ========
+18/12/26 10:43:47.860 | R001 / L001 | Purga START
+18/12/26 10:43:47.863 | R001 / L001 | Iniciar lote
+18/12/26 10:43:52.063 | R001 / L001 | Purga END
+18/12/26 10:56:54.853 | ======== LOTE 1 | Completado ========
+18/12/26 10:57:35.138 | Parámetro | Cantidad 388→600
+18/12/26 10:57:42.034 | ======== LOTE 2 | Cantidad: 600 | Lados: LR ========
+18/12/26 10:57:42.087 | R001 / L001 | Iniciar lote
+18/12/26 10:57:42.089 | R001 / L001 | Purga START
+18/12/26 10:57:45.185 | R001 / L001 | Purga END
+18/12/26 11:01:05.424 | ERROR: E099 PreAlimentador L: Insuficiencia de holgura para trabajar.
+18/12/26 11:01:31.327 | R053 / L053 | Reset
+18/12/26 11:01:43.398 | R053 / L053 | Purga START
+18/12/26 11:01:43.399 | R053 / L053 | Confirmar sensores apagados
+18/12/26 11:01:48.870 | R053 / L053 | Purga END
+18/12/26 11:01:53.834 | R053 / L053 | Reanudar
+18/12/26 11:02:03.630 | ERROR: E034 Motion: Timeout de láser lado L.
+18/12/26 11:02:12.804 | R054 / L054 | Reset
+18/12/26 11:02:32.670 | R054 / L054 | Purga START
+18/12/26 11:02:32.671 | R054 / L054 | Confirmar sensores apagados
+18/12/26 11:02:37.353 | R054 / L054 | Purga END
+18/12/26 11:02:41.717 | R054 / L054 | Reanudar
+18/12/26 11:02:54.410 | ERROR: E034 Motion: Timeout de láser lado L.
+18/12/26 11:03:00.010 | R055 / L055 | Reset
+18/12/26 11:03:03.481 | R055 / L055 | Purga START
+18/12/26 11:03:03.482 | R055 / L055 | Confirmar sensores apagados
+18/12/26 11:03:07.827 | R055 / L055 | Purga END
+18/12/26 11:03:10.562 | R055 / L055 | Purga START
+18/12/26 11:03:10.563 | R055 / L055 | purga
+18/12/26 11:03:12.860 | R055 / L055 | calibracion_parametros
+18/12/26 11:03:15.583 | R055 / L055 | purga_alimentar
+18/12/26 11:03:19.459 | R055 / L055 | purga_continuar
+18/12/26 11:03:22.189 | R055 / L055 | Purga END
+18/12/26 11:03:35.296 | R055 / L055 | Reanudar
+18/12/26 11:11:38.560 | L164 | Liberar piezas
+18/12/26 11:13:04.918 | L165 | Purga START
+18/12/26 11:13:04.919 | L165 | Continuar liberación
+18/12/26 11:13:05.098 | ERROR (secundario): E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 11:13:07.604 | L165 | Purga ABORTADA
+18/12/26 11:13:11.224 | L165 | Purga START
+18/12/26 11:13:11.225 | L165 | Reintentar sensores
+18/12/26 11:13:13.105 | L165 | Purga ABORTADA
+18/12/26 11:13:22.360 | L165 | Purga START
+18/12/26 11:13:22.361 | L165 | purga
+18/12/26 11:13:24.514 | L165 | purga_alimentar
+18/12/26 11:13:41.281 | L165 | purga_alimentar
+18/12/26 11:13:54.899 | L165 | purga_alimentar
+18/12/26 11:13:57.765 | L165 | purga_continuar
+18/12/26 11:14:00.503 | L165 | Purga END
+18/12/26 11:14:06.105 | R164 | Habilitar lado
+18/12/26 11:14:06.457 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 11:14:10.189 | R164 | Reset
+18/12/26 11:14:12.572 | R164 | Purga START
+18/12/26 11:14:12.573 | R164 | Confirmar sensores apagados
+18/12/26 11:14:17.275 | R164 | Purga END
+18/12/26 11:14:21.915 | R164 | Reanudar
+18/12/26 11:20:56.767 | R251 / L251 | charola_vacia
+18/12/26 11:24:06.473 | ======== LOTE 2 | Completado ========
+18/12/26 11:24:22.682 | ======== LOTE 3 | Cantidad: 600 | Lados: LR ========
+18/12/26 11:24:22.697 | R001 / L001 | Purga START
+18/12/26 11:24:22.714 | R001 / L001 | Iniciar lote
+18/12/26 11:24:25.795 | R001 / L001 | Purga END
+18/12/26 11:27:22.802 | L039 | Liberar piezas
+18/12/26 11:27:35.996 | L040 | Purga START
+18/12/26 11:27:35.997 | L040 | Continuar liberación
+18/12/26 11:27:41.420 | R039 | Purga END
+18/12/26 11:27:45.772 | R039 | Reanudar
+18/12/26 11:33:44.463 | R128 / L128 | Pausa
+18/12/26 11:34:38.943 | ======== LOTE 3 | Abortado ========
+18/12/26 11:34:53.962 | Parámetro | Batch depósito 50→100
+18/12/26 11:35:01.651 | Parámetro | Cantidad 600→200
+18/12/26 11:35:37.971 | ======== LOTE 4 | Cantidad: 200 | Lados: LR ========
+18/12/26 11:35:37.987 | R001 / L001 | Purga START
+18/12/26 11:35:37.995 | R001 / L001 | Iniciar lote
+18/12/26 11:35:41.076 | R001 / L001 | Purga END
+18/12/26 11:35:42.893 | R001 / L001 | Pausa
+18/12/26 11:35:49.189 | R001 / L001 | calibracion_parametros
+18/12/26 11:35:55.662 | R001 / L001 | Parámetro | Comp L 0.7→0
+18/12/26 11:36:00.812 | R001 / L001 | Reanudar
+18/12/26 11:36:21.107 | ERROR: E100 PreAlimentador R: Insuficiencia de holgura para trabajar.
+18/12/26 11:36:52.271 | R007 / L007 | Reset
+18/12/26 11:36:53.779 | R007 / L007 | Purga START
+18/12/26 11:36:53.780 | R007 / L007 | Confirmar sensores apagados
+18/12/26 11:36:59.338 | R007 / L007 | Purga END
+18/12/26 11:37:02.084 | R007 / L007 | Reanudar
+18/12/26 11:40:14.696 | R059 | Liberar piezas
+18/12/26 11:40:34.947 | R060 | Purga START
+18/12/26 11:40:34.948 | R060 | Continuar liberación
+18/12/26 11:40:40.372 | L059 | Purga END
+18/12/26 11:40:47.121 | L059 | Reanudar
+18/12/26 11:43:05.022 | ======== LOTE 4 | Completado ========

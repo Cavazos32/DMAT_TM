@@ -208,6 +208,7 @@
   const retiredProcessSessions = new Set();
   let kanbanUnconfirmed = false;
   let kanbanSaving = false;
+  let kanbanSaveRun = null;
   let kanbanQueued = null;
   let kanbanWriting = null;
   let kanbanEditRevision = 0;
@@ -678,11 +679,13 @@
   async function saveCantidad(n) {
     if ([kanbanWriting, kanbanQueued].some(function (entry) {
       return entry && entry.revision === kanbanEditRevision && entry.cantidad === n;
-    })) return;
+    })) return kanbanSaveRun;
     kanbanQueued = { cantidad: n, revision: kanbanEditRevision };
     kanbanUnconfirmed = true;
-    if (kanbanSaving) return;
+    if (kanbanSaving) return kanbanSaveRun;
     kanbanSaving = true;
+    let saveDone;
+    kanbanSaveRun = new Promise(function (resolve) { saveDone = resolve; });
     refreshProcessGate();
     try {
       while (kanbanQueued) {
@@ -738,6 +741,7 @@
       kanbanWriting = null;
       kanbanSaving = false;
       refreshProcessGate();
+      saveDone();
     }
   }
 
@@ -1893,6 +1897,22 @@
     els.recoveryModal.hidden = false;
   }
 
+  // Muestra el aviso del error/recuperación vigente en su paso actual.
+  // Solo lee el estado ya recibido: nunca envía Reset ni cambia el paso.
+  function showActiveError(state) {
+    const st = state || latestProcessState;
+    if (!st) return;
+    const rec = st.recovery || {};
+    const pending =
+      !!rec.active || st.estado === "error" || !!st.ciclo_error || !!st.post_error_purga;
+    if (!pending) return;
+    if (!rec.active && isLinkComError(rec.code || st.ciclo_error || "")) return;
+    if (String(st.rutina || "") === "purga" && String(rec.step || "") !== "purga") return;
+    recoveryViewKey = "";
+    openRecoveryModal();
+    syncRecovery(st);
+  }
+
   function closeRecoveryModal() {
     recoveryWantOpen = false;
     recoveryInspectConfirm = null;
@@ -2444,7 +2464,8 @@
     const rec = state.recovery || {};
     const active = !!rec.active;
     const step = String(rec.step || "");
-    const enError = state.estado === "error" || !!state.ciclo_error;
+    const recNeedsReset = active && (step === "error" || step === "");
+    const enError = state.estado === "error" || !!state.ciclo_error || recNeedsReset;
     const code = rec.code || state.ciclo_error || "";
     const linkCom = isLinkComError(code);
     lastBannerErrorCode = String(code || "").trim().toUpperCase();
@@ -2476,7 +2497,7 @@
       }
     }
 
-    if (!active && !enError) {
+    if (!active && !enError && !state.post_error_purga) {
       recoveryMaterialChoice = "";
       recoveryMaterialReadingSince = 0;
       setRecoveryPoll(false);
@@ -2493,7 +2514,7 @@
       return;
     }
 
-    const viewStep = step || (enError ? "error" : "");
+    const viewStep = step || (enError ? "error" : state.post_error_purga ? "piezas" : "");
     if (viewStep !== "inspeccion") recoveryInspectConfirm = null;
     const autoKey =
       (active ? "a" : "e") +
@@ -2755,7 +2776,11 @@
 
     const estado = state.estado || "idle";
     const enCurso = !!state.ciclo_en_curso;
-    const enError = estado === "error" || !!state.ciclo_error;
+    const rec = state.recovery || {};
+    const recStep = String(rec.step || "");
+    const recNeedsReset = !!(rec.active && (recStep === "error" || recStep === ""));
+    const recActive = !!(rec.active && recStep !== "listo");
+    const enError = estado === "error" || !!state.ciclo_error || recNeedsReset;
     const postErrorPurga = !!state.post_error_purga;
     const running = estado === "running";
     const paused = estado === "paused";
@@ -2796,23 +2821,30 @@
       currentAppMode(state) !== "develop" &&
       (ordenRefreshing || !!orden.consultando || !!state.lote_terminado ||
         String(orden.status || "sin_orden") !== "cargada");
+    // Con error o recuperación pendiente, Iniciar/Reanudar siguen clicables:
+    // el click consulta el estado y muestra el aviso en su paso actual (no ejecuta nada).
+    const errorBlocked = enError || postErrorPurga || recActive;
     if (start) {
+      start.setAttribute("aria-disabled", errorBlocked ? "true" : "false");
       start.disabled =
-        processStopInFlight || !!processActionInFlight || kanbanStartBlocked() ||
-        !checklistReady ||
-        !modeloOk ||
-        ordenBloquea ||
-        purga ||
-        running ||
-        (paused && enCurso) ||
-        loteActivo ||
-        cantidadImpar ||
-        enError ||
-        postErrorPurga;
+        processStopInFlight || !!processActionInFlight ||
+        (!errorBlocked && (
+          readKanbanInput() === null ||
+          !checklistReady ||
+          !modeloOk ||
+          ordenBloquea ||
+          purga ||
+          running ||
+          (paused && enCurso) ||
+          loteActivo ||
+          cantidadImpar
+        ));
       if (processStopInFlight) {
         start.title = "Espera la respuesta de Detener.";
-      } else if (kanbanStartBlocked()) {
-        start.title = kanbanSaving ? "Guardando el Kanban…" : "Confirma el Kanban antes de iniciar.";
+      } else if (errorBlocked) {
+        start.title = "Hay un error o recuperación pendiente. Pulsa para ver el aviso.";
+      } else if (readKanbanInput() === null) {
+        start.title = "Confirma el Kanban antes de iniciar.";
       } else if (!checklistReady) {
         start.title = "Completa la revisión de arranque.";
       } else if (!modeloOk) {
@@ -2825,10 +2857,6 @@
             : "Carga una orden válida antes de Iniciar.";
       } else if (purga) {
         start.title = "Hay una purga en curso.";
-      } else if (enError) {
-        start.title = "Abre el error y sigue la recuperación.";
-      } else if (postErrorPurga) {
-        start.title = "Completa la recuperación antes de Iniciar.";
       } else if (cantidadImpar) {
         start.title =
           "Con ambos lados la cantidad tiene que ser par y de al menos 2 piezas.";
@@ -2841,15 +2869,18 @@
       }
     }
     if (resume) {
+      resume.setAttribute("aria-disabled", errorBlocked ? "true" : "false");
       resume.disabled =
         processStopInFlight || !!processActionInFlight ||
-        !(enCurso || !!state.lote_activo) ||
-        !paused ||
-        purga ||
-        enError ||
-        postErrorPurga ||
-        !!state.charola_llena;
-      resume.title = resume.disabled
+        (!errorBlocked && (
+          !(enCurso || !!state.lote_activo) ||
+          !paused ||
+          purga ||
+          !!state.charola_llena
+        ));
+      resume.title = errorBlocked
+        ? "Hay un error o recuperación pendiente. Pulsa para ver el aviso."
+        : resume.disabled
         ? enError
           ? "Abre el error y sigue la recuperación."
           : postErrorPurga
@@ -2890,11 +2921,11 @@
     if (enError && reset && !reset.disabled) {
       reset.classList.add("is-active");
       reset.setAttribute("aria-pressed", "true");
-    } else if (paused && enCurso && resume && !resume.disabled && !state.charola_llena) {
+    } else if (paused && enCurso && resume && !resume.disabled && !errorBlocked && !state.charola_llena) {
       resume.classList.add("is-active");
       resume.setAttribute("aria-pressed", "true");
     }
-    if (resume && !resume.disabled && !state.charola_llena && resumeHintReady(state)) {
+    if (resume && !resume.disabled && !errorBlocked && !state.charola_llena && resumeHintReady(state)) {
       resume.classList.add("is-active");
       resume.classList.add("is-attention");
       resume.setAttribute("aria-pressed", "true");
@@ -3919,7 +3950,10 @@
     const stepMode = !!state.ciclo_paso_a_paso;
     const estado = state.estado || "idle";
     const enCurso = !!state.ciclo_en_curso;
-    const enError = estado === "error" || !!state.ciclo_error;
+    const rec = state.recovery || {};
+    const recStep = String(rec.step || "");
+    const recNeedsReset = !!(rec.active && (recStep === "error" || recStep === ""));
+    const enError = estado === "error" || !!state.ciclo_error || recNeedsReset;
     const postErrorPurga = !!state.post_error_purga;
     const running = estado === "running";
     const paused = estado === "paused";
@@ -4019,8 +4053,14 @@
     } else if (!isProcessGate && isActionBusy(busyKey)) {
       return { ok: false, busy: true };
     }
-    if (process && action === "start" && kanbanStartBlocked()) {
-      return {ok: false, error: "Confirma el Kanban antes de iniciar."};
+    if (process && action === "start") {
+      if (kanbanUnconfirmed && !kanbanSaving) submitKanbanInput();
+      if (kanbanSaving) await kanbanSaveRun;
+      if (kanbanStartBlocked()) {
+        const kanbanErr = "Confirma el Kanban antes de iniciar.";
+        pushLocalEvent(kanbanErr, "error");
+        return {ok: false, error: kanbanErr};
+      }
     }
     if (canMove) {
       const flushed = await flushCycleParamsIfDirty();
@@ -4084,6 +4124,7 @@
         const errorText = data.error || "Error al registrar acción.";
         pushLocalEvent(errorText, "error");
         if (data.state) applyState(data.state);
+        if (canMove && data.state) showActiveError(data.state);
         return data;
       }
       pushLocalEvent("[" + block + "] " + labelForAction(action));
@@ -6368,8 +6409,12 @@
     const rutina = state.rutina || "";
     const fase = state.rutina_fase || "";
     const purga = rutina === "purga";
-    const enError = state.estado === "error" || !!state.ciclo_error;
+    const rec = state.recovery || {};
+    const recStep = String(rec.step || "");
+    const recNeedsReset = !!(rec.active && (recStep === "error" || recStep === ""));
     const postErrorPurga = !!state.post_error_purga;
+    const recPending = !!((rec.active && recStep !== "listo") || postErrorPurga);
+    const enError = state.estado === "error" || !!state.ciclo_error || recNeedsReset;
     const cicloCorriendo = state.estado === "running";
     const purgaBtn = actionButton("purga");
     if (purgaBtn) {
@@ -6387,9 +6432,16 @@
     }
     const home = actionButton("posicion_inicial");
     if (home) {
-      home.disabled = !!state.rutina_manos || cicloCorriendo ||
+      home.disabled = !!state.rutina_manos || cicloCorriendo || enError ||
+        (recPending && !purga) ||
         (!!rutina && (!purga || fase !== "espera"));
-      home.title = purga && fase !== "espera" ? "La purga todavía se está moviendo." : "";
+      home.title = enError
+        ? "Limpia el error con Reset antes de la posición inicial."
+        : recPending && !purga
+          ? "Completa la recuperación antes de la posición inicial."
+          : purga && fase !== "espera"
+            ? "La purga todavía se está moviendo."
+            : "";
       setButtonOn(home, rutina === "posicion_inicial");
     }
     if (els.statusBannerActions) {
@@ -7246,7 +7298,7 @@
 
   async function postPfManual(side, on, renew) {
     const controller = new AbortController();
-    const timeout = setTimeout(function () { controller.abort(); }, 1000);
+    const timeout = setTimeout(function () { controller.abort(); }, 1500);
     const body = {op: "set_force_feed", side: side, on: on};
     if (renew) body.renew = true;
     try {
@@ -8667,6 +8719,18 @@
           return;
         }
         const key = actionBusyKey(block, action);
+        if (
+          block === "proceso" &&
+          (action === "start" || action === "resume") &&
+          btn.getAttribute("aria-disabled") === "true"
+        ) {
+          // Error o recuperación pendiente: consulta el estado y muestra el aviso.
+          flashButton(btn);
+          fetchState().then(function () {
+            showActiveError();
+          });
+          return;
+        }
         if (block === "proceso") {
           if (action === "stop") {
             if (processStopInFlight) return;
@@ -8686,6 +8750,31 @@
         }
       });
     });
+  });
+
+  // Al volver a la pantalla principal: actualiza el estado y muestra el error o la
+  // recuperación pendiente en su paso actual. No ejecuta Reset.
+  const screenModals = [
+    els.settingsModal,
+    els.parametrosModal,
+    els.mantenimientoModal,
+    els.developModal,
+    els.checklistModal,
+  ].filter(Boolean);
+  let screenWasOpen = false;
+  const screenObserver = new MutationObserver(function () {
+    if (screenModals.some(function (m) { return !m.hidden; })) {
+      screenWasOpen = true;
+      return;
+    }
+    if (!screenWasOpen) return;
+    screenWasOpen = false;
+    fetchState().then(function () {
+      showActiveError();
+    });
+  });
+  screenModals.forEach(function (m) {
+    screenObserver.observe(m, { attributes: true, attributeFilter: ["hidden"] });
   });
 
   loadThemePreference();

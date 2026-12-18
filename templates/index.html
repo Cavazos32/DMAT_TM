@@ -538,6 +538,14 @@
                       <input type="number" step="1" min="0" max="50" data-motion-path="feed_stage.L.laser_debounce_ms" title="Lado L. ON continuo antes de parar el alimentador. 0 = inmediato.">
                     </label>
                   </div>
+                  <label class="settings-toggle">
+                    <input type="checkbox" data-motion-path="feed_stage.laser_confirm_enable">
+                    <span class="settings-toggle__switch" aria-hidden="true"></span>
+                    <span class="settings-toggle__text">
+                      <strong>Confirmar láser tras el paro</strong>
+                      <small>Activado: relee el láser tras parar y reintenta una vez en V2 si está OFF. Desactivado: basta el ON con debounce del feed. Aplica desde el siguiente feed.</small>
+                    </span>
+                  </label>
                 </div>
               </fieldset>
 
